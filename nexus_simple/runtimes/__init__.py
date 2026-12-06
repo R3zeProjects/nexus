@@ -4,7 +4,13 @@ from __future__ import annotations
 __all__ = [
     "PackedLinear",
     "PackedEmbedding",
+    "ResourceProfile",
+    "RESOURCE_PROFILES",
+    "resolve_resource_profile",
+    "profile",
+    "pack",
     "pack_module",
+    "pack_module_mixed",
     "module_tensor_bytes",
 ]
 

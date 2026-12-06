@@ -104,6 +104,111 @@ class PackedLayersTests(unittest.TestCase):
             packed_bytes = e_packed.memory.bpcn_status()["weight_bytes"]
             self.assertLess(packed_bytes, dense_bytes)
 
+    def test_pack_module_mixed_and_bfloat16_dequant(self):
+        from nexus_simple.runtimes import pack_module_mixed
+
+        class _Block(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.attn = nn.Linear(256, 256)
+                self.mlp_fc1 = nn.Linear(256, 512)
+                self.mlp_fc2 = nn.Linear(512, 256)
+
+            def forward(self, x):
+                return self.mlp_fc2(nn.functional.gelu(self.mlp_fc1(self.attn(x))))
+
+        torch.manual_seed(5)
+        blk = _Block().eval()
+        raw_bytes = module_tensor_bytes(blk)
+        x = torch.randn(2, 8, 256, dtype=torch.bfloat16)
+        with torch.no_grad():
+            ref = blk.to(torch.bfloat16)(x).float()
+
+        pack_module_mixed(blk, sensitive_bits=8, default_bits=4, min_numel=128)
+        self.assertEqual(blk.attn.bits, 8)
+        self.assertEqual(blk.mlp_fc1.bits, 4)
+        self.assertEqual(blk.mlp_fc2.bits, 4)
+        self.assertGreater(raw_bytes / module_tensor_bytes(blk), 3.0)
+        with torch.no_grad():
+            out = blk(x).float()
+        cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.98)
+
+    def test_resource_profiles_and_zero_regym_default(self):
+        from nexus_simple.runtimes import resolve_resource_profile
+
+        z0 = resolve_resource_profile()
+        z1 = resolve_resource_profile("zero-regym")
+        self.assertEqual(z0, z1)
+        self.assertEqual(z0.quant_mode, "int8")
+        self.assertEqual(z0.quant_bits, 8)
+        self.assertEqual(z0.group_size, 64)
+        self.assertFalse(z0.vae_offload)
+
+        eco = resolve_resource_profile("eco", io_chunk_bytes=2 * 1024 * 1024)
+        self.assertEqual(eco.quant_mode, "int4")
+        self.assertEqual(eco.quant_bits, 4)
+        self.assertTrue(eco.vae_offload)
+        self.assertEqual(eco.io_chunk_bytes, 2 * 1024 * 1024)
+
+    def test_nf4_higher_compression_and_quality_plus_one_line_api(self):
+        from nexus_simple import pack, profile
+
+        torch.manual_seed(42)
+        lin = nn.Linear(512, 256, bias=False)
+        with torch.no_grad():
+            lin.weight.normal_(0.0, 0.02)
+        x = torch.randn(4, 512)
+        with torch.no_grad():
+            ref = lin(x)
+
+        p_nf4 = PackedLinear.from_linear(lin, bits=4, group_size=128, scheme="nf4")
+        p_mm = PackedLinear.from_linear(lin, bits=4, group_size=128, scheme="minmax")
+        self.assertLess(module_tensor_bytes(p_nf4), module_tensor_bytes(p_mm))
+        self.assertIsNone(p_nf4.zeros)
+
+        with torch.no_grad():
+            cos_nf4 = nn.functional.cosine_similarity(ref.flatten(), p_nf4(x).flatten(), dim=0).item()
+            cos_mm = nn.functional.cosine_similarity(ref.flatten(), p_mm(x).flatten(), dim=0).item()
+        self.assertGreater(cos_nf4, 0.99)
+        self.assertGreater(cos_nf4, cos_mm)
+
+        cfg = profile("eco", group_size=128)
+        self.assertEqual(cfg.quant_scheme, "nf4")
+        mod = nn.Sequential(nn.Linear(256, 256))
+        pack(mod, "eco", min_numel=128)
+        self.assertIsInstance(mod[0], PackedLinear)
+        self.assertEqual(mod[0].scheme, "nf4")
+
+    def test_nf3_3bit_ultra_compression_and_accuracy(self):
+        from nexus_simple import pack, profile
+
+        torch.manual_seed(99)
+        lin = nn.Linear(512, 256, bias=False)
+        with torch.no_grad():
+            lin.weight.normal_(0.0, 0.02)
+        x = torch.randn(4, 512)
+        with torch.no_grad():
+            ref = lin(x)
+
+        raw_b = module_tensor_bytes(lin)
+        p3 = PackedLinear.from_linear(lin, bits=3, group_size=128, scheme="nf3")
+        p4 = PackedLinear.from_linear(lin, bits=4, group_size=128, scheme="nf4")
+        self.assertLess(module_tensor_bytes(p3), module_tensor_bytes(p4))
+        self.assertGreater(raw_b / module_tensor_bytes(p3), 9.5)  # vs FP32 (>4.75x vs BF16)
+
+        with torch.no_grad():
+            cos3 = nn.functional.cosine_similarity(ref.flatten(), p3(x).flatten(), dim=0).item()
+        self.assertGreater(cos3, 0.96)
+
+        u = profile("ultra")
+        self.assertEqual(u.quant_bits, 3)
+        self.assertEqual(u.sensitive_bits, 4)
+        mod = nn.Sequential(nn.Linear(256, 256))
+        pack(mod, "extreme", min_numel=128)
+        self.assertEqual(mod[0].bits, 3)
+        self.assertEqual(mod[0].scheme, "nf3")
+
 
 if __name__ == "__main__":
     unittest.main()

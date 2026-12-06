@@ -70,7 +70,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.0.1-alpha"
+__version__ = "0.1.2"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
@@ -142,4 +142,24 @@ __all__ = [
     "Result",
     "EvidenceIndex",
     "SVYAZ",
+    "pack",
+    "profile",
+    "ResourceProfile",
+    "RESOURCE_PROFILES",
+    "resolve_resource_profile",
 ]
+
+_LAZY_RUNTIME_EXPORTS = frozenset({
+    "pack",
+    "profile",
+    "ResourceProfile",
+    "RESOURCE_PROFILES",
+    "resolve_resource_profile",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_RUNTIME_EXPORTS:
+        from . import runtimes
+        return getattr(runtimes, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

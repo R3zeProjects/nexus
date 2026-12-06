@@ -5,27 +5,288 @@ or per-row 8-bit quantization, plus FP16 scales/mins and FP16 bias.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 DEFAULT_GROUP_SIZE = 64
 
+# Information-theoretically optimal 4-bit NormalFloat (NF4) codebook in [-1, 1]
+_NF4_LEVELS = (
+    -1.0,
+    -0.6961928009986877,
+    -0.5250730514526367,
+    -0.39491748809814453,
+    -0.28444138169288635,
+    -0.18477343022823334,
+    -0.09105003625154495,
+    0.0,
+    0.07958029955625534,
+    0.16093020141124725,
+    0.24611230194568634,
+    0.33791524171829224,
+    0.44070982933044434,
+    0.5626170039176941,
+    0.7229568362236023,
+    1.0,
+)
+_NF4_MIDPOINTS = tuple((_NF4_LEVELS[i] + _NF4_LEVELS[i + 1]) * 0.5 for i in range(15))
+_NF4_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+_NF4_MID_CACHE: dict[str, torch.Tensor] = {}
+
+# Information-theoretically optimal 3-bit NormalFloat (NF3) codebook in [-1, 1] (8 symmetric levels)
+_NF3_LEVELS = (
+    -1.0,
+    -0.592041015625,
+    -0.3359375,
+    -0.1109619140625,
+    0.1109619140625,
+    0.3359375,
+    0.592041015625,
+    1.0,
+)
+_NF3_MIDPOINTS = tuple((_NF3_LEVELS[i] + _NF3_LEVELS[i + 1]) * 0.5 for i in range(7))
+_NF3_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+_NF3_MID_CACHE: dict[str, torch.Tensor] = {}
+
+
+def _get_nf4_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    key = (str(device), dtype)
+    tbl = _NF4_TABLE_CACHE.get(key)
+    if tbl is None:
+        tbl = torch.tensor(_NF4_LEVELS, device=device, dtype=dtype)
+        _NF4_TABLE_CACHE[key] = tbl
+    return tbl
+
+
+def _get_nf4_midpoints(device: torch.device) -> torch.Tensor:
+    key = str(device)
+    mids = _NF4_MID_CACHE.get(key)
+    if mids is None:
+        mids = torch.tensor(_NF4_MIDPOINTS, device=device, dtype=torch.float32)
+        _NF4_MID_CACHE[key] = mids
+    return mids
+
+
+def _get_nf3_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    key = (str(device), dtype)
+    tbl = _NF3_TABLE_CACHE.get(key)
+    if tbl is None:
+        tbl = torch.tensor(_NF3_LEVELS, device=device, dtype=dtype)
+        _NF3_TABLE_CACHE[key] = tbl
+    return tbl
+
+
+def _get_nf3_midpoints(device: torch.device) -> torch.Tensor:
+    key = str(device)
+    mids = _NF3_MID_CACHE.get(key)
+    if mids is None:
+        mids = torch.tensor(_NF3_MIDPOINTS, device=device, dtype=torch.float32)
+        _NF3_MID_CACHE[key] = mids
+    return mids
+
+
+@dataclass(frozen=True)
+class ResourceProfile:
+    """Tunable compression, chunking, and VRAM/speed knobs (default: ``zero`` / zero-regym)."""
+
+    name: str = "zero"
+    quant_mode: str = "int8"  # "int8" | "mixed" | "int4"
+    quant_scheme: str = "nf4"  # "nf4" (higher quality + smaller) | "minmax"
+    quant_bits: int = 8
+    sensitive_bits: int = 8
+    group_size: int = 64
+    min_numel: int = 4096
+    io_chunk_bytes: int = 8 * 1024 * 1024
+    default_steps: int = 9
+    vae_offload: bool = False
+    allow_tf32: bool = True
+    inference_mode: bool = True
+
+
+RESOURCE_PROFILES: dict[str, ResourceProfile] = {
+    "zero": ResourceProfile(
+        name="zero",
+        quant_mode="int8",
+        quant_scheme="nf4",
+        quant_bits=8,
+        sensitive_bits=8,
+        group_size=64,
+        min_numel=4096,
+        io_chunk_bytes=8 * 1024 * 1024,
+        default_steps=9,
+        vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "mixed": ResourceProfile(
+        name="mixed",
+        quant_mode="mixed",
+        quant_scheme="nf4",
+        quant_bits=4,
+        sensitive_bits=8,
+        group_size=128,
+        min_numel=4096,
+        io_chunk_bytes=8 * 1024 * 1024,
+        default_steps=9,
+        vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "eco": ResourceProfile(
+        name="eco",
+        quant_mode="int4",
+        quant_scheme="nf4",
+        quant_bits=4,
+        sensitive_bits=4,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=4 * 1024 * 1024,
+        default_steps=9,
+        vae_offload=True,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "turbo": ResourceProfile(
+        name="turbo",
+        quant_mode="mixed",
+        quant_scheme="nf4",
+        quant_bits=4,
+        sensitive_bits=8,
+        group_size=128,
+        min_numel=4096,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=6,
+        vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "max_speed": ResourceProfile(
+        name="max_speed",
+        quant_mode="int8",
+        quant_scheme="nf4",
+        quant_bits=8,
+        sensitive_bits=8,
+        group_size=64,
+        min_numel=4096,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=5,
+        vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "ultra": ResourceProfile(
+        name="ultra",
+        quant_mode="mixed",
+        quant_scheme="nf3",
+        quant_bits=3,
+        sensitive_bits=4,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=8 * 1024 * 1024,
+        default_steps=9,
+        vae_offload=True,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "extreme": ResourceProfile(
+        name="extreme",
+        quant_mode="int3",
+        quant_scheme="nf3",
+        quant_bits=3,
+        sensitive_bits=3,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=4 * 1024 * 1024,
+        default_steps=9,
+        vae_offload=True,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+}
+
+
+def resolve_resource_profile(profile: str = "zero", **overrides) -> ResourceProfile:
+    """Resolve a named ``ResourceProfile`` (default ``zero`` / ``zero-regym``) with optional field overrides."""
+    key = (profile or "zero").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in ("zero_regym", "zero_regime", "default"):
+        key = "zero"
+    elif key == "balanced":
+        key = "mixed"
+    elif key == "4bit":
+        key = "eco"
+    elif key in ("3bit", "nf3"):
+        key = "extreme"
+    elif key in ("ultra_compress", "max_compress"):
+        key = "ultra"
+    elif key in ("maxspeed", "fast", "fastest"):
+        key = "max_speed"
+    if key not in RESOURCE_PROFILES:
+        raise ValueError(f"Unknown resource profile {profile!r}; expected one of {sorted(RESOURCE_PROFILES)}")
+    base = RESOURCE_PROFILES[key]
+    clean = {k: v for k, v in overrides.items() if v is not None and hasattr(base, k)}
+    return replace(base, **clean) if clean else base
+
+
+def _pack_3bit_octets(u: torch.Tensor) -> torch.Tensor:
+    """Pack uint8 values in [0..7] with shape (rows, 8*k) into (rows, 3*k) bytes (3.0 bpw)."""
+    rows = u.shape[0]
+    g = u.view(rows, -1, 8)
+    b0 = g[..., 0] | (g[..., 1] << 3) | ((g[..., 2] & 0x03) << 6)
+    b1 = ((g[..., 2] >> 2) & 0x01) | (g[..., 3] << 1) | (g[..., 4] << 4) | ((g[..., 5] & 0x01) << 7)
+    b2 = ((g[..., 5] >> 1) & 0x03) | (g[..., 6] << 2) | (g[..., 7] << 5)
+    return torch.stack((b0, b1, b2), dim=-1).reshape(rows, -1).contiguous()
+
+
+def _unpack_3bit_octets(packed: torch.Tensor) -> torch.Tensor:
+    """Unpack (rows, 3*k) bytes back to (rows, 8*k) uint8 indices in [0..7]."""
+    rows = packed.shape[0]
+    b = packed.view(rows, -1, 3)
+    b0, b1, b2 = b[..., 0], b[..., 1], b[..., 2]
+    i0 = b0 & 0x07
+    i1 = (b0 >> 3) & 0x07
+    i2 = ((b0 >> 6) & 0x03) | ((b1 & 0x01) << 2)
+    i3 = (b1 >> 1) & 0x07
+    i4 = (b1 >> 4) & 0x07
+    i5 = ((b1 >> 7) & 0x01) | ((b2 & 0x03) << 1)
+    i6 = (b2 >> 2) & 0x07
+    i7 = (b2 >> 5) & 0x07
+    return torch.stack((i0, i1, i2, i3, i4, i5, i6, i7), dim=-1).reshape(rows, -1)
+
 
 def _quantize_rows(
-    weight: torch.Tensor, bits: int, group_size: int = DEFAULT_GROUP_SIZE
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
-    """Quantize a 2D weight tensor into packed 4-bit nibbles or 8-bit int8."""
-    if bits not in (4, 8):
-        raise ValueError("bits must be 4 or 8")
+    weight: torch.Tensor,
+    bits: int,
+    group_size: int = DEFAULT_GROUP_SIZE,
+    scheme: str = "nf4",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, int, int]:
+    """Quantize a 2D weight tensor into packed 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit int8."""
+    if bits not in (3, 4, 8):
+        raise ValueError("bits must be 3, 4, or 8")
     w = weight.detach().to(torch.float32)
     rows, orig_cols = w.shape
     if bits == 8:
         max_abs = w.abs().amax(dim=1, keepdim=True)
         scale = torch.where(max_abs > 1e-12, max_abs / 127.0, torch.ones_like(max_abs))
         q = torch.clamp(torch.round(w / scale), -127.0, 127.0).to(torch.int8)
-        zeros = torch.zeros_like(scale, dtype=torch.float16)
-        return q, scale.to(torch.float16), zeros, orig_cols, orig_cols
+        return q, scale.to(torch.float16), None, orig_cols, orig_cols
+
+    if bits == 3:
+        gs = max(8, min(group_size, orig_cols))
+        gs = ((gs + 7) // 8) * 8
+        pad_cols = (gs - (orig_cols % gs)) % gs
+        if pad_cols:
+            w = F.pad(w, (0, pad_cols), value=0.0)
+        num_groups = w.shape[1] // gs
+        wg = w.view(rows, num_groups, gs)
+        absmax = wg.abs().amax(dim=-1, keepdim=True)
+        scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
+        wn = torch.clamp(wg / scale, -1.0, 1.0)
+        mids = _get_nf3_midpoints(w.device)
+        u = torch.bucketize(wn, mids).to(torch.uint8).view(rows, -1)
+        packed = _pack_3bit_octets(u)
+        return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
 
     gs = max(2, min(group_size, orig_cols))
     if gs % 2 != 0:
@@ -35,6 +296,16 @@ def _quantize_rows(
         w = F.pad(w, (0, pad_cols), value=0.0)
     num_groups = w.shape[1] // gs
     wg = w.view(rows, num_groups, gs)
+
+    if scheme in ("nf4", "nf3"):
+        absmax = wg.abs().amax(dim=-1, keepdim=True)
+        scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
+        wn = torch.clamp(wg / scale, -1.0, 1.0)
+        mids = _get_nf4_midpoints(w.device)
+        u = torch.bucketize(wn, mids).to(torch.uint8).view(rows, -1)
+        packed = (u[:, 0::2] << 4) | (u[:, 1::2] & 0x0F)
+        return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
+
     w_min = wg.amin(dim=-1, keepdim=True)
     w_max = wg.amax(dim=-1, keepdim=True)
     span = w_max - w_min
@@ -47,11 +318,12 @@ def _quantize_rows(
 def _dequantize_rows(
     packed: torch.Tensor,
     scale: torch.Tensor,
-    zeros: torch.Tensor,
+    zeros: torch.Tensor | None,
     bits: int,
     orig_cols: int,
     group_size: int,
     dtype: torch.dtype,
+    scheme: str = "nf4",
 ) -> torch.Tensor:
     """Dequantize packed weight rows back to ``dtype`` on the target device."""
     if bits == 8:
@@ -59,17 +331,37 @@ def _dequantize_rows(
             return packed.to(dtype) * scale.to(dtype)
         return (packed.to(torch.float32) * scale.to(torch.float32)).to(dtype)
     rows = packed.shape[0]
+    num_groups = scale.shape[1]
+    if bits == 3:
+        work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
+        tbl = _get_nf3_table(packed.device, work_dt)
+        idx = _unpack_3bit_octets(packed).reshape(-1).to(torch.long)
+        unpacked = tbl.index_select(0, idx).view(rows, num_groups, group_size)
+        deq = unpacked * scale.to(work_dt).unsqueeze(-1)
+        out = deq.view(rows, -1)[:, :orig_cols]
+        return out if work_dt == dtype else out.to(dtype)
     hi = (packed >> 4) & 0x0F
     lo = packed & 0x0F
+    if scheme in ("nf4", "nf3") or zeros is None:
+        work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
+        tbl = _get_nf4_table(packed.device, work_dt)
+        idx = torch.stack((hi, lo), dim=-1).reshape(-1).to(torch.long)
+        unpacked = tbl.index_select(0, idx).view(rows, num_groups, group_size)
+        deq = unpacked * scale.to(work_dt).unsqueeze(-1)
+        out = deq.view(rows, -1)[:, :orig_cols]
+        return out if work_dt == dtype else out.to(dtype)
+    if dtype in (torch.bfloat16, torch.float16):
+        unpacked = torch.stack((hi, lo), dim=-1).reshape(rows, num_groups, group_size).to(dtype)
+        deq = unpacked * scale.to(dtype).unsqueeze(-1) + zeros.to(dtype).unsqueeze(-1)
+        return deq.view(rows, -1)[:, :orig_cols]
     unpacked = torch.stack((hi, lo), dim=-1).reshape(rows, -1).to(torch.float32)
-    num_groups = scale.shape[1]
     ug = unpacked.view(rows, num_groups, group_size)
     deq = ug * scale.unsqueeze(-1).to(torch.float32) + zeros.unsqueeze(-1).to(torch.float32)
     return deq.view(rows, -1)[:, :orig_cols].to(dtype)
 
 
 class PackedLinear(nn.Module):
-    """Drop-in inference replacement for ``nn.Linear`` storing 4-bit or 8-bit weights."""
+    """Drop-in inference replacement for ``nn.Linear`` storing 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit weights."""
 
     def __init__(
         self,
@@ -79,18 +371,28 @@ class PackedLinear(nn.Module):
         bits: int = 4,
         bias: bool = True,
         group_size: int = DEFAULT_GROUP_SIZE,
+        scheme: str = "nf4",
     ) -> None:
         super().__init__()
-        if bits not in (4, 8):
-            raise ValueError("bits must be 4 or 8")
+        if bits not in (3, 4, 8):
+            raise ValueError("bits must be 3, 4, or 8")
         self.in_features = in_features
         self.out_features = out_features
         self.bits = bits
+        self.scheme = "int8" if bits == 8 else ("nf3" if bits == 3 else str(scheme))
         if bits == 8:
             self.group_size = in_features
             packed_cols = in_features
             num_groups = 1
             q_dtype = torch.int8
+        elif bits == 3:
+            gs = max(8, min(group_size, in_features))
+            gs = ((gs + 7) // 8) * 8
+            self.group_size = gs
+            padded_cols = in_features + ((gs - (in_features % gs)) % gs)
+            packed_cols = (padded_cols // 8) * 3
+            num_groups = padded_cols // gs
+            q_dtype = torch.uint8
         else:
             gs = max(2, min(group_size, in_features))
             if gs % 2 != 0:
@@ -103,14 +405,24 @@ class PackedLinear(nn.Module):
 
         self.register_buffer("qweight", torch.zeros((out_features, packed_cols), dtype=q_dtype))
         self.register_buffer("scale", torch.ones((out_features, num_groups), dtype=torch.float16))
-        self.register_buffer("zeros", torch.zeros((out_features, num_groups), dtype=torch.float16))
+        if bits == 4 and self.scheme == "minmax":
+            self.register_buffer("zeros", torch.zeros((out_features, num_groups), dtype=torch.float16))
+        else:
+            self.register_buffer("zeros", None)
         if bias:
             self.register_buffer("bias", torch.zeros(out_features, dtype=torch.float32))
         else:
             self.register_buffer("bias", None)
 
     @classmethod
-    def from_linear(cls, linear: nn.Linear, *, bits: int = 4, group_size: int = DEFAULT_GROUP_SIZE) -> "PackedLinear":
+    def from_linear(
+        cls,
+        linear: nn.Linear,
+        *,
+        bits: int = 4,
+        group_size: int = DEFAULT_GROUP_SIZE,
+        scheme: str = "nf4",
+    ) -> "PackedLinear":
         """Quantize an ``nn.Linear`` into a ``PackedLinear``."""
         mod = cls(
             linear.in_features,
@@ -118,12 +430,14 @@ class PackedLinear(nn.Module):
             bits=bits,
             bias=linear.bias is not None,
             group_size=group_size,
+            scheme=scheme,
         )
-        q, scale, zeros, _, _ = _quantize_rows(linear.weight, bits, group_size)
+        q, scale, zeros, _, _ = _quantize_rows(linear.weight, bits, group_size, scheme=mod.scheme)
         dev = linear.weight.device
         mod.qweight.copy_(q.to(dev))
         mod.scale.copy_(scale.to(dev))
-        mod.zeros.copy_(zeros.to(dev))
+        if zeros is not None and mod.zeros is not None:
+            mod.zeros.copy_(zeros.to(dev))
         if linear.bias is not None and mod.bias is not None:
             mod.bias.copy_(linear.bias.detach().to(torch.float32))
         return mod.to(dev)
@@ -132,12 +446,26 @@ class PackedLinear(nn.Module):
     def weight(self) -> torch.Tensor:
         """On-the-fly dequantized weight for modules (e.g. MultiheadAttention) reading .weight directly."""
         return _dequantize_rows(
-            self.qweight, self.scale, self.zeros, self.bits, self.in_features, self.group_size, torch.float32
+            self.qweight,
+            self.scale,
+            self.zeros,
+            self.bits,
+            self.in_features,
+            self.group_size,
+            torch.float32,
+            scheme=self.scheme,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         w = _dequantize_rows(
-            self.qweight, self.scale, self.zeros, self.bits, self.in_features, self.group_size, x.dtype
+            self.qweight,
+            self.scale,
+            self.zeros,
+            self.bits,
+            self.in_features,
+            self.group_size,
+            x.dtype,
+            scheme=self.scheme,
         )
         bias = self.bias.to(x.dtype) if self.bias is not None else None
         return F.linear(x, w, bias)
@@ -162,6 +490,7 @@ class PackedEmbedding(nn.Module):
         self.embedding_dim = embedding_dim
         self.bits = bits
         self.padding_idx = padding_idx
+        self.scheme = "int8" if bits == 8 else "nf4"
         if bits == 8:
             self.group_size = embedding_dim
             packed_cols = embedding_dim
@@ -179,7 +508,7 @@ class PackedEmbedding(nn.Module):
 
         self.register_buffer("qweight", torch.zeros((num_embeddings, packed_cols), dtype=q_dtype))
         self.register_buffer("scale", torch.ones((num_embeddings, num_groups), dtype=torch.float16))
-        self.register_buffer("zeros", torch.zeros((num_embeddings, num_groups), dtype=torch.float16))
+        self.register_buffer("zeros", None)
 
     @classmethod
     def from_embedding(
@@ -193,36 +522,119 @@ class PackedEmbedding(nn.Module):
             padding_idx=emb.padding_idx,
             group_size=group_size,
         )
-        q, scale, zeros, _, _ = _quantize_rows(emb.weight, bits, group_size)
+        q, scale, zeros, _, _ = _quantize_rows(emb.weight, bits, group_size, scheme=mod.scheme)
         dev = emb.weight.device
         mod.qweight.copy_(q.to(dev))
         mod.scale.copy_(scale.to(dev))
-        mod.zeros.copy_(zeros.to(dev))
+        if zeros is not None and mod.zeros is not None:
+            mod.zeros.copy_(zeros.to(dev))
         return mod.to(dev)
 
     def forward(self, indices: torch.Tensor) -> torch.Tensor:
         flat = indices.reshape(-1)
         q_rows = self.qweight.index_select(0, flat)
         s_rows = self.scale.index_select(0, flat)
-        z_rows = self.zeros.index_select(0, flat)
-        deq = _dequantize_rows(q_rows, s_rows, z_rows, self.bits, self.embedding_dim, self.group_size, torch.float32)
+        z_rows = self.zeros.index_select(0, flat) if self.zeros is not None else None
+        deq = _dequantize_rows(
+            q_rows, s_rows, z_rows, self.bits, self.embedding_dim, self.group_size, torch.float32, scheme=self.scheme
+        )
         if self.padding_idx is not None:
             deq = deq.masked_fill(flat.unsqueeze(-1) == self.padding_idx, 0.0)
         return deq.reshape(*indices.shape, self.embedding_dim)
 
 
 def pack_module(
-    module: nn.Module, *, bits: int = 4, min_numel: int = 128, group_size: int = DEFAULT_GROUP_SIZE
+    module: nn.Module,
+    *,
+    bits: int = 4,
+    min_numel: int = 128,
+    group_size: int = DEFAULT_GROUP_SIZE,
+    scheme: str = "nf4",
 ) -> nn.Module:
     """Recursively replace ``nn.Linear`` and ``nn.Embedding`` with packed equivalents in-place."""
     for name, child in list(module.named_children()):
         if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
-            setattr(module, name, PackedLinear.from_linear(child, bits=bits, group_size=group_size))
+            setattr(module, name, PackedLinear.from_linear(child, bits=bits, group_size=group_size, scheme=scheme))
         elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
             setattr(module, name, PackedEmbedding.from_embedding(child, bits=bits, group_size=group_size))
         else:
-            pack_module(child, bits=bits, min_numel=min_numel, group_size=group_size)
+            pack_module(child, bits=bits, min_numel=min_numel, group_size=group_size, scheme=scheme)
     return module
+
+
+_DEFAULT_SENSITIVE_PATTERNS = (
+    "attn",
+    "to_q",
+    "to_k",
+    "to_v",
+    "to_out",
+    "qkv",
+    "x_embedder",
+    "final_layer",
+    "proj_out",
+    "t_embedder",
+    "cap_embedder",
+)
+
+
+def pack_module_mixed(
+    module: nn.Module,
+    *,
+    sensitive_bits: int = 8,
+    default_bits: int = 4,
+    sensitive_patterns: tuple[str, ...] = _DEFAULT_SENSITIVE_PATTERNS,
+    min_numel: int = 128,
+    group_size: int = DEFAULT_GROUP_SIZE,
+    scheme: str = "nf4",
+    prefix: str = "",
+) -> nn.Module:
+    """Quantize sensitive attention/IO layers at higher precision (8-bit) and bulky MLPs at 4-bit (NF4)."""
+    for name, child in list(module.named_children()):
+        full_name = f"{prefix}.{name}" if prefix else name
+        if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
+            lowered = full_name.lower()
+            bits = sensitive_bits if any(pat in lowered for pat in sensitive_patterns) else default_bits
+            setattr(module, name, PackedLinear.from_linear(child, bits=bits, group_size=group_size, scheme=scheme))
+        elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
+            setattr(module, name, PackedEmbedding.from_embedding(child, bits=sensitive_bits, group_size=group_size))
+        else:
+            pack_module_mixed(
+                child,
+                sensitive_bits=sensitive_bits,
+                default_bits=default_bits,
+                sensitive_patterns=sensitive_patterns,
+                min_numel=min_numel,
+                group_size=group_size,
+                scheme=scheme,
+                prefix=full_name,
+            )
+    return module
+
+
+def profile(name: str = "zero", **overrides) -> ResourceProfile:
+    """Short alias for ``resolve_resource_profile`` (default: ``zero`` / zero-regym)."""
+    return resolve_resource_profile(name, **overrides)
+
+
+def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Module:
+    """One-line model compression using a ResourceProfile (``zero`` | ``mixed`` | ``eco`` | ``turbo``)."""
+    cfg = resolve_resource_profile(profile_name, **overrides)
+    if cfg.quant_mode == "mixed":
+        return pack_module_mixed(
+            module,
+            sensitive_bits=cfg.sensitive_bits,
+            default_bits=cfg.quant_bits,
+            min_numel=cfg.min_numel,
+            group_size=cfg.group_size,
+            scheme=cfg.quant_scheme,
+        )
+    return pack_module(
+        module,
+        bits=cfg.quant_bits,
+        min_numel=cfg.min_numel,
+        group_size=cfg.group_size,
+        scheme=cfg.quant_scheme,
+    )
 
 
 def _tensor_bytes(t: torch.Tensor) -> int:
