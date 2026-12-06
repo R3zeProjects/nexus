@@ -1,85 +1,112 @@
 # nexus-image
 
-**`nexus-image`** — отдельный подключаемый графический модуль-расширение и аддон визуальной преемственности для **`nexus-simple`**.
+**Version 0.1.2** · MIT · Python 3.10+
 
-В то время как `nexus-simple` отвечает исключительно за долговременную память (`FactStore`, `VectorMemoryIndex`, `HotColdContextManager`, `BPCN`, LLM/Agent orchestration), **`nexus-image`** отвечает за визуальную генерацию, стилизацию и главное — **создание согласованных серий, частичное изменение области и бесшовное продолжение готовых картинок БЕЗ полного перерендера заново**.
+`nexus-image` is the visual generation and editing project in the Nexus repository. It extends the SVYAZ idea of connecting models with useful context while keeping resource use configurable. The package combines a local Z-Image-Turbo bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
 
----
+## What's new in 0.1.2
 
-## Ключевые возможности
+- **NF4 and NF3 model slabs** for quantized diffusion inference, with resource presets for memory and speed trade-offs.
+- **Twelve task modes** for image generation and edits: `default`, `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`.
+- **ReferenceBank** accepts reference images from paths, folders, arrays, and image objects to guide generation and edits.
+- **Qwen3 VRAM guard:** when CUDA memory is shared with the diffusion model, the bridge can load Qwen3 using 4-bit NF4 quantization.
+- **Convenience API:** `NexusImage`, `draw()`, and `edit()` expose generation and localized editing without setting up the larger extension pipeline.
 
-1. **Трёхфазный художественный пайплайн (`Силуэт → Тени → Краски + Стиль`):**
-   - **Фаза 1 (`Silhouette`):** конструктивные формы, 3D-глубина, контуры и семантические маски областей (`sky`, `water`, `foliage`, `plumage_fur`, `architecture`, `ground_rock`).
-   - **Фаза 2 (`Shadows / Grisaille`):** монохромная светотень, мягкие ray-marched тени, AO и контровой свет *до* наложения цвета (`*_phase2_shadows.png`).
-   - **Фаза 3 (`Paint + Micro-Experts + StyleEngine`):** наложение красок, прогон подгружаемых нейронных микро-экспертов строго по своим маскам и объединение глобальным стилем (`Heun` ODE диффузия + цветовая кривая + оптика).
-2. **Подгружаемые микро-нейроэксперты (`nexus_image/micro_experts.py`):**
-   - Реальные лёгкие `PyTorch` Conv2d-адаптеры (`MicroRegionConvNet`, с NumPy-резервом).
-   - Умеют подгружать и проецировать веса из внешних обычных нейросетей: PyTorch `.pt`/`.pth` (включая `4D Conv2d` и `2D Linear`/LoRA слои), `.npz` и сжатые `.rnc` архивы (`nexus_simple.runtimes.weight_compression`), а также дообучаться через `distill_from_pair()`.
-3. **Аддон к моделям без перерендера (`nexus_image/continuity.py`):**
-   - `edit_region(...)` — меняет **ТОЛЬКО** указанную маску / bbox / объект, замораживая 100% остальных пикселей без сдвига (`PSNR = ∞` вне маски).
-   - `extend_canvas(...)` — бесшовно продолжает существующую картинку вправо/влево/вверх/вниз, адаптируя горизонт, палитру и спектральный профиль края без изменения исходных пикселей.
-   - `continue_series(...)` — сохраняет `SceneAnchor` в `NexusMemory` (порода/цвета/seed/стиль) и рисует следующие кадры серии с тем же персонажем.
-   - `refine_external_image(...)` — работает поверх PNG от **любой внешней нейросети**, оценивая псевдо-глубину, освещение и области и применяя локальных микро-экспертов и единый стиль.
+## Z-Image-Turbo generation and editing
 
----
+The lightweight API loads a local Z-Image-Turbo model, uses a named resource profile, and can condition generation on a base image and one or more references. Local edits can use a mask or normalized bounding box and preserve surrounding context.
 
-## Установка и совместная работа с `nexus-simple`
+```python
+from nexus_image import NexusImage
 
-```bash
-# 1. Ядро памяти (из папки reks / nexus-simple)
-pip install -e ../reks
+image = NexusImage(
+    profile="ultra",            # NF3 profile for a smaller model footprint
+    mode="photo",
+    model_dir="./models/Z-Image-Turbo",
+)
 
-# 2. Визуальное расширение (из папки nexus-image)
-pip install -e .
+result = image.draw(
+    "A red fox in a snowy pine forest at dusk",
+    "./out/fox.png",
+    size=(768, 768),
+    refs="./references/",
+    seed=42,
+)
+
+edited = image.edit(
+    "./out/fox.png",
+    "Add a small brass lantern hanging from the nearest branch",
+    "./out/fox_lantern.png",
+    area=(0.10, 0.08, 0.48, 0.55),
+    refs=["./references/lantern.png"],
+    mode="detail_swap",
+)
 ```
 
-### Пример совместного использования
+`draw()` and `edit()` return a result dictionary with output paths and run metadata. Model files are loaded from `model_dir`; install a PyTorch build compatible with your accelerator for GPU inference.
+
+## Profiles and modes
+
+Resource profiles configure quantization, slab chunking, offload behavior, and default steps. Available presets are `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`. You can override profile settings when constructing `NexusImage`.
+
+Task modes set prompt and edit defaults: `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`, in addition to `default`.
+
+Reference images may be supplied as a single path, a folder, a sequence of paths, or image objects. Edit regions can be specified with a mask or a normalized `(left, top, right, bottom)` area.
+
+## Procedural pipeline and continuity tools
+
+The extension API remains available for staged silhouette → shadows → paint rendering, style grading, micro-experts, scene rigs, and continuity operations. It supports region edits, canvas extension, image refinement, and series anchors stored through `NexusMemory`.
 
 ```python
 from nexus_simple import NexusMemory
 from nexus_image import attach_nexus_image
 
-with NexusMemory(save_dir="./mem", embed_provider="hash_offline", use_bpcn=False) as mem:
-    img = attach_nexus_image(mem)
-
-    # 1. Базовая генерация с сохранением якоря в NexusMemory (Силуэт -> Тени -> Краски + Стиль)
-    base = img.generate_image(
+with NexusMemory(save_dir="./memory", embed_provider="hash_offline", use_bpcn=False) as memory:
+    visual = attach_nexus_image(memory)
+    base = visual.generate_image(
         "Barn owl perched on a winter branch at night",
         output_dir="./out",
-        stem="owl_base",
+        stem="owl",
         style="cinematic_oil",
         save_phases=True,
         use_llm=False,
     )
-
-    # 2. Частичная доработка области БЕЗ перерендера остальной совы и фона
-    edited = img.edit_region(
+    edited = visual.edit_region(
         anchor_id="active",
-        prompt="glowing lantern on the left",
+        prompt="A glowing lantern on the left",
         bbox=(0.04, 0.35, 0.30, 0.72),
         output_dir="./out",
         stem="owl_with_lantern",
     )
-
-    # 3. Продолжение картинки вправо (левая исходная часть заморожена попиксельно)
-    extended = img.extend_canvas(
-        edited["image_path"],
-        direction="right",
-        expand_ratio=0.5,
-        prompt="pine tree",
-        output_dir="./out",
-        stem="owl_panorama",
-    )
 ```
 
+The procedural extension and the Z-Image-Turbo API are separate workflows. The extension API provides its built-in renderer; the `NexusImage` facade runs the local model bridge.
+
+## Install from this repository
+
+The repository keeps the two projects on separate branches. Clone each branch into its own directory when using both:
+
+```bash
+git clone --branch nexus-simple --single-branch https://github.com/R3zeProjects/nexus.git nexus-simple
+git clone --branch nexus-image --single-branch https://github.com/R3zeProjects/nexus.git nexus-image
+
+python -m pip install -e ./nexus-simple
+python -m pip install -e "./nexus-image[torch]"
+```
+
+Install a PyTorch build that matches your CUDA or other supported accelerator. Download or configure the Z-Image-Turbo model separately and pass its directory as `model_dir`.
+
 ## CLI
+
+The extension CLI provides inspection and procedural rendering commands:
 
 ```bash
 python -m nexus_image rigs
 python -m nexus_image experts
 python -m nexus_image styles
-python -m nexus_image image "Northern lights over snowy pine lake" --style cinematic_oil --phases
-python -m nexus_image edit ./out/owl_base.png --bbox 0.05 0.35 0.30 0.75 --prompt "lantern" --out ./out/edit.png
-python -m nexus_image extend ./out/owl_base.png --direction right --expand-ratio 0.5 --out ./out/ext.png
-python -m nexus_image addon ./external_sd_render.png --regions water sky --style photoreal_film
+python -m nexus_image image "Northern lights over a snowy pine lake" --style cinematic_oil --phases
+python -m nexus_image edit ./out/owl.png --bbox 0.05 0.35 0.30 0.75 --prompt "lantern" --out ./out/edit.png
+python -m nexus_image extend ./out/owl.png --direction right --expand-ratio 0.5 --out ./out/panorama.png
 ```
+
+For the model-backed API, use `NexusImage.draw()` and `NexusImage.edit()` from Python.
