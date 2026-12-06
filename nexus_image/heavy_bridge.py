@@ -36,7 +36,10 @@ from nexus_simple.runtimes.bus_io import MappedSlab, PinnedBusStreamer, write_al
 from nexus_simple.runtimes.packed_layers import (
     DEFAULT_GROUP_SIZE,
     PackedLinear,
+    ResourceProfile,
+    _DEFAULT_SENSITIVE_PATTERNS,
     module_tensor_bytes,
+    resolve_resource_profile,
 )
 
 DEFAULT_SLAB_CACHE_DIR = Path(
@@ -105,17 +108,24 @@ def quantize_module_to_device(
     module: Any,
     *,
     bits: int = 8,
+    quant_mode: str = "auto",
+    quant_scheme: str = "nf4",
+    sensitive_bits: int = 8,
+    sensitive_patterns: tuple[str, ...] = _DEFAULT_SENSITIVE_PATTERNS,
     min_numel: int = 4096,
     group_size: int = DEFAULT_GROUP_SIZE,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
 ) -> dict[str, Any]:
-    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` with minimal peak RAM/VRAM."""
+    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / int4 / mixed) with minimal peak RAM/VRAM."""
     if torch is None or nn is None:
         raise RuntimeError("PyTorch is required")
-    if bits not in (4, 8):
-        raise ValueError("bits must be 4 or 8")
+    if bits not in (3, 4, 8):
+        raise ValueError("bits must be 3, 4, or 8")
+    q_mode = (quant_mode or "auto").strip().lower()
+    if q_mode == "auto":
+        q_mode = "mixed" if bits in (3, 4) and sensitive_bits > bits else (f"int{bits}")
 
     t0 = time.perf_counter()
     raw_bytes = int(module_tensor_bytes(module))
@@ -131,22 +141,48 @@ def quantize_module_to_device(
 
     dtype_obj = getattr(torch, keep_dtype)
     replaced = 0
+    replaced_8 = 0
+    replaced_4 = 0
+    replaced_3 = 0
 
-    def _walk(mod: Any) -> None:
-        nonlocal replaced
+    def _walk(mod: Any, prefix: str = "") -> None:
+        nonlocal replaced, replaced_8, replaced_4, replaced_3
         for name, child in list(mod.named_children()):
+            full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
-                # Quantize single layer on q_dev (10-30x faster on CUDA), then store packed buffers on t_dev
+                if q_mode == "mixed":
+                    lowered = full_name.lower()
+                    layer_bits = sensitive_bits if any(p in lowered for p in sensitive_patterns) else bits
+                elif q_mode == "int8":
+                    layer_bits = 8
+                elif q_mode == "int4":
+                    layer_bits = 4
+                elif q_mode == "int3":
+                    layer_bits = 3
+                else:
+                    layer_bits = bits
                 if child.weight.device != q_dev:
                     child = child.to(q_dev)
-                packed = PackedLinear.from_linear(child, bits=bits, group_size=group_size)
+                layer_scheme = "int8" if layer_bits == 8 else ("nf3" if layer_bits == 3 else ("nf4" if quant_scheme == "nf3" else quant_scheme))
+                packed = PackedLinear.from_linear(
+                    child,
+                    bits=layer_bits,
+                    group_size=group_size,
+                    scheme=layer_scheme,
+                )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)
                 setattr(mod, name, packed)
                 del child
                 replaced += 1
+                if layer_bits == 8:
+                    replaced_8 += 1
+                elif layer_bits == 4:
+                    replaced_4 += 1
+                else:
+                    replaced_3 += 1
             else:
-                _walk(child)
+                _walk(child, full_name)
 
     _walk(module)
     if module is not None:
@@ -179,7 +215,12 @@ def quantize_module_to_device(
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
         "bits": int(bits),
+        "quant_mode": q_mode,
         "quantized_layers": replaced,
+        "quantized_8bit": replaced_8,
+        "quantized_4bit": replaced_4,
+        "quantized_3bit": replaced_3,
+        "group_size": int(group_size),
         "raw_bytes": raw_bytes,
         "packed_bytes": packed_bytes,
         "compression_ratio": round(raw_bytes / max(1, packed_bytes), 3),
@@ -213,6 +254,7 @@ def save_packed_module_slab(
                 "out_features": int(sub.out_features),
                 "bits": int(sub.bits),
                 "group_size": int(sub.group_size),
+                "scheme": str(getattr(sub, "scheme", "minmax")),
                 "bias": sub.bias is not None,
             })
 
@@ -269,6 +311,7 @@ def load_packed_module_slab(
     *,
     target_device: str = "auto",
     use_pinned_bus: bool = True,
+    io_chunk_bytes: int = 8 * 1024 * 1024,
 ) -> dict[str, Any]:
     """Hydrate a meta/empty model skeleton directly from a 4KB-aligned ``.nxsb`` slab onto CPU or CUDA."""
     if torch is None or nn is None:
@@ -296,13 +339,14 @@ def load_packed_module_slab(
                 bits=int(spec["bits"]),
                 bias=bool(spec["bias"]),
                 group_size=int(spec["group_size"]),
+                scheme=str(spec.get("scheme", "minmax")),
             )
             _set_submodule(empty_module, str(spec["path"]), shell)
 
     io_ms_sum = 0.0
     bus_ms_sum = 0.0
     if use_pinned_bus and t_dev.startswith("cuda"):
-        streamer = PinnedBusStreamer(device=t_dev)
+        streamer = PinnedBusStreamer(device=t_dev, chunk_bytes=int(io_chunk_bytes))
         with MappedSlab(slab_p, prefetch=True) as slab:
             for name in slab.keys():
                 t_io0 = time.perf_counter()
@@ -358,7 +402,12 @@ class NexusPromptEmbedCache:
         self.root = Path(cache_dir) / "prompts"
         self.slabs_dir = self.root / "slabs"
         self.slabs_dir.mkdir(parents=True, exist_ok=True)
-        self.mem = NexusMemory(save_dir=str(self.root / "memory"), embed_provider="hash_offline")
+        self.mem = NexusMemory(
+            save_dir=str(self.root / "memory"),
+            embed_provider="hash_offline",
+            use_bpcn=False,
+            use_vector_db=False,
+        )
 
     @staticmethod
     def key_for(model_id: str, prompt: str, max_sequence_length: int = 512) -> str:
@@ -441,6 +490,19 @@ class NexusPromptEmbedCache:
             }, ensure_ascii=False),
         )
         return {"key": key, "slab_path": str(slab_p), "shapes": shapes}
+
+    def save_scene_context(self, image_path: str | Path, prompt: str) -> None:
+        """Persist the generating scene prompt in NexusMemory keyed by resolved image path."""
+        img_key = hashlib.sha256(str(Path(image_path).resolve()).encode("utf-8")).hexdigest()[:24]
+        self.mem.ctrl.svyaz.store.put("nexus_scene_ctx", f"img:{img_key}", str(prompt))
+
+    def get_scene_context(self, image_path: str | Path) -> str | None:
+        """Recall the original scene context prompt for an image from NexusMemory."""
+        img_key = hashlib.sha256(str(Path(image_path).resolve()).encode("utf-8")).hexdigest()[:24]
+        fact = self.mem.ctrl.svyaz.store.get("nexus_scene_ctx", f"img:{img_key}")
+        if fact is None:
+            return None
+        return str(getattr(fact, "value", getattr(fact, "obj", fact)))
 
     def close(self) -> None:
         close_fn = getattr(self.mem, "close", None)

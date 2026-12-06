@@ -1,0 +1,271 @@
+"""Ultra-simple high-level API for NexusImage (default: zero-regym) with task modes & multi-reference support.
+
+Examples:
+    from nexus_image import NexusImage, draw, edit, IMAGE_MODES
+
+    # 1. One-line generation (default: zero-regym)
+    draw("Fluffy orange tabby cat on a windowsill", "cat.png")
+
+    # 2. Task-specific modes + compression profiles ("zero", "mixed", "eco", "ultra", "extreme", "max-speed")
+    draw("Black cat in neon rain", "cat_cinema.png", mode="cinema", profile="ultra")
+
+    # 3. Base reference image + array OR folder of reference images
+    draw("Cat in new style", "out.png", base_ref="cat.png", refs=["ref1.png", "ref2.png"], mode="style_transfer")
+    draw("Cat relit", "out2.png", base_ref="cat.png", refs=r"C:\\refs_folder", mode="relight")
+
+    # 4. Single-detail edit (100% locked outside area + automatic NexusMemory context recall + optional refs)
+    edit("cat.png", "emerald green velvet bow", "cat_green.png", area=(0.28, 0.40, 0.68, 0.72), refs=["velvet_ref.png"])
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+from .heavy_bridge import DEFAULT_SLAB_CACHE_DIR, resolve_resource_profile
+from .z_image_backend import DEFAULT_Z_IMAGE_DIR, generate_with_z_image_turbo
+
+
+@dataclass(frozen=True)
+class ImageModePreset:
+    name: str
+    prompt_suffix: str
+    default_strength: float = 0.65
+    default_steps: int | None = None
+    mask_shape: str = "ellipse"
+    ref_blend: float = 0.22
+
+
+IMAGE_MODES: dict[str, ImageModePreset] = {
+    "default": ImageModePreset("default", ""),
+    "photo": ImageModePreset("photo", "photorealistic, natural lighting, crisp 85mm lens optics, fine micro-detail"),
+    "portrait": ImageModePreset("portrait", "studio portrait photography, shallow depth of field, sharp eyes, natural skin and fur texture"),
+    "cinema": ImageModePreset("cinema", "cinematic 35mm film still, dramatic rim lighting, rich shadows, anamorphic depth"),
+    "anime": ImageModePreset("anime", "high-detail anime illustration, crisp clean linework, vibrant cel shading, expressive lighting"),
+    "concept": ImageModePreset("concept", "masterpiece digital concept art, painterly brushwork, atmospheric perspective, epic composition"),
+    "product": ImageModePreset("product", "commercial studio product photography, clean softbox lighting, crisp reflections, ultra-sharp focus"),
+    "sketch": ImageModePreset("sketch", "clean architectural ink and graphite sketch, crisp line drawing, subtle cross-hatching", default_steps=5),
+    "detail_swap": ImageModePreset("detail_swap", "seamless natural integration matching original lighting and perspective", default_strength=0.80, mask_shape="ellipse", ref_blend=0.28),
+    "relight": ImageModePreset("relight", "consistent subject geometry with transformed atmospheric lighting and color grading", default_strength=0.48, ref_blend=0.35),
+    "style_transfer": ImageModePreset("style_transfer", "preserving composition and subject while adopting reference artistic medium and palette", default_strength=0.58, ref_blend=0.35),
+    "upscale_refine": ImageModePreset("upscale_refine", "ultra-crisp high-frequency micro-detail, sharp texture refinement, zero artifacts", default_strength=0.32, default_steps=9, ref_blend=0.15),
+}
+
+
+def resolve_image_mode(mode: str | None = None) -> ImageModePreset:
+    key = (mode or "default").strip().lower().replace("-", "_").replace(" ", "_")
+    if key not in IMAGE_MODES:
+        raise ValueError(f"Unknown image mode {mode!r}; expected one of {sorted(IMAGE_MODES)}")
+    return IMAGE_MODES[key]
+
+
+def _parse_size(size: int | tuple[int, int]) -> tuple[int, int]:
+    if isinstance(size, (tuple, list)):
+        return int(size[0]), int(size[1])
+    s = int(size)
+    return s, s
+
+
+class NexusImage:
+    """Minimal, ergonomic facade over NexusImage + NexusSimple heavy diffusion acceleration."""
+
+    def __init__(
+        self,
+        profile: str = "zero",
+        *,
+        mode: str = "default",
+        model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+        cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+        use_slab_cache: bool = True,
+        **overrides: Any,
+    ) -> None:
+        self.model_dir = Path(model_dir)
+        self.cache_dir = Path(cache_dir)
+        self.use_slab_cache = bool(use_slab_cache)
+        self.profile_name = str(profile)
+        self.mode_name = str(mode)
+        self.overrides = dict(overrides)
+        self.config = resolve_resource_profile(profile, **overrides)
+        self.mode_preset = resolve_image_mode(mode)
+
+    def use(self, profile: str | None = None, *, mode: str | None = None, **overrides: Any) -> "NexusImage":
+        """Switch resource profile (``zero``|``mixed``|``eco``|``ultra``|``extreme``|``max-speed``) or task mode."""
+        if profile is not None:
+            self.profile_name = str(profile)
+        if overrides:
+            self.overrides.update(overrides)
+        self.config = resolve_resource_profile(self.profile_name, **self.overrides)
+        if mode is not None:
+            self.mode_name = str(mode)
+            self.mode_preset = resolve_image_mode(mode)
+        return self
+
+    def draw(
+        self,
+        prompt: str,
+        output: str | Path,
+        *,
+        mode: str | None = None,
+        base_ref: str | Path | Any | None = None,
+        refs: str | Path | Sequence[str | Path | Any] | None = None,
+        strength: float | None = None,
+        ref_blend: float | None = None,
+        size: int | tuple[int, int] = 768,
+        steps: int | None = None,
+        seed: int = 42,
+        guidance_scale: float = 0.0,
+    ) -> dict[str, Any]:
+        """Generate an image from text (optionally guided by ``base_ref`` and an array/folder of ``refs``)."""
+        w, h = _parse_size(size)
+        preset = resolve_image_mode(mode) if mode is not None else self.mode_preset
+        full_prompt = f"{prompt}, {preset.prompt_suffix}" if preset.prompt_suffix else prompt
+        eff_steps = (
+            int(steps)
+            if steps is not None
+            else (int(preset.default_steps) if preset.default_steps is not None else int(self.config.default_steps))
+        )
+        eff_strength = float(strength) if strength is not None else float(preset.default_strength)
+        eff_blend = float(ref_blend) if ref_blend is not None else float(preset.ref_blend)
+        return generate_with_z_image_turbo(
+            full_prompt,
+            model_dir=self.model_dir,
+            output_path=output,
+            width=w,
+            height=h,
+            steps=eff_steps,
+            guidance_scale=guidance_scale,
+            seed=seed,
+            base_image=base_ref,
+            references=refs,
+            ref_blend=eff_blend,
+            strength=eff_strength,
+            profile=self.profile_name,
+            quant_bits=self.overrides.get("quant_bits"),
+            quant_mode=self.overrides.get("quant_mode"),
+            group_size=self.overrides.get("group_size"),
+            io_chunk_bytes=self.overrides.get("io_chunk_bytes"),
+            min_numel=self.overrides.get("min_numel"),
+            vae_offload=self.overrides.get("vae_offload"),
+            allow_tf32=self.overrides.get("allow_tf32"),
+            cache_dir=self.cache_dir,
+            use_slab_cache=self.use_slab_cache,
+        )
+
+    def edit(
+        self,
+        image: str | Path | Any,
+        prompt: str,
+        output: str | Path,
+        *,
+        area: Sequence[float] | None = None,
+        mask: str | Path | Any | None = None,
+        refs: str | Path | Sequence[str | Path | Any] | None = None,
+        mode: str | None = None,
+        mask_shape: str | None = None,
+        preserve_context: bool = True,
+        strength: float | None = None,
+        ref_blend: float | None = None,
+        size: int | tuple[int, int] = 768,
+        steps: int | None = None,
+        seed: int = 77,
+        guidance_scale: float = 0.0,
+    ) -> dict[str, Any]:
+        """Apply a single localized edit inside ``area`` or ``mask``, preserving context & locking outside pixels."""
+        w, h = _parse_size(size)
+        preset = resolve_image_mode(mode or "detail_swap")
+        eff_steps = (
+            int(steps)
+            if steps is not None
+            else (int(preset.default_steps) if preset.default_steps is not None else int(self.config.default_steps))
+        )
+        eff_strength = float(strength) if strength is not None else float(preset.default_strength)
+        eff_mask_shape = str(mask_shape) if mask_shape is not None else preset.mask_shape
+        eff_blend = float(ref_blend) if ref_blend is not None else float(preset.ref_blend)
+        return generate_with_z_image_turbo(
+            prompt,
+            model_dir=self.model_dir,
+            output_path=output,
+            width=w,
+            height=h,
+            steps=eff_steps,
+            guidance_scale=guidance_scale,
+            seed=seed,
+            base_image=image,
+            references=refs,
+            ref_blend=eff_blend,
+            mask_image=mask,
+            bbox=area,
+            mask_shape=eff_mask_shape,
+            preserve_context=preserve_context,
+            strength=eff_strength,
+            profile=self.profile_name,
+            quant_bits=self.overrides.get("quant_bits"),
+            quant_mode=self.overrides.get("quant_mode"),
+            group_size=self.overrides.get("group_size"),
+            io_chunk_bytes=self.overrides.get("io_chunk_bytes"),
+            min_numel=self.overrides.get("min_numel"),
+            vae_offload=self.overrides.get("vae_offload"),
+            allow_tf32=self.overrides.get("allow_tf32"),
+            cache_dir=self.cache_dir,
+            use_slab_cache=self.use_slab_cache,
+        )
+
+
+def draw(
+    prompt: str,
+    output: str | Path,
+    *,
+    profile: str = "zero",
+    mode: str = "default",
+    base_ref: str | Path | Any | None = None,
+    refs: str | Path | Sequence[str | Path | Any] | None = None,
+    strength: float | None = None,
+    size: int | tuple[int, int] = 768,
+    steps: int | None = None,
+    seed: int = 42,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """One-line image generation with task modes, resource profiles, and multi-reference support."""
+    return NexusImage(profile, mode=mode, model_dir=model_dir, cache_dir=cache_dir, **overrides).draw(
+        prompt, output, base_ref=base_ref, refs=refs, strength=strength, size=size, steps=steps, seed=seed
+    )
+
+
+def edit(
+    image: str | Path | Any,
+    prompt: str,
+    output: str | Path,
+    *,
+    area: Sequence[float] | None = None,
+    mask: str | Path | Any | None = None,
+    refs: str | Path | Sequence[str | Path | Any] | None = None,
+    mode: str = "detail_swap",
+    mask_shape: str | None = None,
+    preserve_context: bool = True,
+    strength: float | None = None,
+    profile: str = "zero",
+    size: int | tuple[int, int] = 768,
+    steps: int | None = None,
+    seed: int = 77,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """One-line single-change masked edit with automatic context recall, optional refs, and 100% locked outside pixels."""
+    return NexusImage(profile, model_dir=model_dir, cache_dir=cache_dir, **overrides).edit(
+        image,
+        prompt,
+        output,
+        area=area,
+        mask=mask,
+        refs=refs,
+        mode=mode,
+        mask_shape=mask_shape,
+        preserve_context=preserve_context,
+        strength=strength,
+        size=size,
+        steps=steps,
+        seed=seed,
+    )

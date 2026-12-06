@@ -6,6 +6,8 @@ from .ai_composer import (
     detect_prefabs_from_prompt,
     expand_ai_scene_spec,
 )
+from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, edit, resolve_image_mode
+from .reference_bank import analyze_references, harmonize_image_with_references, resolve_reference_paths
 from .continuity import (
     SceneAnchor,
     edit_image_region,
@@ -79,6 +81,8 @@ from .z_image_backend import (
     has_inprocess_diffusers_cuda,
 )
 
+__version__ = "0.1.2"
+
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",
     "ContourCritic",
@@ -91,6 +95,8 @@ __all__ = [
     "HeavyZImageSession",
     "HookPoint",
     "HookRegistry",
+    "IMAGE_MODES",
+    "ImageModePreset",
     "LayerRole",
     "MaterialSpec",
     "MediaProExtension",
@@ -98,6 +104,7 @@ __all__ = [
     "MicroExpertRegistry",
     "MicroRegionExpert",
     "ModelZooProfile",
+    "NexusImage",
     "NexusImageExtension",
     "NexusPromptEmbedCache",
     "PREFAB_EXPANDERS",
@@ -126,6 +133,8 @@ __all__ = [
     "detect_environment_from_prompt",
     "detect_prefabs_from_prompt",
     "diffuse_edge_locked_np",
+    "draw",
+    "edit",
     "edit_image_region",
     "estimate_pseudo_depth_and_regions",
     "estimate_scene_lighting",

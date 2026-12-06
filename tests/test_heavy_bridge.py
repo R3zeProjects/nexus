@@ -148,6 +148,73 @@ class HeavyBridgeTests(unittest.TestCase):
         self.assertGreater(stats["compression_ratio"], 4.5)
 
     @unittest.skipIf(torch is None, "PyTorch not installed")
+    def test_quantize_mixed_and_profiles(self) -> None:
+        torch.manual_seed(13)
+
+        class _MixedDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn_qkv = nn.Linear(128, 128)
+                self.mlp_w1 = nn.Linear(128, 256)
+                self.mlp_w2 = nn.Linear(256, 128)
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                return self.mlp_w2(torch.nn.functional.gelu(self.mlp_w1(self.attn_qkv(x))))
+
+        mod = _MixedDiT().eval()
+        stats = quantize_module_to_device(
+            mod,
+            bits=4,
+            quant_mode="mixed",
+            sensitive_bits=8,
+            min_numel=1024,
+            group_size=64,
+            quant_device="cpu",
+            target_device="cpu",
+            keep_dtype="bfloat16",
+        )
+        self.assertEqual(stats["quant_mode"], "mixed")
+        self.assertEqual(stats["quantized_8bit"], 1)
+        self.assertEqual(stats["quantized_4bit"], 2)
+        self.assertGreater(stats["compression_ratio"], 2.8)
+        with tempfile.TemporaryDirectory() as td:
+            sess = HeavyZImageSession(Path(td) / "Z-Image-Turbo", profile="zero-regym", cache_dir=td)
+            try:
+                self.assertEqual(sess.resource_profile.name, "zero")
+                self.assertEqual(sess.quant_bits, 8)
+                self.assertTrue(str(sess.transformer_slab_path).endswith("Z-Image-Turbo_transformer_int8.nxsb"))
+            finally:
+                sess.prompt_cache.close()
+
+    def test_simple_api_facade_and_profile_switching(self) -> None:
+        from nexus_image import NexusImage
+
+        img = NexusImage()  # default zero-regym
+        self.assertEqual(img.config.name, "zero")
+        self.assertEqual(img.config.quant_bits, 8)
+
+        img.use("eco", group_size=128)
+        self.assertEqual(img.config.name, "eco")
+        self.assertEqual(img.config.quant_scheme, "nf4")
+        self.assertEqual(img.config.group_size, 128)
+        self.assertTrue(img.config.vae_offload)
+
+        img.use("ultra")
+        self.assertEqual(img.config.quant_bits, 3)
+        self.assertEqual(img.config.sensitive_bits, 4)
+
+    def test_scene_context_persistence_for_localized_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = NexusPromptEmbedCache(td)
+            try:
+                img_p = Path(td) / "cat.png"
+                cache.save_scene_context(img_p, "Fluffy orange tabby cat on sunlit windowsill")
+                recalled = cache.get_scene_context(img_p)
+                self.assertEqual(recalled, "Fluffy orange tabby cat on sunlit windowsill")
+            finally:
+                cache.close()
+
+    @unittest.skipIf(torch is None, "PyTorch not installed")
     def test_nexus_prompt_embed_cache_roundtrip_and_memory_index(self) -> None:
         torch.manual_seed(3)
         with tempfile.TemporaryDirectory() as td:
@@ -182,6 +249,36 @@ class HeavyBridgeTests(unittest.TestCase):
         self.assertEqual(res["max_outside_diff"], 0.0)
         self.assertEqual(res["shape"], [64, 64, 3])
         self.assertGreater(float(np.abs(res["image_rgb"][24:40, 24:40] - base[24:40, 24:40]).mean()), 0.02)
+
+    def test_image_modes_and_reference_bank_array_and_folder(self) -> None:
+        from PIL import Image
+        from nexus_image import IMAGE_MODES, analyze_references, harmonize_image_with_references, resolve_image_mode
+
+        self.assertGreaterEqual(len(IMAGE_MODES), 11)
+        self.assertEqual(resolve_image_mode("cinema").name, "cinema")
+        self.assertEqual(resolve_image_mode("detail_swap").mask_shape, "ellipse")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            im1 = Image.fromarray(np.full((64, 64, 3), [20, 180, 60], dtype=np.uint8), mode="RGB")
+            im2 = Image.fromarray(np.full((64, 64, 3), [30, 150, 50], dtype=np.uint8), mode="RGB")
+            p1, p2 = d / "ref1.png", d / "ref2.png"
+            im1.save(p1)
+            im2.save(p2)
+
+            st_arr = analyze_references([p1, p2])
+            st_dir = analyze_references(d)
+            self.assertEqual(st_arr["count"], 2)
+            self.assertEqual(st_dir["count"], 2)
+            self.assertIn("emerald-green", st_dir["prompt_suffix"])
+
+            base = Image.fromarray(np.full((64, 64, 3), [180, 40, 40], dtype=np.uint8), mode="RGB")
+            mask = np.zeros((64, 64), dtype=np.float32)
+            mask[16:48, 16:48] = 1.0
+            harm = harmonize_image_with_references(base, st_dir, mask_arr=mask, blend=0.5)
+            h_arr = np.asarray(harm)
+            self.assertTrue(np.array_equal(h_arr[0, 0], np.array([180, 40, 40], dtype=np.uint8)))
+            self.assertGreater(int(h_arr[32, 32, 1]), 40)
 
 
 if __name__ == "__main__":

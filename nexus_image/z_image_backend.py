@@ -34,11 +34,13 @@ from .heavy_bridge import (
     load_packed_module_slab,
     quantize_module_to_device,
     recommended_quant_bits,
+    resolve_resource_profile,
     save_packed_module_slab,
 )
+from .reference_bank import analyze_references, harmonize_image_with_references
 
 DEFAULT_Z_IMAGE_DIR = Path(r"G:\mdels\Z-Image-Turbo")
-_SESSION_CACHE: dict[tuple[str, int, str], "HeavyZImageSession"] = {}
+_SESSION_CACHE: dict[tuple[Any, ...], "HeavyZImageSession"] = {}
 
 
 def find_cuda_python() -> Path | None:
@@ -103,16 +105,46 @@ class HeavyZImageSession:
         self,
         model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
         *,
+        profile: str = "zero",
         quant_bits: int | None = None,
+        quant_mode: str | None = None,
+        group_size: int | None = None,
+        io_chunk_bytes: int | None = None,
+        min_numel: int | None = None,
+        vae_offload: bool | None = None,
+        allow_tf32: bool | None = None,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
-        min_numel: int = 4096,
     ) -> None:
         self.model_dir = Path(model_dir)
-        self.quant_bits = int(quant_bits) if quant_bits is not None else recommended_quant_bits()
+        overrides: dict[str, Any] = {}
+        if quant_bits is not None:
+            overrides["quant_bits"] = int(quant_bits)
+            if quant_mode is None:
+                overrides["quant_mode"] = f"int{int(quant_bits)}"
+        if quant_mode is not None:
+            overrides["quant_mode"] = str(quant_mode)
+        if group_size is not None:
+            overrides["group_size"] = int(group_size)
+        if io_chunk_bytes is not None:
+            overrides["io_chunk_bytes"] = int(io_chunk_bytes)
+        if min_numel is not None:
+            overrides["min_numel"] = int(min_numel)
+        if vae_offload is not None:
+            overrides["vae_offload"] = bool(vae_offload)
+        if allow_tf32 is not None:
+            overrides["allow_tf32"] = bool(allow_tf32)
+
+        self.resource_profile = resolve_resource_profile(profile, **overrides)
+        self.quant_bits = int(self.resource_profile.quant_bits)
+        self.quant_mode = str(self.resource_profile.quant_mode)
+        self.group_size = int(self.resource_profile.group_size)
+        self.io_chunk_bytes = int(self.resource_profile.io_chunk_bytes)
+        self.min_numel = int(self.resource_profile.min_numel)
+        self.vae_offload = bool(self.resource_profile.vae_offload)
+        self.allow_tf32 = bool(self.resource_profile.allow_tf32)
         self.cache_dir = Path(cache_dir)
         self.use_slab_cache = bool(use_slab_cache)
-        self.min_numel = int(min_numel)
 
         self.prompt_cache = NexusPromptEmbedCache(self.cache_dir)
         self.transformer: Any = None
@@ -124,7 +156,14 @@ class HeavyZImageSession:
 
     @property
     def transformer_slab_path(self) -> Path:
-        return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_int{self.quant_bits}.nxsb"
+        scheme = self.resource_profile.quant_scheme
+        if self.quant_mode == "int8" and self.group_size == 64:
+            tag = "int8"
+        elif self.quant_mode == "int4" and self.group_size == 64 and scheme == "minmax":
+            tag = "int4"
+        else:
+            tag = f"{self.quant_mode}_{scheme}_g{self.group_size}"
+        return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_{tag}.nxsb"
 
     def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
         """Return prompt_embeds for each prompt, loading Qwen3 ONLY on cache misses and freeing it immediately."""
@@ -150,14 +189,33 @@ class HeavyZImageSession:
                 tok = AutoTokenizer.from_pretrained(str(self.model_dir / "tokenizer"))
                 self.tokenizer = tok
 
-            # Load Qwen3 text_encoder temporarily, encode all missing prompts in one batch, then free completely
+            # Load Qwen3 text_encoder temporarily; if VRAM is shared with transformer, pack Qwen3 to 4-bit (~2.2 GB) on CUDA
             te = AutoModel.from_pretrained(
                 str(self.model_dir / "text_encoder"),
                 dtype=torch.bfloat16,
                 low_cpu_mem_usage=True,
             )
-            te_dev = "cuda" if torch.cuda.is_available() else "cpu"
-            te.to(te_dev)
+            te_dev = "cpu"
+            if torch.cuda.is_available():
+                free_vram, _ = torch.cuda.mem_get_info()
+                if free_vram >= int(9.5 * (1024 ** 3)):
+                    te_dev = "cuda"
+                    te.to(te_dev)
+                elif free_vram >= int(3.2 * (1024 ** 3)):
+                    te_dev = "cuda"
+                    quantize_module_to_device(
+                        te,
+                        bits=4,
+                        quant_mode="int4",
+                        quant_scheme="nf4",
+                        min_numel=4096,
+                        group_size=128,
+                        quant_device="cuda",
+                        target_device="cuda",
+                        keep_dtype="bfloat16",
+                    )
+                else:
+                    te.to(te_dev)
             te.eval()
 
             try:
@@ -232,11 +290,15 @@ class HeavyZImageSession:
                 slab_p,
                 target_device="cuda",
                 use_pinned_bus=True,
+                io_chunk_bytes=self.io_chunk_bytes,
             )
             self.transformer = empty_tr.eval()
             self.load_telemetry = {
                 "source": "nexus_mapped_slab",
+                "profile": self.resource_profile.name,
+                "quant_mode": self.quant_mode,
                 "quant_bits": self.quant_bits,
+                "group_size": self.group_size,
                 "slab_hit": True,
                 "slab_path": str(slab_p),
                 "packed_bytes": slab_stats["packed_bytes"],
@@ -253,7 +315,11 @@ class HeavyZImageSession:
             q_stats = quantize_module_to_device(
                 tr,
                 bits=self.quant_bits,
+                quant_mode=self.quant_mode,
+                quant_scheme=self.resource_profile.quant_scheme,
+                sensitive_bits=self.resource_profile.sensitive_bits,
                 min_numel=self.min_numel,
+                group_size=self.group_size,
                 quant_device="cuda",
                 target_device="cuda",
                 keep_dtype="bfloat16",
@@ -264,12 +330,20 @@ class HeavyZImageSession:
                 s_info = save_packed_module_slab(
                     self.transformer,
                     slab_p,
-                    extra_meta={"model_name": self.model_dir.name, "quant_bits": self.quant_bits},
+                    extra_meta={
+                        "model_name": self.model_dir.name,
+                        "quant_mode": self.quant_mode,
+                        "quant_bits": self.quant_bits,
+                        "group_size": self.group_size,
+                    },
                 )
                 save_ms = float(s_info["elapsed_ms"])
             self.load_telemetry = {
                 "source": "pretrained_quantized",
+                "profile": self.resource_profile.name,
+                "quant_mode": self.quant_mode,
                 "quant_bits": self.quant_bits,
+                "group_size": self.group_size,
                 "slab_hit": False,
                 "slab_path": str(slab_p) if self.use_slab_cache else None,
                 "raw_bytes": q_stats["raw_bytes"],
@@ -312,18 +386,47 @@ class HeavyZImageSession:
 def get_heavy_zimage_session(
     model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
     *,
+    profile: str = "zero",
     quant_bits: int | None = None,
+    quant_mode: str | None = None,
+    group_size: int | None = None,
+    io_chunk_bytes: int | None = None,
+    min_numel: int | None = None,
+    vae_offload: bool | None = None,
+    allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
 ) -> HeavyZImageSession:
     mdir = Path(model_dir)
-    bits = int(quant_bits) if quant_bits is not None else recommended_quant_bits()
     cdir = Path(cache_dir)
-    key = (str(mdir), bits, str(cdir))
+    probe = resolve_resource_profile(
+        profile,
+        **{
+            k: v
+            for k, v in {
+                "quant_bits": quant_bits,
+                "quant_mode": quant_mode or (f"int{int(quant_bits)}" if quant_bits is not None else None),
+                "group_size": group_size,
+                "io_chunk_bytes": io_chunk_bytes,
+                "min_numel": min_numel,
+                "vae_offload": vae_offload,
+                "allow_tf32": allow_tf32,
+            }.items()
+            if v is not None
+        },
+    )
+    key = (str(mdir), probe.quant_mode, probe.quant_bits, probe.group_size, probe.vae_offload, str(cdir))
     if key not in _SESSION_CACHE:
         _SESSION_CACHE[key] = HeavyZImageSession(
             mdir,
-            quant_bits=bits,
+            profile=profile,
+            quant_bits=quant_bits,
+            quant_mode=quant_mode,
+            group_size=group_size,
+            io_chunk_bytes=io_chunk_bytes,
+            min_numel=min_numel,
+            vae_offload=vae_offload,
+            allow_tf32=allow_tf32,
             cache_dir=cdir,
             use_slab_cache=use_slab_cache,
         )
@@ -341,10 +444,21 @@ def run_z_image_inprocess(
     guidance_scale: float = 0.0,
     seed: int = 42,
     base_image: str | Path | Any | None = None,
+    references: str | Path | Sequence[str | Path | Any] | None = None,
+    ref_blend: float = 0.22,
     mask_image: str | Path | Any | None = None,
     bbox: Sequence[float] | None = None,
+    mask_shape: str = "ellipse",
+    preserve_context: bool = True,
     strength: float = 0.65,
+    profile: str = "zero",
     quant_bits: int | None = None,
+    quant_mode: str | None = None,
+    group_size: int | None = None,
+    io_chunk_bytes: int | None = None,
+    min_numel: int | None = None,
+    vae_offload: bool | None = None,
+    allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
     sequential_offload: bool = False,
@@ -366,105 +480,156 @@ def run_z_image_inprocess(
 
     session = get_heavy_zimage_session(
         mdir,
+        profile=profile,
         quant_bits=quant_bits,
+        quant_mode=quant_mode,
+        group_size=group_size,
+        io_chunk_bytes=io_chunk_bytes,
+        min_numel=min_numel,
+        vae_offload=vae_offload,
+        allow_tf32=allow_tf32,
         cache_dir=cache_dir,
         use_slab_cache=use_slab_cache,
     )
-    # Stage 1: Encode prompt via NexusMemory/MappedSlab cache (frees Qwen3 before transformer allocates VRAM)
-    embeds_batch, prompt_stats = session.encode_prompts([prompt])
+    if session.allow_tf32:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+
+    # Stage 1: Preserve original scene context from NexusMemory + incorporate reference array/folder details
+    effective_prompt = prompt
+    recalled_context = False
+    if preserve_context and base_image is not None and isinstance(base_image, (str, Path)):
+        base_ctx = session.prompt_cache.get_scene_context(base_image)
+        if base_ctx and base_ctx.strip().lower() not in prompt.strip().lower() and len(prompt) < len(base_ctx):
+            effective_prompt = f"{prompt}, seamlessly replacing only the masked detail inside scene ({base_ctx})"
+            recalled_context = True
+
+    ref_stats = analyze_references(references, prompt_cache=session.prompt_cache) if references is not None else {"count": 0, "prompt_suffix": ""}
+    if ref_stats.get("prompt_suffix"):
+        effective_prompt = f"{effective_prompt}, {ref_stats['prompt_suffix']}"
+
+    embeds_batch, prompt_stats = session.encode_prompts([effective_prompt])
     pe_gpu = [p.to("cuda", dtype=torch.bfloat16) for p in embeds_batch[0]]
 
-    # Stage 2: Ensure quantized transformer + bfloat16 VAE are GPU-resident
+    # Stage 2: Ensure quantized transformer + bfloat16 VAE are loaded
     load_stats = session.ensure_loaded()
     torch.cuda.reset_peak_memory_stats()
     t_gen0 = time.perf_counter()
     gen = torch.Generator("cuda").manual_seed(int(seed))
+    infer_ctx = torch.inference_mode() if session.resource_profile.inference_mode else torch.no_grad()
+    with infer_ctx:
+        if base_image is not None and (mask_image is not None or bbox is not None):
+            mode = "inpaint"
+            init_im = _ensure_rgb_pil(base_image, (w16, h16))
+            orig_np = _np.asarray(init_im, dtype=_np.float32) / 255.0
+            if mask_image is not None:
+                m_im = (
+                    _PILImage.open(str(mask_image)).convert("L").resize((w16, h16))
+                    if isinstance(mask_image, (str, Path))
+                    else _PILImage.fromarray(
+                        _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
+                        mode="L",
+                    ).resize((w16, h16))
+                )
+                m_arr = _np.asarray(m_im, dtype=_np.float32) / 255.0
+            else:
+                x0, y0, x1, y1 = [float(v) for v in bbox]  # type: ignore[misc]
+                if max(abs(x0), abs(y0), abs(x1), abs(y1)) <= 1.05:
+                    x0, x1 = x0 * w16, x1 * w16
+                    y0, y1 = y0 * h16, y1 * h16
+                x0_i, x1_i = max(0, min(w16 - 1, int(round(x0)))), max(0, min(w16, int(round(x1))))
+                y0_i, y1_i = max(0, min(h16 - 1, int(round(y0)))), max(0, min(h16, int(round(y1))))
+                m_arr = _np.zeros((h16, w16), dtype=_np.float32)
+                if str(mask_shape).lower() == "ellipse":
+                    yy, xx = _np.ogrid[:h16, :w16]
+                    cx = 0.5 * (x0_i + x1_i)
+                    cy = 0.5 * (y0_i + y1_i)
+                    rx = max(1.0, 0.5 * (x1_i - x0_i))
+                    ry = max(1.0, 0.5 * (y1_i - y0_i))
+                    dist = _np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
+                    # Core 1.0 inside r<=0.78, smooth cosine feather to 0.0 at r=1.0, strict 0.0 outside
+                    m_arr = _np.where(
+                        dist <= 0.78,
+                        1.0,
+                        _np.where(dist < 1.0, 0.5 * (1.0 + _np.cos(_np.pi * (dist - 0.78) / 0.22)), 0.0),
+                    ).astype(_np.float32)
+                else:
+                    m_arr[y0_i:y1_i, x0_i:x1_i] = 1.0
+                m_im = _PILImage.fromarray((m_arr * 255.0).clip(0, 255).astype(_np.uint8), mode="L")
 
-    if base_image is not None and (mask_image is not None or bbox is not None):
-        mode = "inpaint"
-        init_im = _ensure_rgb_pil(base_image, (w16, h16))
-        orig_np = _np.asarray(init_im, dtype=_np.float32) / 255.0
-        if mask_image is not None:
-            m_im = (
-                _PILImage.open(str(mask_image)).convert("L").resize((w16, h16))
-                if isinstance(mask_image, (str, Path))
-                else _PILImage.fromarray(
-                    _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
-                    mode="L",
-                ).resize((w16, h16))
+            pipe = session.get_pipeline("inpaint")
+            guided_init = (
+                harmonize_image_with_references(init_im, ref_stats, mask_arr=m_arr, blend=float(ref_blend))
+                if ref_stats.get("count")
+                else init_im
             )
-            m_arr = _np.asarray(m_im, dtype=_np.float32) / 255.0
+            result_im = pipe(
+                prompt=None,
+                prompt_embeds=pe_gpu,
+                image=guided_init,
+                mask_image=m_im,
+                strength=float(strength),
+                height=h16,
+                width=w16,
+                num_inference_steps=max(2, int(steps)),
+                guidance_scale=float(guidance_scale),
+                generator=gen,
+            ).images[0].convert("RGB")
+            res_np = _np.asarray(result_im, dtype=_np.float32) / 255.0
+            outer = m_arr > 0.02
+            alpha = m_arr.copy()
+            for _ in range(3):
+                alpha = alpha * 0.5 + (
+                    _np.roll(alpha, -1, 0) + _np.roll(alpha, 1, 0) + _np.roll(alpha, -1, 1) + _np.roll(alpha, 1, 1)
+                ) * 0.125
+            alpha = alpha * outer
+            a3 = alpha[..., None]
+            blended = _np.clip(orig_np * (1.0 - a3) + res_np * a3, 0.0, 1.0)
+            blended[~outer] = orig_np[~outer]
+            max_out = float(_np.max(_np.abs(blended[~outer] - orig_np[~outer]))) if bool(_np.any(~outer)) else 0.0
+            preserved_ratio = round(float(_np.sum(~outer)) / max(1, w16 * h16), 4)
+            _PILImage.fromarray((blended * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
+        elif base_image is not None:
+            mode = "img2img"
+            init_im = _ensure_rgb_pil(base_image, (w16, h16))
+            guided_init = (
+                harmonize_image_with_references(init_im, ref_stats, blend=float(ref_blend))
+                if ref_stats.get("count")
+                else init_im
+            )
+            pipe = session.get_pipeline("img2img")
+            result_im = pipe(
+                prompt=None,
+                prompt_embeds=pe_gpu,
+                image=guided_init,
+                strength=float(strength),
+                height=h16,
+                width=w16,
+                num_inference_steps=max(2, int(steps)),
+                guidance_scale=float(guidance_scale),
+                generator=gen,
+            ).images[0].convert("RGB")
+            result_im.save(str(out_p))
+            session.prompt_cache.save_scene_context(out_p, prompt)
+            max_out = None
+            preserved_ratio = 0.0
         else:
-            x0, y0, x1, y1 = [float(v) for v in bbox]  # type: ignore[misc]
-            if max(abs(x0), abs(y0), abs(x1), abs(y1)) <= 1.05:
-                x0, x1 = x0 * w16, x1 * w16
-                y0, y1 = y0 * h16, y1 * h16
-            x0_i, x1_i = max(0, min(w16 - 1, int(round(x0)))), max(0, min(w16, int(round(x1))))
-            y0_i, y1_i = max(0, min(h16 - 1, int(round(y0)))), max(0, min(h16, int(round(y1))))
-            m_arr = _np.zeros((h16, w16), dtype=_np.float32)
-            m_arr[y0_i:y1_i, x0_i:x1_i] = 1.0
-            m_im = _PILImage.fromarray((m_arr * 255.0).astype(_np.uint8), mode="L")
-
-        pipe = session.get_pipeline("inpaint")
-        result_im = pipe(
-            prompt=None,
-            prompt_embeds=pe_gpu,
-            image=init_im,
-            mask_image=m_im,
-            strength=float(strength),
-            height=h16,
-            width=w16,
-            num_inference_steps=max(2, int(steps)),
-            guidance_scale=float(guidance_scale),
-            generator=gen,
-        ).images[0].convert("RGB")
-        res_np = _np.asarray(result_im, dtype=_np.float32) / 255.0
-        outer = m_arr > 0.02
-        alpha = m_arr.copy()
-        for _ in range(3):
-            alpha = alpha * 0.5 + (
-                _np.roll(alpha, -1, 0) + _np.roll(alpha, 1, 0) + _np.roll(alpha, -1, 1) + _np.roll(alpha, 1, 1)
-            ) * 0.125
-        alpha = alpha * outer
-        a3 = alpha[..., None]
-        blended = _np.clip(orig_np * (1.0 - a3) + res_np * a3, 0.0, 1.0)
-        blended[~outer] = orig_np[~outer]
-        max_out = float(_np.max(_np.abs(blended[~outer] - orig_np[~outer]))) if bool(_np.any(~outer)) else 0.0
-        preserved_ratio = round(float(_np.sum(~outer)) / max(1, w16 * h16), 4)
-        _PILImage.fromarray((blended * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
-    elif base_image is not None:
-        mode = "img2img"
-        init_im = _ensure_rgb_pil(base_image, (w16, h16))
-        pipe = session.get_pipeline("img2img")
-        result_im = pipe(
-            prompt=None,
-            prompt_embeds=pe_gpu,
-            image=init_im,
-            strength=float(strength),
-            height=h16,
-            width=w16,
-            num_inference_steps=max(2, int(steps)),
-            guidance_scale=float(guidance_scale),
-            generator=gen,
-        ).images[0].convert("RGB")
-        result_im.save(str(out_p))
-        max_out = None
-        preserved_ratio = 0.0
-    else:
-        mode = "txt2img"
-        pipe = session.get_pipeline("txt2img")
-        result_im = pipe(
-            prompt=None,
-            prompt_embeds=pe_gpu,
-            height=h16,
-            width=w16,
-            num_inference_steps=max(2, int(steps)),
-            guidance_scale=float(guidance_scale),
-            generator=gen,
-        ).images[0].convert("RGB")
-        result_im.save(str(out_p))
-        max_out = None
-        preserved_ratio = 0.0
+            mode = "txt2img"
+            pipe = session.get_pipeline("txt2img")
+            result_im = pipe(
+                prompt=None,
+                prompt_embeds=pe_gpu,
+                height=h16,
+                width=w16,
+                num_inference_steps=max(2, int(steps)),
+                guidance_scale=float(guidance_scale),
+                generator=gen,
+            ).images[0].convert("RGB")
+            result_im.save(str(out_p))
+            session.prompt_cache.save_scene_context(out_p, prompt)
+            max_out = None
+            preserved_ratio = 0.0
 
     gen_ms = round((time.perf_counter() - t_gen0) * 1000.0, 2)
     wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -473,6 +638,9 @@ def run_z_image_inprocess(
     return {
         "kind": "z_image_turbo_nexus",
         "mode": mode,
+        "profile": session.resource_profile.name,
+        "quant_mode": session.quant_mode,
+        "group_size": session.group_size,
         "model_dir": str(mdir),
         "device": str(torch.cuda.get_device_name(0)),
         "quant_bits": session.quant_bits,
@@ -486,6 +654,8 @@ def run_z_image_inprocess(
         "vram_peak_gb": vram_peak_gb,
         "preserved_ratio": preserved_ratio,
         "max_outside_diff": max_out,
+        "context_recalled": recalled_context,
+        "references_used": int(ref_stats.get("count", 0)),
         "image_path": str(out_p),
         "nexus_bridge": {
             **prompt_stats,
@@ -505,10 +675,21 @@ def generate_with_z_image_turbo(
     guidance_scale: float = 0.0,
     seed: int = 42,
     base_image: str | Path | Any | None = None,
+    references: str | Path | Sequence[str | Path | Any] | None = None,
+    ref_blend: float = 0.22,
     mask_image: str | Path | Any | None = None,
     bbox: Sequence[float] | None = None,
+    mask_shape: str = "ellipse",
+    preserve_context: bool = True,
     strength: float = 0.65,
+    profile: str = "zero",
     quant_bits: int | None = None,
+    quant_mode: str | None = None,
+    group_size: int | None = None,
+    io_chunk_bytes: int | None = None,
+    min_numel: int | None = None,
+    vae_offload: bool | None = None,
+    allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
     sequential_offload: bool = False,
@@ -525,10 +706,21 @@ def generate_with_z_image_turbo(
             guidance_scale=guidance_scale,
             seed=seed,
             base_image=base_image,
+            references=references,
+            ref_blend=ref_blend,
             mask_image=mask_image,
             bbox=bbox,
+            mask_shape=mask_shape,
+            preserve_context=preserve_context,
             strength=strength,
+            profile=profile,
             quant_bits=quant_bits,
+            quant_mode=quant_mode,
+            group_size=group_size,
+            io_chunk_bytes=io_chunk_bytes,
+            min_numel=min_numel,
+            vae_offload=vae_offload,
+            allow_tf32=allow_tf32,
             cache_dir=cache_dir,
             use_slab_cache=use_slab_cache,
             sequential_offload=sequential_offload,
@@ -572,10 +764,21 @@ def generate_with_z_image_turbo(
             "guidance_scale": float(guidance_scale),
             "seed": int(seed),
             "base_image": base_arg,
+            "references": [str(r) for r in references] if isinstance(references, (list, tuple)) else (str(references) if isinstance(references, (str, Path)) else None),
+            "ref_blend": float(ref_blend),
             "mask_image": mask_arg,
             "bbox": list(bbox) if bbox is not None else None,
+            "mask_shape": mask_shape,
+            "preserve_context": bool(preserve_context),
             "strength": float(strength),
+            "profile": profile,
             "quant_bits": quant_bits,
+            "quant_mode": quant_mode,
+            "group_size": group_size,
+            "io_chunk_bytes": io_chunk_bytes,
+            "min_numel": min_numel,
+            "vae_offload": vae_offload,
+            "allow_tf32": allow_tf32,
             "cache_dir": str(cache_dir),
             "use_slab_cache": bool(use_slab_cache),
             "sequential_offload": bool(sequential_offload),
