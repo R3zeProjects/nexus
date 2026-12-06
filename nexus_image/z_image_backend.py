@@ -105,10 +105,8 @@ def _apply_native_postprocess(
     grade: str | None = None,
     optics: bool = False,
 ) -> Any:
-    """Apply nexus-image native micro-detail, TensorCanvas color grading, and camera optics to HxWx3 float32 [0..1]."""
+    """Apply TensorCanvas color grading / crisp camera optics first, then micro-detail sharpening last."""
     out = _np.asarray(arr_rgb, dtype=_np.float32)
-    if float(detail_enhance) > 1e-4:
-        out = apply_detail_micro_enhance_np(out, strength=float(detail_enhance))
     if grade or optics:
         from nexus_simple.media import TensorCanvas
 
@@ -120,8 +118,18 @@ def _apply_native_postprocess(
             apply_style_grading_np(canvas, str(grade))
         if optics:
             depth_norm = estimate_pseudo_depth_and_regions(canvas._arr[..., :3])[0]
-            apply_photoreal_camera_optics(canvas, depth_norm)
+            # Crisp optical finishing on neural renders: zero haze/chroma blur, gentle bloom & DoF
+            apply_photoreal_camera_optics(
+                canvas,
+                depth_norm,
+                haze_strength=0.0,
+                dof_strength=0.10,
+                bloom_strength=0.04,
+                chroma_strength=0.0,
+            )
         out = canvas._arr[..., :3].copy()
+    if float(detail_enhance) > 1e-4:
+        out = apply_detail_micro_enhance_np(out, strength=float(detail_enhance))
     return _np.clip(out, 0.0, 1.0)
 
 
