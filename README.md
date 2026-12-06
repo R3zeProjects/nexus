@@ -2,17 +2,18 @@
 
 **`nexus_simple`** is a lightweight, **local-LLM-first** O(1)-VRAM dynamic memory, hybrid retrieval, and giant-context processing library built for local inference engines (`llama.cpp` / `llama-server`, LM Studio, Ollama, vLLM, Qwen, Ternary Bonsai).
 
-Nexus continues the idea behind **SVYAZ** (“connection”): connect a model to useful memory while keeping resource use practical.
+Nexus connects local models with persistent, searchable memory while keeping resource use practical.
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.1.2`
+- **Version:** `0.1.4`
 - **License:** MIT
 
-### What's new in 0.1.2
+### What's new in 0.1.4
 
-- **NF4 and NF3 packed inference:** `PackedLinear` and `PackedEmbedding` support 4-bit NormalFloat (NF4), 3-bit NormalFloat (NF3), and 8-bit integer weights. The bfloat16 and float16 paths dequantize directly to the requested compute dtype.
+- **Faster NF4/NF3 inference:** NF4 quantization uses a byte lookup table and MSE-optimized scales; NF3 unpacking uses an integer path. Scale and dtype data are cached, and bfloat16/float16 dequantization stays in the requested dtype.
 - **Named resource profiles:** `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme` configure quantization, chunk size, offload, and default inference steps together.
+- **Hardware-aware selection:** `auto_profile()` chooses a profile from detected CUDA VRAM and bus topology, with overrides for individual settings.
 - **Lazy packing API:** `pack()` and `profile()` are exported from `nexus_simple`; the optional PyTorch runtime loads only when one of these features is used.
 - The memory, retrieval, context, local inference, and distributed numeric-expert APIs remain available.
 
@@ -88,15 +89,17 @@ with NexusMemory(
 ### 2. Custom Embedder Function
 
 ```python
-from nexus_simple import SVYAZContextController, SVYAZControllerConfig, EmbedderConfig, VectorDBConfig
+from nexus_simple import NexusMemory
 
-cfg = SVYAZControllerConfig(
-    vector_db=VectorDBConfig(backend="sqlite", db_path="vectors.db"),
-    embedder=EmbedderConfig(provider="callable", custom_fn=my_embed_fn),
-)
-with SVYAZContextController(cfg) as ctrl:
-    ctrl.ingest_turn("Reactor Alpha switched to active.")
-    ctx = ctrl.build_context("What is the status of Reactor Alpha?")
+with NexusMemory(
+    vector_backend="sqlite",
+    vector_db_path="vectors.db",
+    embed_provider="callable",
+    embed_callable=my_embed_fn,
+    use_bpcn=False,
+) as memory:
+    memory.ingest("Reactor Alpha switched to active.")
+    context = memory.ask_context_dynamic("What is the status of Reactor Alpha?")
 ```
 
 ### 3. Giant Queries & Recursive Tree Map-Reduce
@@ -158,7 +161,7 @@ See [ALPHA_RESULTS.md](ALPHA_RESULTS.md) for the recorded run and reproducibilit
 
 ## Project layout
 
-- `nexus_simple/memory_core/` — Facts, sessions, and the SVYAZ memory controller.
+- `nexus_simple/memory_core/` — Fact storage, sessions, and the Nexus memory controller.
 - `nexus_simple/retrieval/` — Embeddings, vector storage, evidence search, and fusion.
 - `nexus_simple/context/` — Budgeting, chunking, working memory, and tiered storage.
 - `nexus_simple/runtimes/` — Local generation, packed layers, native adapters, and operations tools.
@@ -252,14 +255,15 @@ See [modular architecture and backend contracts](docs/MODULAR_ARCHITECTURE.md), 
 The packed-layer runtime reduces stored linear and embedding weights with NF4, NF3, or INT8 quantization. Choose a preset or override its fields:
 
 ```python
-from nexus_simple import pack, profile
+from nexus_simple import auto_profile, pack, profile
 
 settings = profile("ultra")
 packed_model = pack(model, profile_name="ultra")
-print(settings.quant_scheme, settings.quant_bits, settings.default_steps)
+hardware_settings = auto_profile()
+print(settings.quant_scheme, settings.quant_bits, hardware_settings.name)
 ```
 
-Profiles are configuration presets; actual speed and memory use depend on model, hardware, and backend. See `nexus_simple/runtimes/packed_layers.py` for available fields.
+`auto_profile()` selects a preset from detected CUDA VRAM and system bus topology. Profiles are configuration presets; actual speed and memory use depend on model, hardware, and backend. See `nexus_simple/runtimes/packed_layers.py` for available fields.
 
 ## Visual Extension (`nexus-image`)
 
