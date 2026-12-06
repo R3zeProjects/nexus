@@ -165,7 +165,10 @@ class HeavyZImageSession:
         group_size: int | None = None,
         io_chunk_bytes: int | None = None,
         min_numel: int | None = None,
+        mse_scale_opt: bool | None = None,
         vae_offload: bool | None = None,
+        vae_tiling: bool | None = None,
+        vae_slicing: bool | None = None,
         allow_tf32: bool | None = None,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
@@ -184,8 +187,14 @@ class HeavyZImageSession:
             overrides["io_chunk_bytes"] = int(io_chunk_bytes)
         if min_numel is not None:
             overrides["min_numel"] = int(min_numel)
+        if mse_scale_opt is not None:
+            overrides["mse_scale_opt"] = bool(mse_scale_opt)
         if vae_offload is not None:
             overrides["vae_offload"] = bool(vae_offload)
+        if vae_tiling is not None:
+            overrides["vae_tiling"] = bool(vae_tiling)
+        if vae_slicing is not None:
+            overrides["vae_slicing"] = bool(vae_slicing)
         if allow_tf32 is not None:
             overrides["allow_tf32"] = bool(allow_tf32)
 
@@ -451,7 +460,10 @@ def get_heavy_zimage_session(
     group_size: int | None = None,
     io_chunk_bytes: int | None = None,
     min_numel: int | None = None,
+    mse_scale_opt: bool | None = None,
     vae_offload: bool | None = None,
+    vae_tiling: bool | None = None,
+    vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
@@ -468,13 +480,25 @@ def get_heavy_zimage_session(
                 "group_size": group_size,
                 "io_chunk_bytes": io_chunk_bytes,
                 "min_numel": min_numel,
+                "mse_scale_opt": mse_scale_opt,
                 "vae_offload": vae_offload,
+                "vae_tiling": vae_tiling,
+                "vae_slicing": vae_slicing,
                 "allow_tf32": allow_tf32,
             }.items()
             if v is not None
         },
     )
-    key = (str(mdir), probe.quant_mode, probe.quant_bits, probe.group_size, probe.vae_offload, str(cdir))
+    key = (
+        str(mdir),
+        probe.quant_mode,
+        probe.quant_bits,
+        probe.group_size,
+        probe.vae_offload,
+        probe.vae_tiling,
+        probe.vae_slicing,
+        str(cdir),
+    )
     if key not in _SESSION_CACHE:
         _SESSION_CACHE[key] = HeavyZImageSession(
             mdir,
@@ -484,7 +508,10 @@ def get_heavy_zimage_session(
             group_size=group_size,
             io_chunk_bytes=io_chunk_bytes,
             min_numel=min_numel,
+            mse_scale_opt=mse_scale_opt,
             vae_offload=vae_offload,
+            vae_tiling=vae_tiling,
+            vae_slicing=vae_slicing,
             allow_tf32=allow_tf32,
             cache_dir=cdir,
             use_slab_cache=use_slab_cache,
@@ -520,7 +547,10 @@ def run_z_image_inprocess(
     group_size: int | None = None,
     io_chunk_bytes: int | None = None,
     min_numel: int | None = None,
+    mse_scale_opt: bool | None = None,
     vae_offload: bool | None = None,
+    vae_tiling: bool | None = None,
+    vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
@@ -549,7 +579,10 @@ def run_z_image_inprocess(
         group_size=group_size,
         io_chunk_bytes=io_chunk_bytes,
         min_numel=min_numel,
+        mse_scale_opt=mse_scale_opt,
         vae_offload=vae_offload,
+        vae_tiling=vae_tiling,
+        vae_slicing=vae_slicing,
         allow_tf32=allow_tf32,
         cache_dir=cache_dir,
         use_slab_cache=use_slab_cache,
@@ -788,7 +821,10 @@ def generate_with_z_image_turbo(
     group_size: int | None = None,
     io_chunk_bytes: int | None = None,
     min_numel: int | None = None,
+    mse_scale_opt: bool | None = None,
     vae_offload: bool | None = None,
+    vae_tiling: bool | None = None,
+    vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
@@ -823,7 +859,10 @@ def generate_with_z_image_turbo(
             group_size=group_size,
             io_chunk_bytes=io_chunk_bytes,
             min_numel=min_numel,
+            mse_scale_opt=mse_scale_opt,
             vae_offload=vae_offload,
+            vae_tiling=vae_tiling,
+            vae_slicing=vae_slicing,
             allow_tf32=allow_tf32,
             cache_dir=cache_dir,
             use_slab_cache=use_slab_cache,
@@ -885,7 +924,10 @@ def generate_with_z_image_turbo(
             "group_size": group_size,
             "io_chunk_bytes": io_chunk_bytes,
             "min_numel": min_numel,
+            "mse_scale_opt": mse_scale_opt,
             "vae_offload": vae_offload,
+            "vae_tiling": vae_tiling,
+            "vae_slicing": vae_slicing,
             "allow_tf32": allow_tf32,
             "cache_dir": str(cache_dir),
             "use_slab_cache": bool(use_slab_cache),
