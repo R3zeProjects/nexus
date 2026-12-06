@@ -1,15 +1,20 @@
 # nexus-image
 
-**Version 0.1.2** · MIT · Python 3.10+
+**Version 0.1.4** · MIT · Python 3.10+
 
-`nexus-image` is the visual generation and editing project in the Nexus repository. It extends the SVYAZ idea of connecting models with useful context while keeping resource use configurable. The package combines a local Z-Image-Turbo bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
+`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and configurable resource profiles. The package combines a model bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
 
-## What's new in 0.1.2
+## What's new in 0.1.4
 
 - **NF4 and NF3 model slabs** for quantized diffusion inference, with resource presets for memory and speed trade-offs.
 - **Twelve task modes** for image generation and edits: `default`, `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`.
 - **ReferenceBank** accepts reference images from paths, folders, arrays, and image objects to guide generation and edits.
 - **Qwen3 VRAM guard:** when CUDA memory is shared with the diffusion model, the bridge can load Qwen3 using 4-bit NF4 quantization.
+- **Automatic hardware profile:** `profile="auto"` selects a resource preset from available hardware; `hardware()` reports detected topology and the active profile.
+- **Image finishing controls:** `detail_enhance`, `grade`, and `optics` add micro-detail, color grading, camera optics, and depth of field. Local edits support feathered masks.
+- **VRAM controls:** configure VAE tiling/slicing and MSE-optimized quantization scales for larger models or constrained devices.
+- **Model and lineage tools:** scan local model folders with `models()` and inspect recent generated/edited outputs with `history()`.
+- **Custom task modes:** register reusable prompt, mask, strength, step, and reference-blend presets with `register_mode()`.
 - **Convenience API:** `NexusImage`, `draw()`, and `edit()` expose generation and localized editing without setting up the larger extension pipeline.
 
 ## Z-Image-Turbo generation and editing
@@ -20,9 +25,12 @@ The lightweight API loads a local Z-Image-Turbo model, uses a named resource pro
 from nexus_image import NexusImage
 
 image = NexusImage(
-    profile="ultra",            # NF3 profile for a smaller model footprint
+    profile="auto",             # hardware-aware profile; use "ultra" to force NF3
     mode="photo",
     model_dir="./models/Z-Image-Turbo",
+    mse_scale_opt=True,
+    vae_tiling=True,
+    vae_slicing=True,
 )
 
 result = image.draw(
@@ -31,6 +39,9 @@ result = image.draw(
     size=(768, 768),
     refs="./references/",
     seed=42,
+    detail_enhance=0.2,
+    grade="photoreal_film",
+    optics=True,
 )
 
 edited = image.edit(
@@ -47,11 +58,13 @@ edited = image.edit(
 
 ## Profiles and modes
 
-Resource profiles configure quantization, slab chunking, offload behavior, and default steps. Available presets are `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`. You can override profile settings when constructing `NexusImage`.
+Resource profiles configure quantization, slab chunking, offload behavior, and default steps. Available presets are `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`; `auto` chooses a preset from detected hardware. You can override profile settings when constructing `NexusImage`.
 
-Task modes set prompt and edit defaults: `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`, in addition to `default`.
+Task modes set prompt and edit defaults: `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`, in addition to `default`. Use `register_mode(name, prompt_suffix, ...)` to add a custom mode.
 
 Reference images may be supplied as a single path, a folder, a sequence of paths, or image objects. Edit regions can be specified with a mask or a normalized `(left, top, right, bottom)` area.
+
+`NexusImage.hardware()` reports GPU/RAM/bus topology and the active profile. `NexusImage.models(root)` scans a local model directory, and `NexusImage.history()` lists recent generation/edit lineage stored in the memory-backed cache.
 
 ## Procedural pipeline and continuity tools
 
