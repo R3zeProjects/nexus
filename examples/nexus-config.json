@@ -1,0 +1,14 @@
+{
+  "storage": {"save_dir": "memory-data", "namespace": "default"},
+  "retrieval": {"vector_backend": "sqlite", "embed_provider": "hash_offline", "vector_sqlite_compression": true},
+  "context": {"literal_fact_reply": true},
+  "bpcn": {"use_bpcn": false},
+  "distributed": {
+    "mode": "disabled",
+    "network": {"upload_mbps": 0, "download_mbps": 0, "workers": 4, "max_rows": 4096, "timeout_s": 30, "compression": true, "trusted_network": false},
+    "target_ms": 50,
+    "auth_env": "NEXUS_AUTH_KEY",
+    "max_weight_bytes": 268435456,
+    "max_activation_bytes": 67108864
+  }
+}

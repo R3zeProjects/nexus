@@ -1,8 +1,0 @@
-{
-  "accuracy": "25/25",
-  "total_prompt_tokens": 4857,
-  "avg_prompt_tokens": 194.3,
-  "avg_retrieve_ms": 15.89,
-  "avg_wall_ms": 433.8,
-  "ingest_ms": 1199.38
-}

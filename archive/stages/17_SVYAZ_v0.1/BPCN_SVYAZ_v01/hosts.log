@@ -1,6 +1,0 @@
-conv {'amp': {'n': 32, 'memory': 31, 'sum': 29, 'rules': 32, 'joint': 28, 'max_associative': 0.9493712186813354}, 'merge_init': {'n': 32, 'memory': 31, 'sum': 29, 'rules': 32, 'joint': 28, 'max_associative': 0.9493779540061951}, 'params': 428942}
-transformer {'amp': {'n': 32, 'memory': 31, 'sum': 29, 'rules': 32, 'joint': 28, 'max_associative': 0.9781922101974487}, 'merge_init': {'n': 32, 'memory': 31, 'sum': 29, 'rules': 32, 'joint': 28, 'max_associative': 0.9781969785690308}, 'params': 1460238}
-amp 256 {'carry': {'ppl': 14.179192015670948, 'top1': 0.252197265625, 'bytes': 4096}, 'reset': {'ppl': 14.092396074765995, 'top1': 0.24951171875, 'bytes': 4096}}
-amp 4096 {'carry': {'ppl': 13.372196140685336, 'top1': 0.2648518880208333, 'bytes': 24576}, 'reset': {'ppl': 13.331043864596284, 'top1': 0.2644449869791667, 'bytes': 24576}}
-merge_init 256 {'carry': {'ppl': 14.149506964817572, 'top1': 0.252685546875, 'bytes': 4096}, 'reset': {'ppl': 14.086477613401572, 'top1': 0.2490234375, 'bytes': 4096}}
-merge_init 4096 {'carry': {'ppl': 13.372720606580554, 'top1': 0.2651774088541667, 'bytes': 24576}, 'reset': {'ppl': 13.328415612934448, 'top1': 0.2644449869791667, 'bytes': 24576}}

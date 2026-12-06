@@ -49,10 +49,17 @@ class MergeCore(FullISB):
         effective=self.w*self.mask
         if not bool(torch.isfinite(effective).all()):
             raise ValueError('nonfinite recurrent weights')
-        csr=effective.to_sparse_csr()
-        packed=torch.sparse_csr_tensor(csr.crow_indices().to(torch.int32),
-                                       csr.col_indices().to(torch.int32),csr.values(),
-                                       size=csr.shape,device=effective.device)
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', UserWarning)
+            csr = effective.to_sparse_csr()
+            packed = torch.sparse_csr_tensor(
+                csr.crow_indices().to(torch.int32),
+                csr.col_indices().to(torch.int32),
+                csr.values(),
+                size=csr.shape,
+                device=effective.device,
+            )
         self.register_buffer('_packed_w',packed,persistent=False)
         for name in ('w','mask','local','far','protected'):
             delattr(self,name)

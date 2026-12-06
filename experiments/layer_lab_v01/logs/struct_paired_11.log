@@ -1,7 +1,0 @@
-TIMING 11 24 1 {'local': 0.842129, 'external': 1.860391, 'external_matched': 2.105292, 'inside_early': 2.066056, 'inside_late': 1.789337}
-TIMING 11 96 1 {'local': 1.400295, 'external': 3.29022, 'external_matched': 3.439867, 'inside_early': 4.080546, 'inside_late': 3.836285}
-TIMING 11 384 1 {'local': 3.820861, 'external': 7.782281, 'external_matched': 10.528493, 'inside_early': 8.030392, 'inside_late': 7.053098}
-TIMING 11 96 32 {'local': 41.353934, 'external': 74.347233, 'external_matched': 65.29799, 'inside_early': 63.283163, 'inside_late': 67.790968}
-TIMING 11 96 128 {'local': 218.888984, 'external': 415.162237, 'external_matched': 379.319729, 'inside_early': 383.010426, 'inside_late': 359.887132}
-TIMING 11 1024 1 {'local': 11.419429, 'external': 21.019484, 'external_matched': 20.073756, 'inside_early': 21.913003, 'inside_late': 22.461619}
-VERIFY {'external': {'native_error': 2.384185791015625e-06, 'chunk_error': 0.0, 'chunk_state_error': 0.0}, 'external_matched': {'native_error': 1.9073486328125e-06, 'chunk_error': 0.0, 'chunk_state_error': 0.0}, 'inside_early': {'native_error': 2.86102294921875e-06, 'chunk_error': 9.5367431640625e-07, 'chunk_state_error': 0.0}, 'inside_late': {'native_error': 2.1457672119140625e-06, 'chunk_error': 0.0, 'chunk_state_error': 0.0}}

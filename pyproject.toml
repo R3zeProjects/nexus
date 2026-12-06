@@ -16,13 +16,19 @@ dependencies = []
 
 [project.optional-dependencies]
 fast = ["numpy>=1.24"]
+distributed = ["numpy>=1.24"]
 faiss = ["faiss-cpu"]
 st = ["sentence-transformers"]
 research = ["numpy>=1.26", "scipy>=1.11", "scikit-learn>=1.3", "torch>=2.2"]
+dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+nexus-experts = "nexus_simple.distributed.__main__:main"
+nexus-simple = "nexus_simple.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/r3ze-projects/nexus_simple"
-Author = "https://github.com/r3ze-projects"
+Homepage = "https://github.com/R3zeProjects/neuro-simple"
+Author = "https://github.com/R3zeProjects"
 
 [tool.setuptools.packages.find]
 include = ["nexus_simple*"]
@@ -31,3 +37,11 @@ include = ["nexus_simple*"]
 "nexus_simple.bpcn" = ["weights/*.zip"]
 
 "nexus_simple" = ["lexical_rules.json", "native/acsoe/CMakeLists.txt", "native/acsoe/include/acsoe/*.hpp", "native/acsoe/src/*.cpp", "native/acsoe/src/*.hpp", "native/acsoe/apps/*.cpp", "native/acsoe/tests/*.cpp", "native/acsoe/tests/*.hpp", "native/acsoe/tests/*.py", "native/acsoe/examples/*", "native/acsoe/*.md", "native/acsoe/*.log"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+exclude = ["nexus_simple/vendor"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

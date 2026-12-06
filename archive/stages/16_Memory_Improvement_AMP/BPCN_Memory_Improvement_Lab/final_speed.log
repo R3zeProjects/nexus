@@ -1,4 +1,0 @@
-64 {'full': 1.68, 'local': 1.458, 'mlp_long': 2.399, 'original': 3.431, 'gated': 3.494}
-256 {'full': 5.155, 'local': 3.688, 'mlp_long': 6.8, 'original': 8.91, 'gated': 9.123}
-1024 {'full': 19.033, 'local': 7.182, 'mlp_long': 27.64, 'original': 31.515, 'gated': 20.298}
-4096 {'full': 164.527, 'local': 25.669, 'mlp_long': 71.596, 'original': 89.961, 'gated': 77.143}

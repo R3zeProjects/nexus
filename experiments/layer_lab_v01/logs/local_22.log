@@ -1,5 +1,0 @@
-local 22 50 5.830293912887573
-local 22 100 4.799590539932251
-local 22 150 4.66946192741394
-local 22 200 4.621918258666992
-{"mode": "local", "seed": 22, "steps": 200, "params": [332808, 332808], "training_wall_s": 18.58624402800001, "training_cpu_s": 18.207048407, "train_bytes": 360082, "test_bytes": 24658, "metrics": {"64": {"ppl": 13.443822177675154, "bytes": 2048, "recall_correct": 15, "recall_n": 128, "reset_correct": null}, "128": {"ppl": 13.045728504174042, "bytes": 4096, "recall_correct": 8, "recall_n": 128, "reset_correct": null}, "512": {"ppl": 12.908476857678494, "bytes": 8192, "recall_correct": 9, "recall_n": 64, "reset_correct": null}, "1024": {"ppl": 12.751964662306785, "bytes": 16384, "recall_correct": 6, "recall_n": 64, "reset_correct": null}}}

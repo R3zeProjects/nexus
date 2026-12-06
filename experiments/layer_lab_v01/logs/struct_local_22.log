@@ -1,3 +1,0 @@
-local 22 50 2.4528183507919312
-local 22 100 2.244615225791931
-{"mode": "local", "seed": 22, "steps": 120, "params": [301392, 301392], "training_wall_s": 1.9643466210000042, "training_cpu_s": 1.9470937990000001, "metrics": {"24": {"host": {"n": 128, "correct": [28, 46, 27], "joint": 3}}, "96": {"host": {"n": 128, "correct": [31, 22, 21], "joint": 0}}, "96_16": {"host": {"n": 128, "correct": [40, 21, 29], "joint": 1}}, "384_64": {"host": {"n": 64, "correct": [14, 11, 10], "joint": 0}}, "1024_delay": {"host": {"n": 64, "correct": [21, 10, 17], "joint": 1}}, "1024_rewrite64": {"host": {"n": 64, "correct": [9, 8, 12], "joint": 0}}}}

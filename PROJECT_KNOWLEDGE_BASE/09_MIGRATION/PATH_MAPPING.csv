@@ -1,8 +1,0 @@
-current_path,proposed_path,action,reason,affected_refs
-SVYAZ_v04/*,core/svyaz_v04/*,MOVE,Выделение канонического ядра,layer_trial.py sys.path
-stages/21_SVYAZ_v0.4/*,<DELETE_DUPLICATE>,DELETE,100% дубликат SVYAZ_v04 (159 файлов),STAGES.tsv / MANIFEST.tsv
-"layer_trial.py, structured_trial.py, extra_checks.py, make_report.py",experiments/layer_lab_v01/src/*,MOVE,Очистка корня,"run_training.sh, run_bench_and_struct.sh"
-*.pt (20 files in root),experiments/layer_lab_v01/checkpoints/*,MOVE,Изоляция чекпоинтов,"layer_trial.py, structured_trial.py, extra_checks.py"
-*.json (24 result files + summary.json + extra_checks.json),experiments/layer_lab_v01/results/*,MOVE,Изоляция результатов,make_report.py
-"logs/master2.log, logs/train_master.log, logs/summary.log",<DELETE>,DELETE,Пустые логи и дубликат summary.json,None
-"stages/01..20, MANIFEST.tsv, STAGES.tsv, additional_documents, external_fixture_reference",archive/*,MOVE,Консолидация исторического архива,REPORT_INDEX.md

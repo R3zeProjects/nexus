@@ -1,1 +1,0 @@
-Original v0.3 archive: 92 files verified byte-for-byte; mismatches: 0. Historical README/REPORT renamed.

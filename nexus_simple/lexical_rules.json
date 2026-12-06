@@ -191,6 +191,43 @@
       "manufactured on",
       "дата производства",
       "изготовлен"
+    ],
+    "port": [
+      "port",
+      "network port",
+      "порт"
+    ],
+    "protocol": [
+      "protocol",
+      "transport protocol",
+      "протокол"
+    ],
+    "latency": [
+      "latency",
+      "response delay",
+      "ping",
+      "задержка",
+      "пинг"
+    ],
+    "primary frequency": [
+      "primary frequency",
+      "main frequency",
+      "основная частота"
+    ],
+    "backup frequency": [
+      "backup frequency",
+      "reserve frequency",
+      "резервная частота"
+    ],
+    "coolant temperature": [
+      "coolant temperature",
+      "температура охлаждения",
+      "температура теплоносителя"
+    ],
+    "operator": [
+      "operator",
+      "lead operator",
+      "оператор"
     ]
   },
   "write_policy": {

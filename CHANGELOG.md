@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Typed per-subsystem configuration and replaceable backend contracts.
+- Optional Nexus Other v0.8 numeric expert runtime, local/remote predictors, and dedicated cross-platform CI.
+
+### Changed
+- Organize active Python implementations into memory, retrieval, context, generation and distributed domains; retain legacy import aliases.
+- Keep dynamic retrieval parameters request-local and rehydrate persistent vector metadata on reset.
+
+### Fixed
+- Preserve configured SQLite compression and compact BPCN options across dynamic queries.
+- Release owned resources after failed composition and close.
+
 ## [0.0.1-alpha] - 2026-12-04
 
 ### Added

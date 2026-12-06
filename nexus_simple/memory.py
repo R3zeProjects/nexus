@@ -1,59 +1,29 @@
 """nexus_simple: Local-LLM-first O(1)-VRAM dynamic memory, hybrid retrieval & Tree Map-Reduce."""
 from __future__ import annotations
+
 import hashlib
-import re
-import time
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Callable
-from .controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
-from .local_llm import LOCAL_LLM_PRESETS, LocalLLMClient, LocalLLMConfig
-from .vector_store import EmbedderConfig, VectorDBConfig
-from .lexical_data import LEXICAL_RULES
+from threading import RLock
+from typing import Callable, Iterator, Sequence
 
-
-def chunk_text(text: str, max_chars: int = 600, overlap: int = 100) -> list[str]:
-    """Split large texts/documents into overlapping chunks without breaking sentences when possible."""
-    if max_chars < 1 or not 0 <= overlap < max_chars:
-        raise ValueError("max_chars must be positive and 0 <= overlap < max_chars")
-    text = text.strip()
-    if len(text) <= max_chars:
-        return [text] if text else []
-    sentences = re.split(r"(?<=[.!?\n])\s+", text)
-    chunks: list[str] = []
-    cur = ""
-    for s in sentences:
-        if not s:
-            continue
-        if len(cur) + len(s) + 1 <= max_chars:
-            cur = f"{cur} {s}".strip() if cur else s
-        else:
-            if cur:
-                chunks.append(cur)
-                tail = cur[-overlap:] if overlap > 0 and len(cur) > overlap else ""
-                cur = f"{tail} {s}".strip() if tail else s
-                # Long sentences following a nonempty chunk must also be bounded.
-                if len(cur) > max_chars:
-                    step = max_chars - overlap
-                    for i in range(0, len(cur), step):
-                        part = cur[i : i + max_chars].strip()
-                        if part:
-                            chunks.append(part)
-                    cur = ""
-            else:
-                # Single sentence longer than max_chars: hard slice with overlap
-                step = max(1, max_chars - overlap)
-                for i in range(0, len(s), step):
-                    part = s[i : i + max_chars].strip()
-                    if part:
-                        chunks.append(part)
-                cur = ""
-    if cur:
-        chunks.append(cur)
-    return chunks
+from .components import ComponentFactories
+from .context.chunking import chunk_text
+from .context.intent_buffer import IntentBuffer
+from .context.pipeline import ContextPipeline
+from .context.tiered_store import HotColdContextManager
+from .context.working_memory import WorkingMemory
+from .memory_core.controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
+from .media.runner import MediaRunner
+from .retrieval.vector_store import EmbedderConfig, VectorDBConfig
+from .runtimes.agent_modes import AgentRunner, ToolRegistry
+from .runtimes.local_llm import LOCAL_LLM_PRESETS, LocalLLMConfig, ThinkingEvent
+from .runtimes.ops_modes import OpsRunner
+from .runtimes.qa_runner import QARunner
 
 
 class NexusMemory:
-    """Unified, persistent, giant-query-capable SVYAZ + Vector DB facade."""
+    """Unified, persistent, giant-query-capable SVYAZ + Vector DB + WorkingMemory facade."""
 
     def __init__(
         self,
@@ -63,7 +33,7 @@ class NexusMemory:
         fact_db_path: str | None = None,
         vector_backend: str = "sqlite",
         vector_db_path: str | None = None,
-        local_backend: str = "lmstudio",  # 'lmstudio' | 'llama_server' | 'ollama' | 'vllm'
+        local_backend: str = "lmstudio",
         embed_provider: str = "local_http",
         embed_model: str = "text-embedding-nomic-embed-text-v1.5",
         embed_url: str | None = None,
@@ -82,20 +52,56 @@ class NexusMemory:
         chunk_overlap: int = 100,
         max_context_chars: int = 2400,
         literal_fact_reply: bool = False,
+        fast_exact_reply: bool = False,
+        enable_answer_cache: bool = True,
+        answer_cache_size: int = 128,
         vector_sqlite_compression: bool = False,
         bpcn_compact_recurrence: bool = False,
+        bpcn_packed_bits: int | None = None,
+        components: ComponentFactories | None = None,
+        use_vector_db: bool = True,
+        embed_dim: int = 384,
+        embed_api_key: str | None = None,
+        embed_callable: Callable | None = None,
+        llm_temperature: float = 0.0,
+        llm_timeout_s: float = 120.0,
+        reasoning_mode: str | None = None,
+        reasoning_effort: str | None = None,
+        reasoning_budget_tokens: int | None = None,
+        top_p: float | None = None,
+        min_p: float | None = None,
+        repeat_penalty: float | None = None,
+        seed: int | None = None,
+        stream: bool = False,
+        fact_capacity: int = 4096,
+        fact_payload_bytes: int = 16 * 1024 * 1024,
+        fact_audit_limit: int = 4096,
+        evidence_max_bytes: int = 32 * 1024 * 1024,
+        evidence_max_sentences: int = 100000,
+        hot_memory_limit: int = 32,
     ):
+        self.components = components or ComponentFactories()
+        if chunk_chars < 1 or not 0 <= chunk_overlap < chunk_chars or max_context_chars < 1:
+            raise ValueError("invalid chunk or context budget")
+
         preset = LOCAL_LLM_PRESETS.get(local_backend, LOCAL_LLM_PRESETS["lmstudio"])
-        resolved_embed_url = embed_url or preset["embed_url"]
-        resolved_llm_url = llm_url or preset["llm_url"]
-        self.llm = LocalLLMClient(
-            LocalLLMConfig(
-                endpoint_url=resolved_llm_url,
-                model=llm_model,
-                ctx_tokens=llm_ctx_tokens,
-                max_tokens=llm_max_tokens,
-                disable_thinking=disable_thinking,
-            )
+        effective_disable_thinking = disable_thinking if reasoning_mode is None else (reasoning_mode == "fast")
+        llm_config = LocalLLMConfig(
+            endpoint_url=llm_url or preset["llm_url"],
+            model=llm_model,
+            ctx_tokens=llm_ctx_tokens,
+            max_tokens=llm_max_tokens,
+            disable_thinking=effective_disable_thinking,
+            temperature=llm_temperature,
+            timeout_s=llm_timeout_s,
+            reasoning_mode=reasoning_mode,
+            reasoning_effort=reasoning_effort,
+            reasoning_budget_tokens=reasoning_budget_tokens,
+            top_p=top_p,
+            min_p=min_p,
+            repeat_penalty=repeat_penalty,
+            seed=seed,
+            stream=stream,
         )
 
         if save_dir is not None:
@@ -103,89 +109,279 @@ class NexusMemory:
             sdir.mkdir(parents=True, exist_ok=True)
             fact_db_path = fact_db_path or str(sdir / f"facts_{namespace}.db")
             vector_db_path = vector_db_path or str(sdir / f"vectors_{namespace}.db")
+            intent_db_path = str(sdir / f"intents_{namespace}.db")
+            working_db_path = str(sdir / f"working_{namespace}.db")
+            tiered_db_path = str(sdir / f"tiered_{namespace}.db")
         else:
             fact_db_path = fact_db_path or ":memory:"
             vector_db_path = vector_db_path or ":memory:"
+            intent_db_path = ":memory:"
+            working_db_path = ":memory:"
+            tiered_db_path = ":memory:"
 
         cfg = SVYAZControllerConfig(
             fact_db_path=fact_db_path,
             namespace=namespace,
-            use_vector_db=True,
+            use_vector_db=use_vector_db,
             use_bpcn=use_bpcn,
             bpcn_seed=bpcn_seed,
             bpcn_compact_recurrence=bpcn_compact_recurrence,
+            bpcn_packed_bits=bpcn_packed_bits,
             bpcn_compressed_path=str(bpcn_compressed_path) if bpcn_compressed_path is not None else None,
-            vector_db=VectorDBConfig(backend=vector_backend, db_path=vector_db_path, top_k=top_k, min_score=min_score, sqlite_compression=vector_sqlite_compression),
-            embedder=EmbedderConfig(provider=embed_provider, model_name=embed_model, endpoint_url=resolved_embed_url),
+            vector_db=VectorDBConfig(
+                backend=vector_backend,
+                db_path=vector_db_path,
+                top_k=top_k,
+                min_score=min_score,
+                sqlite_compression=vector_sqlite_compression,
+            ),
+            embedder=EmbedderConfig(
+                provider=embed_provider,
+                model_name=embed_model,
+                endpoint_url=embed_url or preset["embed_url"],
+                dim=embed_dim,
+                api_key=embed_api_key,
+                custom_fn=embed_callable,
+            ),
+            fact_capacity=fact_capacity,
+            fact_payload_bytes=fact_payload_bytes,
+            fact_audit_limit=fact_audit_limit,
+            evidence_max_bytes=evidence_max_bytes,
+            evidence_max_sentences=evidence_max_sentences,
         )
-        self.ctrl = SVYAZContextController(cfg)
-        # Restore turn_count if reopening a persistent vector DB
-        if self.ctrl.vec_db is not None and self.ctrl.vec_db._items:
-            self.ctrl.turn_count = max(x[0] for x in self.ctrl.vec_db._items)
-            for _, src, txt, _ in self.ctrl.vec_db._items:
-                self.ctrl.svyaz.add_document(src, txt)
+
         self.dedup = dedup
         self.chunk_chars = chunk_chars
         self.chunk_overlap = chunk_overlap
         self.max_context_chars = max_context_chars
         self.literal_fact_reply = literal_fact_reply
+        self.fast_exact_reply = fast_exact_reply
+        self.enable_answer_cache = enable_answer_cache
         self._seen_hashes: set[str] = set()
-        if self.ctrl.vec_db is not None:
-            for _, _, txt, _ in self.ctrl.vec_db._items:
-                self._seen_hashes.add(hashlib.blake2b(txt.strip().encode("utf-8"), digest_size=16).hexdigest())
         self.dedup_skipped = 0
+        self._mutation_rev = 0
+        self._lock = RLock()
+        self._extensions: dict[str, Any] = {}
+        self._closed = False
+
+        with ExitStack() as rollback:
+            self.intents = IntentBuffer(intent_db_path, namespace=namespace)
+            rollback.callback(self.intents.close)
+            self.working = WorkingMemory(working_db_path, namespace=namespace)
+            rollback.callback(self.working.close)
+            self.tiered = HotColdContextManager(tiered_db_path, namespace=namespace, hot_limit=hot_memory_limit)
+            rollback.callback(self.tiered.close)
+            self.llm = self.components.text_client(llm_config)
+            close = getattr(self.llm, "close", None)
+            if close is not None:
+                rollback.callback(close)
+            self.ctrl = SVYAZContextController(cfg, components=self.components)
+            rollback.callback(self.ctrl.close)
+            self._restore_records()
+            self.pipeline = ContextPipeline(
+                self.ctrl,
+                self.working,
+                self.intents,
+                max_context_chars=max_context_chars,
+                tiered=self.tiered,
+            )
+            self.qa = QARunner(self, cache_size=answer_cache_size)
+            self.agent = AgentRunner(self)
+            self.ops = OpsRunner(self)
+            self.media = MediaRunner(self)
+            self.long_query = self.components.long_query(self, self.components.chunker)
+            close = getattr(self.long_query, "close", None)
+            if close is not None:
+                rollback.callback(close)
+            rollback.pop_all()
+
+    @classmethod
+    def from_config(cls, config, *, components=None):
+        """Construct from the typed NexusConfig without initializing unused runtimes."""
+        return cls(**config.memory_options(), components=components)
+
+    def _bump_mutation(self) -> int:
+        with self._lock:
+            self._mutation_rev += 1
+            return self._mutation_rev
+
+    def invalidate_cache(self) -> None:
+        self.qa.invalidate_cache()
+
+    def _restore_records(self) -> None:
+        for record in self.ctrl.restore_records():
+            self._seen_hashes.add(hashlib.blake2b(record.text.strip().encode("utf-8"), digest_size=16).hexdigest())
 
     def _is_dup(self, text: str) -> bool:
         if not self.dedup:
             return False
         h = hashlib.blake2b(text.strip().encode("utf-8"), digest_size=16).hexdigest()
-        if h in self._seen_hashes:
-            self.dedup_skipped += 1
-            return True
-        self._seen_hashes.add(h)
-        return False
+        with self._lock:
+            if h in self._seen_hashes:
+                self.dedup_skipped += 1
+                return True
+            self._seen_hashes.add(h)
+            return False
 
     def ingest(self, text: str, trusted: bool = True) -> str:
-        """Ingest a turn or automatically chunk & batch-index a giant text."""
-        parts = chunk_text(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
+        """Ingest a turn or automatically chunk & batch-index a giant text (with Cold Archive backup)."""
+        if trusted and text and text.strip():
+            self.tiered.record_cold(text, source="ingest", rev=self.ctrl.turn_count + 1)
+        parts = self.components.chunker(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
         if not parts:
             return "empty"
         if len(parts) == 1:
             if self._is_dup(parts[0]):
                 return "dedup_skipped"
-            return self.ctrl.ingest_turn(parts[0], trusted=trusted, allow_update=True, flush_vectors=True)
-        statuses = self.ingest_many(parts, trusted=trusted)
+            status = self.ctrl.ingest_turn(parts[0], trusted=trusted, allow_update=True, flush_vectors=True)
+            if trusted and len(parts[0]) <= 400:
+                self.working.touch_entities(parts[0])
+            self._bump_mutation()
+            return status
+        statuses = self._ingest_many_impl(parts, trusted=trusted, record_cold=False)
         return f"chunked:{len(parts)}:{statuses[-1] if statuses else 'empty'}"
 
     def ingest_document(self, doc_id: str, text: str, trusted: bool = True) -> dict:
-        """Chunk, deduplicate, and batch-ingest a large document."""
-        parts = chunk_text(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
+        """Chunk, deduplicate, batch-ingest, and archive the full untruncated document into Cold Storage."""
+        if trusted and text and text.strip():
+            self.tiered.record_cold(text, source=f"doc:{doc_id}", doc_id=doc_id, rev=self.ctrl.turn_count + 1)
+        parts = self.components.chunker(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
         tagged = [f"[{doc_id}#{i+1}] {p}" for i, p in enumerate(parts)]
-        statuses = self.ingest_many(tagged, trusted=trusted)
+        statuses = self._ingest_many_impl(tagged, trusted=trusted, record_cold=False)
         return {"doc_id": doc_id, "chunks": len(parts), "statuses": len(statuses)}
 
     def ingest_many(self, texts: list[str], trusted: bool = True) -> list[str]:
+        return self._ingest_many_impl(texts, trusted=trusted, record_cold=True)
+
+    def _ingest_many_impl(self, texts: list[str], *, trusted: bool = True, record_cold: bool = True) -> list[str]:
+        if record_cold and trusted and texts:
+            self.tiered.record_cold_many(
+                [(t, f"ingest_many#{idx}", "") for idx, t in enumerate(texts, 1) if t and t.strip()],
+                rev=self.ctrl.turn_count + 1,
+            )
         filtered = []
         statuses = []
         for raw in texts:
-            for part in chunk_text(raw, max_chars=self.chunk_chars, overlap=self.chunk_overlap):
+            for part in self.components.chunker(raw, max_chars=self.chunk_chars, overlap=self.chunk_overlap):
                 if self._is_dup(part):
                     statuses.append("dedup_skipped")
                     continue
                 filtered.append(part)
         if filtered:
             statuses.extend(self.ctrl.ingest_many(filtered, trusted=trusted, allow_update=True))
+            self._bump_mutation()
         return statuses
 
-    def ask_context(self, question: str) -> ControllerContext:
-        """Retrieve memory context safely even for giant queries (>1500 chars)."""
-        # For giant queries, focus on the trailing question/instruction so diagnostic noise doesn't dilute retrieval
-        search_q = question if len(question) <= 600 else question[-350:]
-        ctx = self.ctrl.build_context(search_q)
-        if len(ctx.prompt_context) > self.max_context_chars:
-            trimmed = ctx.prompt_context[: self.max_context_chars] + "\n...[context trimmed to budget]"
-            return ControllerContext(trimmed, ctx.mode, ctx.retrieved_value, ctx.revision)
-        return ctx
+    def pin_intent(self, text: str, *, priority: float = 2.0) -> int:
+        """Pin a user wish, goal, or constraint into persistent IntentBuffer + Cold Archive."""
+        with self._lock:
+            out = self.intents.pin(text, priority=priority, turn_id=self.ctrl.turn_count)
+            self.tiered.record_cold(text, source=f"intent:{out}", doc_id="intents", rev=self.ctrl.turn_count)
+            self._bump_mutation()
+            return out
+
+    def promote_hot(self, text: str, *, source: str = "pinned_hot", priority: float = 3.0) -> int:
+        """Explicitly place or promote a compact verified nugget into the Hot Context tier."""
+        with self._lock:
+            out = self.tiered.promote_to_hot(text, source=source, priority=priority, rev=self.ctrl.turn_count)
+            self._bump_mutation()
+            return out
+
+    def search_cold(self, query: str, *, top_k: int = 4, max_chars: int = 2400) -> list[dict]:
+        """Inspect matching verbatim excerpts from the full Cold Archive."""
+        hits = self.tiered.search_cold(query, top_k=top_k, max_chars=max_chars)
+        return [
+            {
+                "record_id": rec.record_id,
+                "source": rec.source,
+                "doc_id": rec.doc_id,
+                "score": round(score, 3),
+                "created_rev": rec.created_rev,
+                "excerpt": excerpt,
+            }
+            for score, rec, excerpt in hits
+        ]
+
+    def list_intents(self, limit: int = 100) -> list[dict]:
+        """List active user wishes/goals in priority order."""
+        return [
+            {"id": e.intent_id, "text": e.text, "priority": e.priority, "turn_id": e.turn_id}
+            for e in self.intents.list(limit=limit)
+        ]
+
+    def forget_intent(self, intent_id: int) -> bool:
+        with self._lock:
+            ok = self.intents.remove(intent_id)
+            if ok:
+                self._bump_mutation()
+            return ok
+
+    def clear_intents(self) -> int:
+        with self._lock:
+            removed = self.intents.clear()
+            if removed:
+                self._bump_mutation()
+            return removed
+
+    def working_context(self) -> dict:
+        """Inspect current active topic, entities, and recent dialogue turns."""
+        return self.pipeline.working_snapshot()
+
+    def ask_context(
+        self,
+        question: str,
+        *,
+        top_k: int | None = None,
+        min_score: float | None = None,
+        max_chars: int | None = None,
+        check_cold: bool = True,
+        promote_cold: bool = True,
+    ) -> ControllerContext:
+        return self.pipeline.build_context(
+            question,
+            top_k=top_k,
+            min_score=min_score,
+            max_chars=max_chars,
+            check_cold=check_cold,
+            promote_cold=promote_cold,
+        )
+
+    def ask_context_dynamic(
+        self,
+        question: str,
+        *,
+        model_ctx_tokens: int = 8192,
+        reserve_reply_tokens: int = 512,
+        min_mem_tokens: int = 128,
+        max_mem_tokens: int = 1200,
+    ) -> dict:
+        """Dynamically adapt retrieval depth and token budget to query and memory size."""
+        count = self.ctrl.vec_db.record_count() if self.ctrl.vec_db is not None else 0
+        budget = self.components.context_budget(
+            question,
+            count,
+            self.ctrl.bpcn,
+            model_ctx_tokens=model_ctx_tokens,
+            reserve_reply_tokens=reserve_reply_tokens,
+            min_mem_tokens=min_mem_tokens,
+            max_mem_tokens=max_mem_tokens,
+        )
+        if budget.top_k < 1 or not 0 <= budget.min_score <= 1 or budget.mem_token_budget < 1:
+            raise ValueError("invalid retrieval budget from policy")
+        ctx = self.ask_context(
+            question,
+            top_k=budget.top_k,
+            min_score=budget.min_score,
+            max_chars=int(budget.mem_token_budget * 3.5),
+        )
+        return {
+            "context": ctx,
+            "dynamic_top_k": budget.top_k,
+            "dynamic_min_score": budget.min_score,
+            "mem_token_budget": budget.mem_token_budget,
+            "est_context_tokens": max(1, int(len(ctx.prompt_context) / 3.5)),
+            "bpcn_gate": budget.gate,
+        }
 
     def map_reduce_query(
         self,
@@ -197,75 +393,14 @@ class NexusMemory:
         overlap: int = 200,
         max_workers: int = 1,
     ) -> dict:
-        """Full Recursive Tree Map-Reduce over arbitrarily large text with optional parallel Map."""
-        ctx = self.ask_context(giant_text)
-        chunk_budget = max_prompt_chars - len(ctx.prompt_context) - 700
-        if chunk_budget <= overlap or max_workers < 1:
-            raise ValueError("insufficient map-reduce prompt budget or invalid worker count")
-
-        def bounded_call(system: str, user: str) -> str:
-            if len(user) > max_prompt_chars:
-                raise ValueError("map-reduce input exceeds max_prompt_chars")
-            return llm_call(system, user)
-
-        q_chunks = chunk_text(giant_text, max_chars=chunk_budget, overlap=overlap)
-
-        # Map phase (sequential by default, or parallel via ThreadPoolExecutor when max_workers > 1)
-        map_sys = "Extract all key facts, entities, numbers, and events from this chunk concisely. Do not omit important details."
-        if max_workers > 1 and len(q_chunks) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            def _run_map(item):
-                idx, ch = item
-                return f"[Part {idx}] " + bounded_call(map_sys, f"{ctx.prompt_context}\n\n[CHUNK {idx}/{len(q_chunks)}]\n{ch}")
-            with ThreadPoolExecutor(max_workers=min(max_workers, len(q_chunks))) as pool:
-                partials = list(pool.map(_run_map, enumerate(q_chunks, 1)))
-        else:
-            partials = [
-                f"[Part {idx}] " + bounded_call(map_sys, f"{ctx.prompt_context}\n\n[CHUNK {idx}/{len(q_chunks)}]\n{ch}")
-                for idx, ch in enumerate(q_chunks, 1)
-            ]
-
-        # Recursive Tree Reduce phase (handles arbitrarily many partials without overflowing context)
-        reduce_levels = 0
-        current = partials
-        reduce_sys = (
-            f"{task_instruction}\n"
-            "Merge the partial summaries below coherently using [MEMORY] facts. "
-            "If a higher turn_N updates a fact, use the latest value."
+        return self.long_query.map_reduce_query(
+            giant_text,
+            llm_call,
+            task_instruction=task_instruction,
+            max_prompt_chars=max_prompt_chars,
+            overlap=overlap,
+            max_workers=max_workers,
         )
-        while sum(len(p) for p in current) + len(ctx.prompt_context) + 500 > max_prompt_chars and len(current) > 1:
-            reduce_levels += 1
-            if reduce_levels > 64:
-                raise RuntimeError("map-reduce exceeded its reduction limit")
-            next_level: list[str] = []
-            group: list[str] = []
-            group_len = 0
-            for p in current:
-                if group and group_len + len(p) + len(ctx.prompt_context) + 500 > max_prompt_chars:
-                    grp_text = "\n".join(group)
-                    next_level.append(bounded_call(reduce_sys, f"{ctx.prompt_context}\n\n[PARTIALS TO MERGE]\n{grp_text}"))
-                    group = [p]
-                    group_len = len(p)
-                else:
-                    group.append(p)
-                    group_len += len(p) + 1
-            if group:
-                grp_text = "\n".join(group)
-                next_level.append(bounded_call(reduce_sys, f"{ctx.prompt_context}\n\n[PARTIALS TO MERGE]\n{grp_text}"))
-            if (len(next_level) >= len(current)
-                    and sum(map(len, next_level)) >= sum(map(len, current))):
-                raise RuntimeError("map-reduce callback did not reduce the input")
-            current = next_level
-
-        final_body = "\n".join(current)
-        final_ans = bounded_call(reduce_sys, f"{ctx.prompt_context}\n\n[FINAL MERGE]\n{final_body}")
-        return {
-            "strategy": "recursive_tree_map_reduce",
-            "chunks": len(q_chunks),
-            "reduce_levels": reduce_levels + 1,
-            "memory_mode": ctx.mode,
-            "answer": final_ans,
-        }
 
     def process_giant_query(
         self,
@@ -275,123 +410,16 @@ class NexusMemory:
         task_instruction: str = "Analyze the text below using the retrieved memory context and answer the final question.",
         max_prompt_chars: int = 12000,
         pre_filter_top_k: int = 5,
-        mode: str = "auto",  # 'auto' | 'prefilter' | 'map_reduce'
+        mode: str = "auto",
     ) -> dict:
-        """Handle giant & multi-million-char prompts:
-        - Single-shot if <= max_prompt_chars
-        - 'prefilter' (or 'auto' for >50K chars): fast IDF pre-filter + single-shot LLM
-        - 'map_reduce' (or 'auto' for <=50K chars): full Recursive Tree Map-Reduce
-        """
-        ctx = self.ask_context(giant_query)
-        sys_p = (
-            f"{task_instruction}\n"
-            "Use ONLY facts from [MEMORY] and the user input. If a higher turn_N updates a fact, use the latest one."
+        return self.long_query.process_giant_query(
+            giant_query,
+            llm_call,
+            task_instruction=task_instruction,
+            max_prompt_chars=max_prompt_chars,
+            pre_filter_top_k=pre_filter_top_k,
+            mode=mode,
         )
-        if len(giant_query) + len(ctx.prompt_context) <= max_prompt_chars:
-            user_p = f"{ctx.prompt_context}\n\n[USER REQUEST]\n{giant_query}"
-            ans = llm_call(sys_p, user_p)
-            return {"strategy": "single_shot_with_memory", "chunks": 1, "memory_mode": ctx.mode, "answer": ans}
-
-        if mode == "map_reduce":
-            return self.map_reduce_query(giant_query, llm_call, task_instruction=task_instruction, max_prompt_chars=max_prompt_chars)
-
-        if mode == "prefilter" or (mode == "auto" and len(giant_query) > 50000):
-            import math
-            from .language import terms
-            tail_q = giant_query[-500:]
-            q_terms = set(terms(tail_q))
-            q_chunks = chunk_text(giant_query, max_chars=1500, overlap=150)
-            from collections import Counter
-            # Only query terms can contribute to document frequencies or scores.
-            chunk_sets = [q_terms & set(terms(ch)) for ch in q_chunks]
-            n_ch = len(q_chunks)
-            frequency = Counter(t for cs in chunk_sets for t in cs)
-            idf = {t: math.log(1.0 + n_ch / (1.0 + frequency[t])) for t in q_terms}
-            scored = []
-            for idx, (ch, cs) in enumerate(zip(q_chunks, chunk_sets)):
-                hit_terms = cs
-                if hit_terms:
-                    score = sum(idf[t] for t in hit_terms)
-                    scored.append((score, idx, ch))
-            scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-            selected = sorted(scored[:pre_filter_top_k], key=lambda x: x[1])
-            body = "\n".join(f"[Filtered Chunk {idx+1}/{len(q_chunks)}]\n{ch}" for _, idx, ch in selected)
-            user_p = f"{ctx.prompt_context}\n\n[FILTERED EXCERPTS FROM {len(giant_query):,}-CHAR INPUT]\n{body}\n\n[FINAL QUESTION]\n{tail_q}"
-            ans = llm_call(sys_p, user_p)
-            return {
-                "strategy": "hierarchical_prefilter_with_memory",
-                "total_chunks": len(q_chunks),
-                "selected_chunks": len(selected),
-                "memory_mode": ctx.mode,
-                "answer": ans,
-            }
-
-        return self.map_reduce_query(giant_query, llm_call, task_instruction=task_instruction, max_prompt_chars=max_prompt_chars)
-
-    def ask_context_dynamic(
-        self,
-        question: str,
-        *,
-        model_ctx_tokens: int = 8192,
-        reserve_reply_tokens: int = 512,
-        min_mem_tokens: int = 128,
-        max_mem_tokens: int = 1200,
-    ) -> dict:
-        """Dynamically adapt fact retrieval depth (top_k/min_score) and token budget
-        based on query complexity, FactStore size, and remaining model context window.
-        """
-        est_q_tokens = max(16, int(len(question) / 3.5))
-        free_tokens = max(min_mem_tokens, model_ctx_tokens - reserve_reply_tokens - est_q_tokens)
-        mem_token_budget = min(max_mem_tokens, free_tokens)
-
-        # Dynamic fact adaptation: scale top_k & min_score by query length, memory size, and BPCN gate
-        n_items = len(self.ctrl.vec_db._items) if self.ctrl.vec_db else 0
-        lowered = question.lower()
-        is_complex = len(question) > 120 or any(marker in lowered for marker in LEXICAL_RULES['retrieval']['complexity_markers'])
-        dyn_top_k = 2 if (not is_complex and n_items < 30) else (6 if is_complex or n_items > 150 else 4)
-        dyn_min_score = 0.30 if is_complex else 0.35
-
-        bpcn_rec = None
-        if self.ctrl.bpcn is not None and not is_complex:
-            bpcn_rec = self.ctrl.bpcn.recommend_budget(question)
-            dyn_top_k = max(2, dyn_top_k + bpcn_rec["top_k_delta"])
-            dyn_min_score = round(min(0.55, dyn_min_score + bpcn_rec["min_score_delta"]), 3)
-            mem_token_budget = max(min_mem_tokens, int(mem_token_budget * bpcn_rec["budget_scale"]))
-
-        if self.ctrl.vec_db is not None:
-            from .vector_store import VectorDBConfig
-            self.ctrl.vec_db.db_cfg = VectorDBConfig(
-                backend=self.ctrl.vec_db.db_cfg.backend,
-                db_path=self.ctrl.vec_db.db_cfg.db_path,
-                top_k=dyn_top_k,
-                min_score=dyn_min_score,
-            )
-            self.ctrl.config = SVYAZControllerConfig(
-                fact_db_path=self.ctrl.config.fact_db_path,
-                namespace=self.ctrl.config.namespace,
-                use_vector_db=self.ctrl.config.use_vector_db,
-                use_bpcn=self.ctrl.config.use_bpcn,
-                bpcn_seed=self.ctrl.config.bpcn_seed,
-                bpcn_compressed_path=self.ctrl.config.bpcn_compressed_path,
-                vector_db=self.ctrl.vec_db.db_cfg,
-                embedder=self.ctrl.config.embedder,
-            )
-
-        old_budget = self.max_context_chars
-        self.max_context_chars = int(mem_token_budget * 3.5)
-        try:
-            ctx = self.ask_context(question)
-        finally:
-            self.max_context_chars = old_budget
-
-        return {
-            "context": ctx,
-            "dynamic_top_k": dyn_top_k,
-            "dynamic_min_score": dyn_min_score,
-            "mem_token_budget": mem_token_budget,
-            "est_context_tokens": max(1, int(len(ctx.prompt_context) / 3.5)),
-            "bpcn_gate": bpcn_rec,
-        }
 
     def run_dynamic(
         self,
@@ -401,14 +429,18 @@ class NexusMemory:
         model_ctx_tokens: int = 8192,
         reserve_reply_tokens: int = 512,
     ) -> dict:
-        """Unified dynamic execution: chooses direct adaptive context, prefilter, or map-reduce."""
+        """Unified dynamic execution: direct adaptive context, prefilter, or map-reduce."""
         est_tokens = int(len(user_input) / 3.5)
         max_prompt_chars = int((model_ctx_tokens - reserve_reply_tokens) * 3.5)
         if est_tokens <= int(model_ctx_tokens * 0.45):
-            dyn = self.ask_context_dynamic(user_input, model_ctx_tokens=model_ctx_tokens, reserve_reply_tokens=reserve_reply_tokens)
+            dyn = self.ask_context_dynamic(
+                user_input,
+                model_ctx_tokens=model_ctx_tokens,
+                reserve_reply_tokens=reserve_reply_tokens,
+            )
             ctx = dyn["context"]
             sys_p = (
-                "Answer concisely using ONLY the memory records below. "
+                "Follow all constraints in [USER INTENT BUFFER] and answer concisely using ONLY the [MEMORY] records below. "
                 "If multiple turns appear, the HIGHER turn_N is ALWAYS the latest update. "
                 "If absent, reply UNKNOWN."
             )
@@ -416,24 +448,12 @@ class NexusMemory:
             return {"strategy": f"dynamic_{ctx.mode}", "answer": ans, **{k: v for k, v in dyn.items() if k != "context"}}
         return self.process_giant_query(user_input, llm_call, max_prompt_chars=max_prompt_chars, mode="auto")
 
+    def set_reasoning_mode(self, mode: str, *, stream: bool | None = None) -> str:
+        """Configure active reasoning mode ('fast' | 'thinking' | 'extended' | 'auto') at runtime."""
+        return self.qa.set_reasoning_mode(mode, stream=stream)
+
     def ask_weightopt(self, question: str, client, *, max_new_bytes: int | None = None) -> dict:
-        """Retrieve memory and generate with a 64-byte WeightOpt model."""
-        question_bytes = question.encode("utf-8")
-        if not question_bytes or len(question_bytes) > 62:
-            raise ValueError("question must contain 1 to 62 UTF-8 bytes")
-        ctx = self.ask_context(question)
-        suffix = b"\n" + question_bytes + b"\n"
-        available = 64 - len(suffix)
-        context_bytes = ctx.prompt_context.encode("utf-8")[:available]
-        # Avoid passing partial UTF-8 code points when the byte budget cuts text.
-        context = context_bytes.decode("utf-8", errors="ignore")
-        prompt = context + suffix.decode("utf-8")
-        return {
-            "answer": client.generate(prompt, max_new_bytes=max_new_bytes),
-            "mode": ctx.mode,
-            "prompt_bytes": len(prompt.encode("utf-8")),
-            "context_truncated": len(ctx.prompt_context.encode("utf-8")) > available,
-        }
+        return self.qa.ask_weightopt(question, client, max_new_bytes=max_new_bytes)
 
     def ask(
         self,
@@ -441,43 +461,267 @@ class NexusMemory:
         *,
         model_ctx_tokens: int | None = None,
         system_prompt: str | None = None,
+        reasoning_mode: str | None = None,
+        stream: bool | None = None,
+        json_mode: bool = False,
+        response_format: dict | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        fast_exact_reply: bool | None = None,
+        use_cache: bool | None = None,
+        enable_cold_fallback: bool = True,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """Retrieve dynamic memory context and query the configured local LLM directly."""
-        ctx_limit = model_ctx_tokens or self.llm.cfg.ctx_tokens
-        t0 = time.perf_counter()
-        dyn = self.ask_context_dynamic(
+        return self.qa.ask(
             question,
-            model_ctx_tokens=ctx_limit,
-            reserve_reply_tokens=self.llm.cfg.max_tokens,
+            model_ctx_tokens=model_ctx_tokens,
+            system_prompt=system_prompt,
+            reasoning_mode=reasoning_mode,
+            stream=stream,
+            json_mode=json_mode,
+            response_format=response_format,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            fast_exact_reply=fast_exact_reply,
+            use_cache=use_cache,
+            enable_cold_fallback=enable_cold_fallback,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
         )
-        retrieve_ms = (time.perf_counter() - t0) * 1000.0
-        ctx = dyn["context"]
-        # Opt-in: only the explicit exact-key grammar has a literal-value
-        # answer contract. Hybrid/newer evidence and custom prompts still use LLM.
-        if (self.literal_fact_reply and system_prompt is None
-                and len(question) <= 600 and ctx.mode == "exact_fact"
-                and ctx.retrieved_value is not None
-                and re.fullmatch(LEXICAL_RULES['retrieval']['exact_lookup'], question.strip(), re.I)):
-            from .language import canonical
-            proposal = canonical(question)
-            if proposal is not None and proposal.intent == "read" and proposal.route == "canonical":
-                return {"answer": ctx.retrieved_value, "mode": ctx.mode,
-                        "prompt_tokens": 0, "completion_tokens": 0,
-                        "retrieve_ms": round(retrieve_ms, 2), "wall_ms": 0.0}
-        sys_p = system_prompt or (
-            "Answer concisely using ONLY the [MEMORY] records below. "
-            "If multiple turns appear, the HIGHER turn_N is ALWAYS the latest update. "
-            "If the answer is not in [MEMORY], reply UNKNOWN."
+
+    def ask_with_tools(
+        self,
+        question: str,
+        *,
+        tools: ToolRegistry | bool = True,
+        max_tool_rounds: int = 3,
+        reasoning_mode: str | None = None,
+        stream: bool | None = None,
+        system_prompt: str | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        """Answer using registered/memory tools alongside RAG and working context."""
+        return self.agent.ask_with_tools(
+            question,
+            tools=tools,
+            max_tool_rounds=max_tool_rounds,
+            reasoning_mode=reasoning_mode,
+            stream=stream,
+            system_prompt=system_prompt,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
         )
-        reply = self.llm.chat(sys_p, f"{ctx.prompt_context}\n\nQuestion: {question}")
-        return {
-            "answer": reply.text,
-            "mode": ctx.mode,
-            "prompt_tokens": reply.prompt_tokens,
-            "completion_tokens": reply.completion_tokens,
-            "retrieve_ms": round(retrieve_ms, 2),
-            "wall_ms": reply.wall_ms,
-        }
+
+    def plan(
+        self,
+        goal: str,
+        *,
+        execute: bool = False,
+        reasoning_mode: str = "thinking",
+        step_reasoning_mode: str | None = None,
+        max_steps: int = 5,
+        tools: ToolRegistry | bool | None = None,
+        stream: bool | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        """Plan Mode: generate a structured checklist plan and optionally execute it."""
+        return self.agent.plan(
+            goal,
+            execute=execute,
+            reasoning_mode=reasoning_mode,
+            step_reasoning_mode=step_reasoning_mode,
+            max_steps=max_steps,
+            tools=tools,
+            stream=stream,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
+        )
+
+    def stream_plan(self, goal: str, **kwargs) -> Iterator[ThinkingEvent]:
+        """Yield live events across planning and optional step execution."""
+        return self.agent.stream_plan(goal, **kwargs)
+
+    def run_goal(
+        self,
+        goal: str,
+        *,
+        success_criteria: Sequence[str] | None = None,
+        max_iterations: int = 4,
+        reasoning_mode: str = "thinking",
+        step_reasoning_mode: str | None = None,
+        execution_mode: str = "plan",
+        tools: ToolRegistry | bool | None = None,
+        verifier_fn: Callable[[str, dict], tuple[bool, str]] | None = None,
+        stream: bool | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        """Goal Mode: iterate execute -> verify until success_criteria pass."""
+        return self.agent.run_goal(
+            goal,
+            success_criteria=success_criteria,
+            max_iterations=max_iterations,
+            reasoning_mode=reasoning_mode,
+            step_reasoning_mode=step_reasoning_mode,
+            execution_mode=execution_mode,
+            tools=tools,
+            verifier_fn=verifier_fn,
+            stream=stream,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
+        )
+
+    def stream_goal(self, goal: str, **kwargs) -> Iterator[ThinkingEvent]:
+        """Yield live events across Goal Mode iterations and verification passes."""
+        return self.agent.stream_goal(goal, **kwargs)
+
+    def deploy(
+        self,
+        target_dir: str | Path = ".",
+        *,
+        build_cmd: str | Sequence[str] | None = None,
+        deploy_cmd: str | Sequence[str] | None = None,
+        test_cmd: str | Sequence[str] | None = None,
+        dry_run: bool = False,
+        stop_on_build_failure: bool = True,
+        timeout_s: float = 120.0,
+        use_llm_diagnosis: bool = True,
+        reasoning_mode: str = "fast",
+        env_extra: dict[str, str] | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        stream: bool | None = None,
+    ) -> dict:
+        """Deploy Mode: build, deploy, run tests, generate structured bug list, and persist findings."""
+        return self.ops.deploy(
+            target_dir,
+            build_cmd=build_cmd,
+            deploy_cmd=deploy_cmd,
+            test_cmd=test_cmd,
+            dry_run=dry_run,
+            stop_on_build_failure=stop_on_build_failure,
+            timeout_s=timeout_s,
+            use_llm_diagnosis=use_llm_diagnosis,
+            reasoning_mode=reasoning_mode,
+            env_extra=env_extra,
+            on_event=on_event,
+            on_think=on_think,
+            stream=stream,
+        )
+
+    def stream_deploy(self, target_dir: str | Path = ".", **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream live deploy build/test/bug-list events."""
+        return self.ops.stream_deploy(target_dir, **kwargs)
+
+    def configurate(
+        self,
+        target_dir: str | Path = ".",
+        *,
+        packages: Sequence[str] = (),
+        binaries: Sequence[str] = ("git", "cmake", "nvidia-smi"),
+        include_optional: bool = False,
+        require_cuda: bool = False,
+        apply: bool = False,
+        verify: bool = True,
+        pip_index_url: str | None = None,
+        pip_args: Sequence[str] = (),
+        use_llm_advisor: bool = False,
+        reasoning_mode: str = "fast",
+        timeout_s: float = 300.0,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        stream: bool | None = None,
+    ) -> dict:
+        """Configurate Mode: audit hardware/dependencies, resolve complex toolchains, apply & verify."""
+        return self.ops.configurate(
+            target_dir,
+            packages=packages,
+            binaries=binaries,
+            include_optional=include_optional,
+            require_cuda=require_cuda,
+            apply=apply,
+            verify=verify,
+            pip_index_url=pip_index_url,
+            pip_args=pip_args,
+            use_llm_advisor=use_llm_advisor,
+            reasoning_mode=reasoning_mode,
+            timeout_s=timeout_s,
+            on_event=on_event,
+            on_think=on_think,
+            stream=stream,
+        )
+
+    configure = configurate
+
+    def stream_configurate(self, target_dir: str | Path = ".", **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream live dependency resolution, installation, and verification events."""
+        return self.ops.stream_configurate(target_dir, **kwargs)
+
+    def generate_image(self, prompt: str = "", **kwargs) -> dict:
+        """Image-Generator Mode: white canvas -> contour dataset -> pixel tensor PNG executor."""
+        return self.media.generate_image(prompt, **kwargs)
+
+    def stream_image(self, prompt: str = "", **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream live image planning, contour extraction, rasterization, and memory events."""
+        return self.media.stream_image(prompt, **kwargs)
+
+    def generate_video(self, prompt: str = "", **kwargs) -> dict:
+        """Video-Generator Mode: white canvas -> contour keyframes -> physics tensor APNG/AVI executor."""
+        return self.media.generate_video(prompt, **kwargs)
+
+    def stream_video(self, prompt: str = "", **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream live video physics planning, keyframe contour, and frame rendering events."""
+        return self.media.stream_video(prompt, **kwargs)
+
+    def generate_sound(self, prompt: str = "", **kwargs) -> dict:
+        """Sound-Generator Mode: silence canvas -> acoustic contour dataset -> DSP tensor WAV executor."""
+        return self.media.generate_sound(prompt, **kwargs)
+
+    generate_audio = generate_sound
+
+    def stream_sound(self, prompt: str = "", **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream live audio contour synthesis and WAV rendering events."""
+        return self.media.stream_sound(prompt, **kwargs)
+
+    stream_audio = stream_sound
+
+    def ask_refined(
+        self,
+        question: str,
+        *,
+        required_terms: Sequence[str] | None = None,
+        max_repairs: int | None = None,
+        model_ctx_tokens: int | None = None,
+        system_prompt: str | None = None,
+        reasoning_mode: str | None = None,
+        stream: bool | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        return self.qa.ask_refined(
+            question,
+            required_terms=required_terms,
+            max_repairs=max_repairs,
+            model_ctx_tokens=model_ctx_tokens,
+            system_prompt=system_prompt,
+            reasoning_mode=reasoning_mode,
+            stream=stream,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
+        )
 
     def chat(
         self,
@@ -485,18 +729,40 @@ class NexusMemory:
         *,
         remember_turn: bool = True,
         remember_reply: bool = False,
+        auto_pin_intent: bool = True,
         model_ctx_tokens: int | None = None,
+        reasoning_mode: str | None = None,
+        stream: bool | None = None,
+        json_mode: bool = False,
+        fast_exact_reply: bool | None = None,
+        on_event: Callable[[ThinkingEvent], None] | None = None,
+        on_think: Callable[[str], None] | None = None,
+        on_token: Callable[[str], None] | None = None,
     ) -> dict:
-        """Stateful local-LLM chat turn: retrieve memory, answer, and optionally persist the turn."""
-        res = self.ask(user_message, model_ctx_tokens=model_ctx_tokens)
-        if remember_turn:
-            self.ingest(user_message)
-        if remember_reply and res["answer"] and res["answer"] != "UNKNOWN":
-            self.ingest(res["answer"])
-        return res
+        return self.qa.chat(
+            user_message,
+            remember_turn=remember_turn,
+            remember_reply=remember_reply,
+            auto_pin_intent=auto_pin_intent,
+            model_ctx_tokens=model_ctx_tokens,
+            reasoning_mode=reasoning_mode,
+            stream=stream,
+            json_mode=json_mode,
+            fast_exact_reply=fast_exact_reply,
+            on_event=on_event,
+            on_think=on_think,
+            on_token=on_token,
+        )
+
+    def stream_ask(self, question: str, **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream real-time context, thinking, answer, and metrics events for a query."""
+        return self.qa.stream_ask(question, **kwargs)
+
+    def stream_chat(self, user_message: str, **kwargs) -> Iterator[ThinkingEvent]:
+        """Stream real-time events for a stateful dialogue turn."""
+        return self.qa.stream_chat(user_message, **kwargs)
 
     def run_local(self, user_input: str, *, model_ctx_tokens: int | None = None) -> dict:
-        """Run unified dynamic routing (direct / IDF prefilter / Tree Map-Reduce) on the configured local LLM."""
         return self.run_dynamic(
             user_input,
             self.llm,
@@ -509,12 +775,20 @@ class NexusMemory:
         return [{"entity": f.entity, "relation": f.relation, "value": f.value, "revision": f.revision} for f in facts]
 
     def forget_entity(self, entity: str) -> int:
-        deleted = 0
-        for f in self.ctrl.svyaz.store.list(namespace=self.ctrl.config.namespace, limit=10000):
-            if f.entity.casefold() == entity.casefold():
-                if self.ctrl.svyaz.store.delete(f.entity, f.relation, namespace=self.ctrl.config.namespace):
-                    deleted += 1
-        return deleted
+        """Remove an entity from FactStore, vector index, evidence, working memory, tiered store, and dedup cache."""
+        with self._lock:
+            deleted_facts, deleted_texts = self.ctrl.forget_entity(entity)
+            self.working.remove_entity(entity)
+            self.tiered.forget_entity(entity)
+            for txt in deleted_texts:
+                h = hashlib.blake2b(txt.strip().encode("utf-8"), digest_size=16).hexdigest()
+                self._seen_hashes.discard(h)
+            self._bump_mutation()
+            return deleted_facts
+
+    def compact(self) -> dict[str, int]:
+        with self._lock:
+            return self.ctrl.compact()
 
     def inspect_query(self, question: str) -> dict:
         ctx = self.ask_context(question)
@@ -526,10 +800,17 @@ class NexusMemory:
             "vector_top": [{"turn_id": h.turn_id, "score": round(h.score, 4), "text": h.text[:80]} for h in vec_hits],
         }
 
-    def reset(self):
-        self._seen_hashes.clear()
-        self.dedup_skipped = 0
-        self.ctrl.reset()
+    def reset(self) -> None:
+        with self._lock:
+            self._seen_hashes.clear()
+            self.dedup_skipped = 0
+            self.intents.clear()
+            self.working.clear()
+            self.tiered.clear()
+            self.ctrl.reset()
+            self._restore_records()
+            self.qa.invalidate_cache()
+            self._bump_mutation()
 
     def bpcn_status(self) -> dict:
         if self.ctrl.bpcn is None:
@@ -542,13 +823,82 @@ class NexusMemory:
             "turns_indexed": self.ctrl.turn_count,
             "dedup_skipped": self.dedup_skipped,
             "fact_store": self.ctrl.svyaz.store.stats(),
-            "vector_items": len(self.ctrl.vec_db._items) if self.ctrl.vec_db else 0,
-            "query_cache_entries": len(self.ctrl.vec_db._qcache) if self.ctrl.vec_db else 0,
+            "vector_items": self.ctrl.vec_db.record_count() if self.ctrl.vec_db is not None else 0,
+            "query_cache_entries": self.ctrl.vec_db.query_cache_size() if self.ctrl.vec_db is not None else 0,
+            "answer_cache": {"hits": self.qa.cache_hits, "misses": self.qa.cache_misses},
+            "user_intents": len(self.intents.list(limit=1000)),
+            "active_topic": self.working.active_topic(),
+            "tiered_context": self.tiered.stats(),
+            "extensions": list(self._extensions),
             "bpcn": self.bpcn_status(),
         }
 
-    def close(self):
-        self.ctrl.close()
+    def register_extension(self, extension: Any) -> Any:
+        """Attach a NexusExtension module onto this memory host (idempotent by extension name)."""
+        name = str(getattr(extension, "name", "") or type(extension).__name__)
+        with self._lock:
+            prev = self._extensions.get(name)
+            if prev is extension:
+                return extension
+            if prev is not None:
+                detach_prev = getattr(prev, "detach", None)
+                if detach_prev is not None:
+                    detach_prev()
+            self._extensions[name] = extension
+        attach_fn = getattr(extension, "attach", None)
+        if attach_fn is not None:
+            attach_fn(self)
+        return extension
+
+    def unregister_extension(self, name: str) -> bool:
+        """Detach and remove a named extension module."""
+        with self._lock:
+            ext = self._extensions.pop(name, None)
+        if ext is None:
+            return False
+        detach_fn = getattr(ext, "detach", None)
+        if detach_fn is not None:
+            detach_fn()
+        return True
+
+    def get_extension(self, name: str) -> Any | None:
+        return self._extensions.get(name)
+
+    def list_extensions(self) -> list[dict[str, str]]:
+        return [
+            {"name": k, "version": str(getattr(v, "version", "0.0.0"))}
+            for k, v in self._extensions.items()
+        ]
+
+    def extension_tools(self) -> list[Any]:
+        """Collect all ToolSpec instances registered by attached extensions."""
+        collected: list[Any] = []
+        for ext in self._extensions.values():
+            tools_fn = getattr(ext, "tools", None)
+            if callable(tools_fn):
+                collected.extend(tools_fn())
+        return collected
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        with ExitStack() as stack:
+            for ext in list(self._extensions.values()):
+                detach_fn = getattr(ext, "detach", None)
+                if detach_fn is not None:
+                    stack.callback(detach_fn)
+            self._extensions.clear()
+            stack.callback(self.tiered.close)
+            stack.callback(self.working.close)
+            stack.callback(self.intents.close)
+            stack.callback(self.ctrl.close)
+            close = getattr(self.llm, "close", None)
+            if close is not None:
+                stack.callback(close)
+            close = getattr(self.long_query, "close", None)
+            if close is not None:
+                stack.callback(close)
 
     def __enter__(self):
         return self

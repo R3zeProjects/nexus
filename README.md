@@ -105,9 +105,19 @@ print(result["strategy"], result["answer"])
 
 ```python
 mem.list_facts()              # List stored exact facts in FactStore
-mem.forget_entity("Unit-C9")  # Remove an entity's facts
+mem.forget_entity("Unit-C9")  # Remove an entity from FactStore, vector/BM25 indexes & dedup
+mem.compact()                 # Reclaim RAM from tombstoned vector/evidence entries
 mem.inspect_query("...")      # Inspect retrieval scores and mode
 mem.stats()                   # Turns, dedup skipped, FactStore & vector counts
+```
+
+You can also use the built-in zero-dependency CLI (`nexus-simple` or `python -m nexus_simple.cli`):
+
+```bash
+nexus-simple --save-dir ./my_memory ingest --text "The access code of Unit-C9 is Z8Q2."
+nexus-simple --save-dir ./my_memory ask-context "What is the access code of Unit-C9?"
+nexus-simple --save-dir ./my_memory forget "Unit-C9"
+nexus-simple --save-dir ./my_memory compact
 ```
 
 ---
@@ -214,3 +224,15 @@ See [resource engineering and verification](docs/PERFORMANCE.md) for the opt-in 
 ## Lexical resources
 
 The controlled grammar, normalization rules, lexical safety filters and multilingual vocabulary are stored as declarative UTF-8 data in `nexus_simple/lexical_rules.json`. Runtime source code uses the same language-independent processing path. The default grammar and lookup behavior are unchanged.
+
+## Modular configuration and distributed experts
+
+The stable public API now assembles replaceable, per-instance backends. `NexusConfig` groups storage, retrieval, context, local LLM, BPCN, WeightOpt, ACSOE and distributed settings. `ComponentFactories` accepts independent implementations of the fact store, evidence index, embedding provider, vector index, context policy, chunker, rank fusion, long-query processor, text client and expert runtime. Existing keyword-based APIs remain supported.
+
+The optional `nexus-other` v0.8 numeric expert subsystem is available through `pip install -e '.[distributed]'` and `python -m nexus_simple.distributed`. It supports local or explicit remote numeric prediction with TCP/TLS, version-checked replicas, bounded batching and byte pacing; it is **not** a distributed text LLM. It stays disabled unless configured and loads expert models only on demand.
+
+See [modular architecture and backend contracts](docs/MODULAR_ARCHITECTURE.md), [distributed configuration](docs/DISTRIBUTED_RUNTIME.md), and [example settings](examples/nexus-config.json).
+
+## Visual Extension (`nexus-image`)
+
+3-phase generative rendering (`Silhouette -> Shadows -> Paint+Style`), loadable region micro-experts, and zero-rerender visual continuity (`edit_region`, `extend_canvas`, `continue_series`, `refine_external_image`) live in the standalone sister package **`nexus-image`** (`../nexus-image`), which plugs directly onto `NexusMemory` via `NexusExtension`.

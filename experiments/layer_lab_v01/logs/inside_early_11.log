@@ -1,5 +1,0 @@
-inside_early 11 50 5.849471635818482
-inside_early 11 100 4.814593048095703
-inside_early 11 150 4.682169570922851
-inside_early 11 200 4.6168483448028566
-{"mode": "inside_early", "seed": 11, "steps": 200, "params": [626823, 302753], "training_wall_s": 18.794630005000016, "training_cpu_s": 18.613039585, "train_bytes": 360082, "test_bytes": 24658, "metrics": {"64": {"ppl": 12.253805556511633, "bytes": 2048, "recall_correct": 16, "recall_n": 128, "reset_correct": 16}, "128": {"ppl": 13.278913807384734, "bytes": 4096, "recall_correct": 20, "recall_n": 128, "reset_correct": 20}, "512": {"ppl": 12.581628678207048, "bytes": 8192, "recall_correct": 6, "recall_n": 64, "reset_correct": 6}, "1024": {"ppl": 12.79515067409225, "bytes": 16384, "recall_correct": 8, "recall_n": 64, "reset_correct": 8}}}

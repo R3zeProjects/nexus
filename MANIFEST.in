@@ -1,2 +1,5 @@
 include tests/lexical_fixtures.py
 recursive-include tests/fixtures *.json
+recursive-include examples *.json
+include docs/MODULAR_ARCHITECTURE.md
+include docs/DISTRIBUTED_RUNTIME.md

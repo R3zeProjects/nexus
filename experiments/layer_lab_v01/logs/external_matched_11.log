@@ -1,5 +1,0 @@
-external_matched 11 50 5.8466972064971925
-external_matched 11 100 4.811422357559204
-external_matched 11 150 4.680169296264649
-external_matched 11 200 4.614793577194214
-{"mode": "external_matched", "seed": 11, "steps": 200, "params": [626823, 302753], "training_wall_s": 20.179441556, "training_cpu_s": 19.900185674, "train_bytes": 360082, "test_bytes": 24658, "metrics": {"64": {"ppl": 12.222883306739671, "bytes": 2048, "recall_correct": 16, "recall_n": 128, "reset_correct": 16}, "128": {"ppl": 13.254100222772845, "bytes": 4096, "recall_correct": 20, "recall_n": 128, "reset_correct": 20}, "512": {"ppl": 12.554298944653505, "bytes": 8192, "recall_correct": 6, "recall_n": 64, "reset_correct": 6}, "1024": {"ppl": 12.773020940094709, "bytes": 16384, "recall_correct": 8, "recall_n": 64, "reset_correct": 8}}}

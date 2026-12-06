@@ -94,6 +94,20 @@ print('tokens=3 layers=2 vocab=10 trained_context=32 kv_bytes=64 kv_read_bytes=0
                 self.assertEqual(Path(first['checkpoint']).exists(), not retain)
                 self.assertEqual(len(list(client.work_dir.iterdir())), 1 if retain else 4)
 
+    def test_prefilter_respects_max_prompt_chars(self):
+        with NexusMemory(embed_provider='hash_offline', use_bpcn=False) as mem:
+            prompts = []
+            text = ('Diagnostic routine nominal. ' * 2500) + 'Target value of Sensor X is 42.\nQuestion: Sensor X?'
+            res = mem.process_giant_query(
+                text,
+                lambda _s, u: (prompts.append(len(u)), '42')[1],
+                max_prompt_chars=2500,
+                pre_filter_top_k=5,
+                mode='prefilter',
+            )
+            self.assertEqual(res['strategy'], 'hierarchical_prefilter_with_memory')
+            self.assertTrue(all(n <= 2500 for n in prompts))
+
 
 if __name__ == '__main__':
     unittest.main()

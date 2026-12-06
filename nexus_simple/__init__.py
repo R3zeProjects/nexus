@@ -1,26 +1,94 @@
 """nexus_simple: Local-LLM-first O(1)-VRAM dynamic memory, hybrid retrieval & Map-Reduce library."""
 from .memory import NexusMemory, chunk_text
+from .context.intent_buffer import IntentBuffer, IntentEntry
+from .context.pipeline import ContextPipeline
+from .context.tiered_store import ColdRecord, CoverageReport, HotColdContextManager, HotEntry
+from .context.working_memory import WorkingMemory, DialogueTurn
 from .engine import NexusEngine
-from .acsoe import ACSOEClient
-from .controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
-from .local_llm import LOCAL_LLM_PRESETS, LocalLLMClient, LocalLLMConfig, LocalLLMReply
-from .vector_store import (
+from .runtimes.acsoe import ACSOEClient
+from .runtimes.qa_runner import QARunner
+from .memory_core.controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
+from .runtimes.agent_modes import (
+    PlanStep,
+    TaskPlan,
+    ToolRegistry,
+    ToolSpec,
+    default_memory_tools,
+)
+from .media import (
+    ImageGenerator,
+    MediaRunner,
+    SoundGenerator,
+    TensorCanvas,
+    VideoGenerator,
+    media_tools,
+)
+from .runtimes.bus_io import (
+    MappedSlab,
+    PinnedBusStreamer,
+    benchmark_bus_paths,
+    detect_bus_topology,
+    write_aligned_slab,
+)
+from .runtimes.ops_modes import (
+    BugItem,
+    ConfigurateReport,
+    DependencyCheck,
+    DeployReport,
+    OpsRunner,
+)
+from .runtimes.local_llm import (
+    ConsoleThinkingObserver,
+    LOCAL_LLM_PRESETS,
+    LocalLLMClient,
+    LocalLLMConfig,
+    LocalLLMReply,
+    REASONING_MODES,
+    ReasoningProfile,
+    ThinkingEvent,
+    resolve_reasoning_mode,
+)
+from .retrieval.vector_store import (
     EmbedderConfig,
     VectorDBConfig,
     VectorHit,
     VectorMemoryIndex,
     create_embedder,
 )
-from .store import FactStore, Fact, CapacityError, ConflictError
-from .session import Session, Result
-from .evidence import EvidenceIndex
-from .weight_compression import WeightOptClient, compress_weights, restore_weights, inspect_weights
-from .system import SVYAZ
+from .memory_core.store import FactStore, Fact, CapacityError, ConflictError
+from .memory_core.session import Session, Result
+from .retrieval.evidence import EvidenceIndex
+from .runtimes.weight_compression import WeightOptClient, compress_weights, restore_weights, inspect_weights
+from .memory_core.system import SVYAZ
+
+from .components import ComponentFactories
+from .config import (NexusConfig, StorageSettings, RetrievalSettings, ContextSettings,
+                     LLMSettings, BPCNSettings, WeightOptSettings, ACSOESettings)
+from .distributed.config import DistributedConfig, NetworkSettings, NodeConfig
+from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBackend,
+                        BudgetBackend, TextClient, GenerationBackend, ExpertPredictor,
+                        NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
+                        ContextBudgetPolicy, LongQueryBackend)
 
 __version__ = "0.0.1-alpha"
 
 __all__ = [
+    "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
+    "ContextSettings", "LLMSettings", "BPCNSettings", "WeightOptSettings", "ACSOESettings",
+    "DistributedConfig", "NetworkSettings", "NodeConfig", "FactBackend", "EvidenceBackend",
+    "EmbeddingBackend", "VectorBackend", "BudgetBackend", "TextClient", "GenerationBackend",
+    "ExpertPredictor", "NexusExtension", "VectorRecord", "RetrievalBudget", "Chunker", "FusionPolicy", "ContextBudgetPolicy", "LongQueryBackend",
     "NexusMemory",
+    "ContextPipeline",
+    "HotColdContextManager",
+    "HotEntry",
+    "ColdRecord",
+    "CoverageReport",
+    "QARunner",
+    "IntentBuffer",
+    "IntentEntry",
+    "WorkingMemory",
+    "DialogueTurn",
     "NexusEngine",
     "ACSOEClient",
     "WeightOptClient",
@@ -32,6 +100,32 @@ __all__ = [
     "LocalLLMConfig",
     "LocalLLMReply",
     "LOCAL_LLM_PRESETS",
+    "REASONING_MODES",
+    "ReasoningProfile",
+    "ThinkingEvent",
+    "ConsoleThinkingObserver",
+    "resolve_reasoning_mode",
+    "PlanStep",
+    "TaskPlan",
+    "ToolRegistry",
+    "ToolSpec",
+    "default_memory_tools",
+    "ImageGenerator",
+    "VideoGenerator",
+    "SoundGenerator",
+    "MediaRunner",
+    "TensorCanvas",
+    "media_tools",
+    "MappedSlab",
+    "PinnedBusStreamer",
+    "write_aligned_slab",
+    "detect_bus_topology",
+    "benchmark_bus_paths",
+    "BugItem",
+    "DeployReport",
+    "DependencyCheck",
+    "ConfigurateReport",
+    "OpsRunner",
     "SVYAZContextController",
     "SVYAZControllerConfig",
     "ControllerContext",
