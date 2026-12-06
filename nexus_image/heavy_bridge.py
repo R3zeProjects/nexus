@@ -114,6 +114,7 @@ def quantize_module_to_device(
     sensitive_patterns: tuple[str, ...] = _DEFAULT_SENSITIVE_PATTERNS,
     min_numel: int = 4096,
     group_size: int = DEFAULT_GROUP_SIZE,
+    mse_scale_opt: bool = True,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
@@ -169,6 +170,7 @@ def quantize_module_to_device(
                     bits=layer_bits,
                     group_size=group_size,
                     scheme=layer_scheme,
+                    mse_scale_opt=mse_scale_opt,
                 )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)

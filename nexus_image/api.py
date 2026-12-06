@@ -59,6 +59,29 @@ def resolve_image_mode(mode: str | None = None) -> ImageModePreset:
     return IMAGE_MODES[key]
 
 
+def register_mode(
+    name: str,
+    prompt_suffix: str,
+    *,
+    default_strength: float = 0.65,
+    default_steps: int | None = None,
+    mask_shape: str = "ellipse",
+    ref_blend: float = 0.22,
+) -> ImageModePreset:
+    """Register a custom task mode preset for ``NexusImage``, ``draw``, and ``edit``."""
+    key = name.strip().lower().replace("-", "_").replace(" ", "_")
+    preset = ImageModePreset(
+        name=key,
+        prompt_suffix=str(prompt_suffix),
+        default_strength=float(default_strength),
+        default_steps=default_steps,
+        mask_shape=str(mask_shape),
+        ref_blend=float(ref_blend),
+    )
+    IMAGE_MODES[key] = preset
+    return preset
+
+
 def _parse_size(size: int | tuple[int, int]) -> tuple[int, int]:
     if isinstance(size, (tuple, list)):
         return int(size[0]), int(size[1])
@@ -162,6 +185,7 @@ class NexusImage:
         refs: str | Path | Sequence[str | Path | Any] | None = None,
         mode: str | None = None,
         mask_shape: str | None = None,
+        feather_ratio: float = 0.22,
         preserve_context: bool = True,
         strength: float | None = None,
         ref_blend: float | None = None,
@@ -196,6 +220,7 @@ class NexusImage:
             mask_image=mask,
             bbox=area,
             mask_shape=eff_mask_shape,
+            feather_ratio=feather_ratio,
             preserve_context=preserve_context,
             strength=eff_strength,
             profile=self.profile_name,

@@ -273,6 +273,10 @@ class HeavyZImageSession:
             dtype=torch.bfloat16,
             low_cpu_mem_usage=True,
         ).to("cuda", dtype=torch.bfloat16)
+        if self.resource_profile.vae_slicing and hasattr(self.vae, "enable_slicing"):
+            self.vae.enable_slicing()
+        if self.resource_profile.vae_tiling and hasattr(self.vae, "enable_tiling"):
+            self.vae.enable_tiling()
         self.vae.eval()
 
         slab_p = self.transformer_slab_path
@@ -320,6 +324,7 @@ class HeavyZImageSession:
                 sensitive_bits=self.resource_profile.sensitive_bits,
                 min_numel=self.min_numel,
                 group_size=self.group_size,
+                mse_scale_opt=self.resource_profile.mse_scale_opt,
                 quant_device="cuda",
                 target_device="cuda",
                 keep_dtype="bfloat16",
@@ -449,6 +454,7 @@ def run_z_image_inprocess(
     mask_image: str | Path | Any | None = None,
     bbox: Sequence[float] | None = None,
     mask_shape: str = "ellipse",
+    feather_ratio: float = 0.22,
     preserve_context: bool = True,
     strength: float = 0.65,
     profile: str = "zero",
@@ -548,11 +554,13 @@ def run_z_image_inprocess(
                     rx = max(1.0, 0.5 * (x1_i - x0_i))
                     ry = max(1.0, 0.5 * (y1_i - y0_i))
                     dist = _np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
-                    # Core 1.0 inside r<=0.78, smooth cosine feather to 0.0 at r=1.0, strict 0.0 outside
+                    fr = max(0.02, min(0.50, float(feather_ratio)))
+                    core_r = 1.0 - fr
+                    # Core 1.0 inside r<=core_r, smooth cosine feather to 0.0 at r=1.0, strict 0.0 outside
                     m_arr = _np.where(
-                        dist <= 0.78,
+                        dist <= core_r,
                         1.0,
-                        _np.where(dist < 1.0, 0.5 * (1.0 + _np.cos(_np.pi * (dist - 0.78) / 0.22)), 0.0),
+                        _np.where(dist < 1.0, 0.5 * (1.0 + _np.cos(_np.pi * (dist - core_r) / fr)), 0.0),
                     ).astype(_np.float32)
                 else:
                     m_arr[y0_i:y1_i, x0_i:x1_i] = 1.0
@@ -680,6 +688,7 @@ def generate_with_z_image_turbo(
     mask_image: str | Path | Any | None = None,
     bbox: Sequence[float] | None = None,
     mask_shape: str = "ellipse",
+    feather_ratio: float = 0.22,
     preserve_context: bool = True,
     strength: float = 0.65,
     profile: str = "zero",

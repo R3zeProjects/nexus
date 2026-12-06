@@ -6,7 +6,7 @@ from .ai_composer import (
     detect_prefabs_from_prompt,
     expand_ai_scene_spec,
 )
-from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, edit, resolve_image_mode
+from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, edit, register_mode, resolve_image_mode
 from .reference_bank import analyze_references, harmonize_image_with_references, resolve_reference_paths
 from .continuity import (
     SceneAnchor,
@@ -81,7 +81,7 @@ from .z_image_backend import (
     has_inprocess_diffusers_cuda,
 )
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",
