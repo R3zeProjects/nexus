@@ -506,6 +506,27 @@ class NexusPromptEmbedCache:
             return None
         return str(getattr(fact, "value", getattr(fact, "obj", fact)))
 
+    def record_generation(self, entry: dict[str, Any]) -> None:
+        """Persist generation/edit lineage and quality telemetry in NexusMemory."""
+        ts_key = f"gen:{int(time.time() * 1000)}_{hashlib.sha256(str(entry.get('image_path', '')).encode('utf-8')).hexdigest()[:8]}"
+        self.mem.ctrl.svyaz.store.put("nexus_gen_history", ts_key, json.dumps(entry, ensure_ascii=False))
+
+    def list_generations(self, limit: int = 20) -> list[dict[str, Any]]:
+        """List recent generation/edit records stored in NexusMemory."""
+        facts = [
+            f
+            for f in self.mem.ctrl.svyaz.store.list(limit=4096)
+            if str(getattr(f, "entity", "")) == "nexus_gen_history"
+        ]
+        out: list[dict[str, Any]] = []
+        for f in facts[-max(1, int(limit)) :]:
+            raw = str(getattr(f, "value", getattr(f, "obj", "{}")))
+            try:
+                out.append(json.loads(raw))
+            except Exception:
+                continue
+        return list(reversed(out))
+
     def close(self) -> None:
         close_fn = getattr(self.mem, "close", None)
         if callable(close_fn):

@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from .heavy_bridge import DEFAULT_SLAB_CACHE_DIR, resolve_resource_profile
+from .heavy_bridge import DEFAULT_SLAB_CACHE_DIR, NexusPromptEmbedCache, resolve_resource_profile
+from .model_profiler import scan_model_zoo
 from .z_image_backend import DEFAULT_Z_IMAGE_DIR, generate_with_z_image_turbo
 
 
@@ -105,11 +106,41 @@ class NexusImage:
         self.model_dir = Path(model_dir)
         self.cache_dir = Path(cache_dir)
         self.use_slab_cache = bool(use_slab_cache)
-        self.profile_name = str(profile)
         self.mode_name = str(mode)
         self.overrides = dict(overrides)
-        self.config = resolve_resource_profile(profile, **overrides)
+        if str(profile).strip().lower() == "auto":
+            from nexus_simple.runtimes.packed_layers import auto_profile
+
+            self.config = auto_profile(**overrides)
+            self.profile_name = self.config.name
+        else:
+            self.profile_name = str(profile)
+            self.config = resolve_resource_profile(profile, **overrides)
         self.mode_preset = resolve_image_mode(mode)
+
+    def hardware(self) -> dict[str, Any]:
+        """Inspect local GPU/RAM/bus topology via ``nexus_simple.detect_bus_topology`` and active profile."""
+        from nexus_simple.runtimes.bus_io import detect_bus_topology
+
+        return {
+            "topology": detect_bus_topology(),
+            "active_profile": self.config.name,
+            "quant_mode": self.config.quant_mode,
+            "quant_bits": self.config.quant_bits,
+            "group_size": self.config.group_size,
+        }
+
+    def models(self, root: str | Path = r"G:\mdels") -> dict[str, Any]:
+        """Scan local model zoo (diffusion models, VAEs, LoRAs, depth models) via ``model_profiler``."""
+        return scan_model_zoo(root)
+
+    def history(self, limit: int = 20) -> list[dict[str, Any]]:
+        """List recent generation and edit lineage stored in ``NexusMemory``."""
+        cache = NexusPromptEmbedCache(self.cache_dir)
+        try:
+            return cache.list_generations(limit=limit)
+        finally:
+            cache.close()
 
     def use(self, profile: str | None = None, *, mode: str | None = None, **overrides: Any) -> "NexusImage":
         """Switch resource profile (``zero``|``mixed``|``eco``|``ultra``|``extreme``|``max-speed``) or task mode."""
@@ -136,9 +167,12 @@ class NexusImage:
         size: int | tuple[int, int] = 768,
         steps: int | None = None,
         seed: int = 42,
+        detail_enhance: float = 0.0,
+        grade: str | None = None,
+        optics: bool = False,
         guidance_scale: float = 0.0,
     ) -> dict[str, Any]:
-        """Generate an image from text (optionally guided by ``base_ref`` and an array/folder of ``refs``)."""
+        """Generate an image from text (optionally guided by ``base_ref``, ``refs``, and native post-processing)."""
         w, h = _parse_size(size)
         preset = resolve_image_mode(mode) if mode is not None else self.mode_preset
         full_prompt = f"{prompt}, {preset.prompt_suffix}" if preset.prompt_suffix else prompt
@@ -161,6 +195,9 @@ class NexusImage:
             base_image=base_ref,
             references=refs,
             ref_blend=eff_blend,
+            detail_enhance=detail_enhance,
+            grade=grade,
+            optics=optics,
             strength=eff_strength,
             profile=self.profile_name,
             quant_bits=self.overrides.get("quant_bits"),
@@ -192,6 +229,9 @@ class NexusImage:
         size: int | tuple[int, int] = 768,
         steps: int | None = None,
         seed: int = 77,
+        detail_enhance: float = 0.0,
+        grade: str | None = None,
+        optics: bool = False,
         guidance_scale: float = 0.0,
     ) -> dict[str, Any]:
         """Apply a single localized edit inside ``area`` or ``mask``, preserving context & locking outside pixels."""
@@ -222,6 +262,9 @@ class NexusImage:
             mask_shape=eff_mask_shape,
             feather_ratio=feather_ratio,
             preserve_context=preserve_context,
+            detail_enhance=detail_enhance,
+            grade=grade,
+            optics=optics,
             strength=eff_strength,
             profile=self.profile_name,
             quant_bits=self.overrides.get("quant_bits"),

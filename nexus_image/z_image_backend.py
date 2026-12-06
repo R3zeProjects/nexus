@@ -28,6 +28,8 @@ try:
 except ImportError:  # pragma: no cover
     _PILImage = None
 
+from .continuity import estimate_pseudo_depth_and_regions, estimate_scene_lighting
+from .generative_diffusion import apply_detail_micro_enhance_np
 from .heavy_bridge import (
     DEFAULT_SLAB_CACHE_DIR,
     NexusPromptEmbedCache,
@@ -37,7 +39,9 @@ from .heavy_bridge import (
     resolve_resource_profile,
     save_packed_module_slab,
 )
+from .photoreal import apply_photoreal_camera_optics
 from .reference_bank import analyze_references, harmonize_image_with_references
+from .style_engine import apply_style_grading_np
 
 DEFAULT_Z_IMAGE_DIR = Path(r"G:\mdels\Z-Image-Turbo")
 _SESSION_CACHE: dict[tuple[Any, ...], "HeavyZImageSession"] = {}
@@ -92,6 +96,48 @@ def _ensure_rgb_pil(source: str | Path | Any, target_size: tuple[int, int] | Non
     if target_size is not None and im.size != target_size:
         im = im.resize(target_size, _PILImage.Resampling.LANCZOS)
     return im
+
+
+def _apply_native_postprocess(
+    arr_rgb: Any,
+    *,
+    detail_enhance: float = 0.0,
+    grade: str | None = None,
+    optics: bool = False,
+) -> Any:
+    """Apply nexus-image native micro-detail, TensorCanvas color grading, and camera optics to HxWx3 float32 [0..1]."""
+    out = _np.asarray(arr_rgb, dtype=_np.float32)
+    if float(detail_enhance) > 1e-4:
+        out = apply_detail_micro_enhance_np(out, strength=float(detail_enhance))
+    if grade or optics:
+        from nexus_simple.media import TensorCanvas
+
+        h, w = out.shape[:2]
+        canvas = TensorCanvas(w, h)
+        canvas._arr[..., :3] = _np.clip(out, 0.0, 1.0)
+        canvas._arr[..., 3] = 1.0
+        if grade:
+            apply_style_grading_np(canvas, str(grade))
+        if optics:
+            depth_norm = estimate_pseudo_depth_and_regions(canvas._arr[..., :3])[0]
+            apply_photoreal_camera_optics(canvas, depth_norm)
+        out = canvas._arr[..., :3].copy()
+    return _np.clip(out, 0.0, 1.0)
+
+
+def _compute_quality_metrics(arr_rgb: Any) -> dict[str, Any]:
+    """Compute fast deterministic image sharpness, contrast, luminance, and scene lighting metrics."""
+    a = _np.asarray(arr_rgb, dtype=_np.float32)
+    luma = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    gx = _np.abs(_np.diff(luma, axis=1)).mean()
+    gy = _np.abs(_np.diff(luma, axis=0)).mean()
+    lighting = estimate_scene_lighting(a)
+    return {
+        "sharpness": round(float(0.5 * (gx + gy)), 5),
+        "contrast": round(float(luma.std()), 4),
+        "mean_luma": round(float(luma.mean()), 4),
+        "lighting": lighting,
+    }
 
 
 def _round_dim16(v: int) -> int:
@@ -456,6 +502,9 @@ def run_z_image_inprocess(
     mask_shape: str = "ellipse",
     feather_ratio: float = 0.22,
     preserve_context: bool = True,
+    detail_enhance: float = 0.0,
+    grade: str | None = None,
+    optics: bool = False,
     strength: float = 0.65,
     profile: str = "zero",
     quant_bits: int | None = None,
@@ -584,7 +633,12 @@ def run_z_image_inprocess(
                 guidance_scale=float(guidance_scale),
                 generator=gen,
             ).images[0].convert("RGB")
-            res_np = _np.asarray(result_im, dtype=_np.float32) / 255.0
+            res_np = _apply_native_postprocess(
+                _np.asarray(result_im, dtype=_np.float32) / 255.0,
+                detail_enhance=detail_enhance,
+                grade=grade,
+                optics=optics,
+            )
             outer = m_arr > 0.02
             alpha = m_arr.copy()
             for _ in range(3):
@@ -597,7 +651,8 @@ def run_z_image_inprocess(
             blended[~outer] = orig_np[~outer]
             max_out = float(_np.max(_np.abs(blended[~outer] - orig_np[~outer]))) if bool(_np.any(~outer)) else 0.0
             preserved_ratio = round(float(_np.sum(~outer)) / max(1, w16 * h16), 4)
-            _PILImage.fromarray((blended * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
+            final_np = blended
+            _PILImage.fromarray((final_np * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
         elif base_image is not None:
             mode = "img2img"
             init_im = _ensure_rgb_pil(base_image, (w16, h16))
@@ -618,7 +673,13 @@ def run_z_image_inprocess(
                 guidance_scale=float(guidance_scale),
                 generator=gen,
             ).images[0].convert("RGB")
-            result_im.save(str(out_p))
+            final_np = _apply_native_postprocess(
+                _np.asarray(result_im, dtype=_np.float32) / 255.0,
+                detail_enhance=detail_enhance,
+                grade=grade,
+                optics=optics,
+            )
+            _PILImage.fromarray((final_np * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
             session.prompt_cache.save_scene_context(out_p, prompt)
             max_out = None
             preserved_ratio = 0.0
@@ -634,15 +695,33 @@ def run_z_image_inprocess(
                 guidance_scale=float(guidance_scale),
                 generator=gen,
             ).images[0].convert("RGB")
-            result_im.save(str(out_p))
+            final_np = _apply_native_postprocess(
+                _np.asarray(result_im, dtype=_np.float32) / 255.0,
+                detail_enhance=detail_enhance,
+                grade=grade,
+                optics=optics,
+            )
+            _PILImage.fromarray((final_np * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
             session.prompt_cache.save_scene_context(out_p, prompt)
             max_out = None
             preserved_ratio = 0.0
 
+    q_metrics = _compute_quality_metrics(final_np)
     gen_ms = round((time.perf_counter() - t_gen0) * 1000.0, 2)
     wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     vram_alloc_gb = round(float(torch.cuda.memory_allocated()) / 1e9, 3)
     vram_peak_gb = round(float(torch.cuda.max_memory_allocated()) / 1e9, 3)
+    session.prompt_cache.record_generation({
+        "mode": mode,
+        "profile": session.resource_profile.name,
+        "prompt": prompt[:160],
+        "parent": str(base_image) if isinstance(base_image, (str, Path)) else None,
+        "image_path": str(out_p),
+        "gen_ms": gen_ms,
+        "sharpness": q_metrics["sharpness"],
+        "max_outside_diff": max_out,
+        "references_used": int(ref_stats.get("count", 0)),
+    })
     return {
         "kind": "z_image_turbo_nexus",
         "mode": mode,
@@ -664,6 +743,7 @@ def run_z_image_inprocess(
         "max_outside_diff": max_out,
         "context_recalled": recalled_context,
         "references_used": int(ref_stats.get("count", 0)),
+        "quality_metrics": q_metrics,
         "image_path": str(out_p),
         "nexus_bridge": {
             **prompt_stats,
@@ -690,6 +770,9 @@ def generate_with_z_image_turbo(
     mask_shape: str = "ellipse",
     feather_ratio: float = 0.22,
     preserve_context: bool = True,
+    detail_enhance: float = 0.0,
+    grade: str | None = None,
+    optics: bool = False,
     strength: float = 0.65,
     profile: str = "zero",
     quant_bits: int | None = None,
@@ -720,7 +803,11 @@ def generate_with_z_image_turbo(
             mask_image=mask_image,
             bbox=bbox,
             mask_shape=mask_shape,
+            feather_ratio=feather_ratio,
             preserve_context=preserve_context,
+            detail_enhance=detail_enhance,
+            grade=grade,
+            optics=optics,
             strength=strength,
             profile=profile,
             quant_bits=quant_bits,
@@ -778,7 +865,11 @@ def generate_with_z_image_turbo(
             "mask_image": mask_arg,
             "bbox": list(bbox) if bbox is not None else None,
             "mask_shape": mask_shape,
+            "feather_ratio": float(feather_ratio),
             "preserve_context": bool(preserve_context),
+            "detail_enhance": float(detail_enhance),
+            "grade": grade,
+            "optics": bool(optics),
             "strength": float(strength),
             "profile": profile,
             "quant_bits": quant_bits,
