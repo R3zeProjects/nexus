@@ -8,6 +8,7 @@ __all__ = [
     "RESOURCE_PROFILES",
     "resolve_resource_profile",
     "profile",
+    "auto_profile",
     "pack",
     "pack_module",
     "pack_module_mixed",

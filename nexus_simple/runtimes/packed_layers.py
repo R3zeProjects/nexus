@@ -678,6 +678,29 @@ def profile(name: str = "zero", **overrides) -> ResourceProfile:
     return resolve_resource_profile(name, **overrides)
 
 
+def auto_profile(**overrides) -> ResourceProfile:
+    """Select an optimal ``ResourceProfile`` from detected GPU VRAM / system bus topology."""
+    vram_gb = 0.0
+    if torch.cuda.is_available():
+        vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
+    else:
+        from .bus_io import detect_bus_topology
+
+        topo = detect_bus_topology()
+        vram_gb = float(topo.get("cuda_total_vram_gb", topo.get("vram_gb", 0.0)) or 0.0)
+    if vram_gb >= 12.0:
+        chosen = "zero"
+    elif vram_gb >= 7.5:
+        chosen = "mixed"
+    elif vram_gb >= 5.5:
+        chosen = "eco"
+    elif vram_gb > 0.0:
+        chosen = "ultra"
+    else:
+        chosen = "eco"
+    return resolve_resource_profile(chosen, **overrides)
+
+
 def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Module:
     """One-line model compression using a ResourceProfile (``zero`` | ``mixed`` | ``eco`` | ``turbo``)."""
     cfg = resolve_resource_profile(profile_name, **overrides)
