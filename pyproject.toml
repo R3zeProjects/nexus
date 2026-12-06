@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus_simple"
-version = "0.0.1-alpha"
+version = "0.1.0"
 description = "Local-LLM-first O(1)-VRAM dynamic memory, Vector+BM25 RRF retrieval, and Recursive Tree Map-Reduce library"
 readme = "README.md"
 license = { text = "MIT" }
