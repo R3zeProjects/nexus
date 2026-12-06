@@ -1,7 +1,0 @@
-matched adapter 1 3.90316104888916
-matched adapter 2 2.640831381082535
-matched adapter 3 2.436858296394348
-matched adapter 4 2.3137764930725098
-control 96 {'full_base': {'n': 32, 'memory': 10, 'sum': 3, 'rules': 6, 'joint': 1}, 'local_base': {'n': 32, 'memory': 17, 'sum': 4, 'rules': 5, 'joint': 0}, 'mlp_full': {'n': 32, 'memory': 6, 'sum': 2, 'rules': 5, 'joint': 0}, 'mlp_local': {'n': 32, 'memory': 11, 'sum': 4, 'rules': 3, 'joint': 0}, 'bp_full_state': {'n': 32, 'memory': 30, 'sum': 24, 'rules': 32, 'joint': 22}, 'bp_chunk_carry': {'n': 32, 'memory': 30, 'sum': 24, 'rules': 32, 'joint': 22}, 'bp_chunk_reset': {'n': 32, 'memory': 8, 'sum': 3, 'rules': 9, 'joint': 0}} carry error 2.86102294921875e-06
-control 96_16 {'full_base': {'n': 32, 'memory': 12, 'sum': 5, 'rules': 4, 'joint': 0}, 'local_base': {'n': 32, 'memory': 12, 'sum': 9, 'rules': 4, 'joint': 0}, 'mlp_full': {'n': 32, 'memory': 9, 'sum': 5, 'rules': 3, 'joint': 0}, 'mlp_local': {'n': 32, 'memory': 14, 'sum': 9, 'rules': 3, 'joint': 0}, 'bp_full_state': {'n': 32, 'memory': 29, 'sum': 24, 'rules': 31, 'joint': 22}, 'bp_chunk_carry': {'n': 32, 'memory': 29, 'sum': 24, 'rules': 31, 'joint': 22}, 'bp_chunk_reset': {'n': 32, 'memory': 12, 'sum': 7, 'rules': 5, 'joint': 0}} carry error 3.814697265625e-06
-DONE

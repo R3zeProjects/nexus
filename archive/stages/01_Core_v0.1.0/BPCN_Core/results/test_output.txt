@@ -1,7 +1,0 @@
-PASS three modes, spike, positivity, ledgers
-PASS event timing and invalid input
-PASS stochastic reproducibility
-PASS network coupling
-PASS closed reservoir conservation
-step-halving: first spike difference=0.0122889 ms
-PASS limited convergence smoke check

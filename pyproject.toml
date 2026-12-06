@@ -3,31 +3,30 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nexus_simple"
-version = "0.0.1-alpha"
-description = "Local-LLM-first O(1)-VRAM dynamic memory, Vector+BM25 RRF retrieval, and Recursive Tree Map-Reduce library"
+name = "nexus-image"
+version = "0.1.0"
+description = "3-phase generative visual engine, loadable region micro-experts, and zero-rerender continuity addon expanding nexus-simple."
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
     { name = "r3ze", email = "r3ze.projects@gmail.com" }
 ]
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "nexus_simple",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+]
 
 [project.optional-dependencies]
-fast = ["numpy>=1.24"]
-faiss = ["faiss-cpu"]
-st = ["sentence-transformers"]
-research = ["numpy>=1.26", "scipy>=1.11", "scikit-learn>=1.3", "torch>=2.2"]
+torch = ["torch>=2.2"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
 
-[project.urls]
-Homepage = "https://github.com/r3ze-projects/nexus_simple"
-Author = "https://github.com/r3ze-projects"
+[project.scripts]
+nexus-image = "nexus_image.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["nexus_simple*"]
+include = ["nexus_image*"]
 
-[tool.setuptools.package-data]
-"nexus_simple.bpcn" = ["weights/*.zip"]
-
-"nexus_simple" = ["lexical_rules.json", "native/acsoe/CMakeLists.txt", "native/acsoe/include/acsoe/*.hpp", "native/acsoe/src/*.cpp", "native/acsoe/src/*.hpp", "native/acsoe/apps/*.cpp", "native/acsoe/tests/*.cpp", "native/acsoe/tests/*.hpp", "native/acsoe/tests/*.py", "native/acsoe/examples/*", "native/acsoe/*.md", "native/acsoe/*.log"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]

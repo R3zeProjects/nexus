@@ -1,2 +1,0 @@
-SciPy 1.17.0; DOP853; samples=201; RMSE=0.066708 mV; max abs error=0.519183 mV
-PASS: independent HH numerical comparison (not human experimental validation)

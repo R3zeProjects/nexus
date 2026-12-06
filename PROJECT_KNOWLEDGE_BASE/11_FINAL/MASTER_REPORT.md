@@ -1,2 +1,0 @@
-# Итоговый инженерный отчёт
-Полная сводка представлена в [EXECUTIVE_SUMMARY.md](EXECUTIVE_SUMMARY.md), [../07_AUDIT/AUDIT_REPORT.md](../07_AUDIT/AUDIT_REPORT.md) и [../10_VERIFICATION/QUALITY_REPORT.md](../10_VERIFICATION/QUALITY_REPORT.md).

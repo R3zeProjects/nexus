@@ -1,9 +1,0 @@
-problem_id,title,evidence,criticality,fix_cost,proposed_solution
-PRB-001,Полное дублирование SVYAZ_v04 и stages/21_SVYAZ_v0.4,159 идентичных файлов (~25.4 МБ) продублированы между SVYAZ_v04/ и stages/21_SVYAZ_v0.4/SVYAZ_v04/,HIGH,MEDIUM,Оставить единый канонический источник или удалить избыточный дубликат при реорганизации
-PRB-002,Захламление корневого каталога (<root>),"60 файлов в корне смешивают скрипты, 20 чекпоинтов .pt, 24 результата .json, метаданные архива и документацию двух разных подпроектов",HIGH,LOW,"Разнести по каталогам checkpoints/, results/, scripts/, docs/, metadata/"
-PRB-003,Незафиксированный Git-репозиторий (.git),"24 799 объектов в .git/, ветка master не имеет ни одного коммита, все 1100 файлов untracked",HIGH,LOW,Сформировать чистый коммит или переинициализировать .git с .gitignore для .pt/.so/logs
-PRB-004,Дублирование бинарных .so между этапами,"libsvyaz.so, libbpcn_native.so, libbpcn_train.so дублируются до 5 раз",MEDIUM,LOW,Вынести сборку в build/ и исключить из дублирования
-PRB-005,Избыточные и пустые лог-файлы,"logs/master2.log (0 B), logs/train_master.log (0 B), logs/summary.log (копия summary.json + \n), 9 других 0-байтовых файлов в stages/",LOW,LOW,Удалить пустые логи и дубликат summary.log
-PRB-006,Платформенная привязка к Linux x86-64,Сборка только через .sh и .so; на Windows невозможен запуск native-ускорения и отсутствуют зависимости,MEDIUM,MEDIUM,Добавить кросс-платформенную инструкцию / Docker / CMake
-PRB-007,Отсутствие корневого файла зависимостей,"README.md ссылается на SVYAZ_v04/requirements.txt, но в корне нет requirements.txt/pyproject.toml",LOW,LOW,Добавить корневой requirements.txt
-PRB-008,Смешение активной ветки и исторического архива,stages/ (188 МБ) и активный Layer Lab сосуществуют в одном рабочем пространстве без чёткого разделения,MEDIUM,MEDIUM,Разделить на active/ и archive/ (либо вынести archive/)

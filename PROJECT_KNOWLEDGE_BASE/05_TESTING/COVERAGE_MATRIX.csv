@@ -1,4 +1,0 @@
-requirement_id,implementation,test_object,dataset,expected_result,actual_result_status
-REQ-01..REQ-07,SVYAZ_v04/svyaz4/*,SVYAZ_v04/tests/test_v04.py,in-memory / tmp_path,15/15 pytest pass,NOT_EXECUTED (Windows host); 15 pass claimed in ARCHITECTURE.md
-REQ-08 (Text),layer_trial.py,layer_trial.py --bench + extra_checks.py,test_data/text_*_indices_*.npz + Lee,"PPL ~12.7-13.3, causal_prefix_error=0","HISTORICAL_LOG_CONFIRMED (paired_11/22.json, summary.json)"
-REQ-08 (Struct),structured_trial.py,structured_trial.py --bench + extra_checks.py,test_data/struct_*.npz,"FFN1 host-only 94.5%-100%, legacy 100%","HISTORICAL_LOG_CONFIRMED (struct_paired_11/22.json, summary.json)"

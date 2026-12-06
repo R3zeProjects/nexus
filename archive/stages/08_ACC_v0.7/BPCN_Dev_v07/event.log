@@ -1,3 +1,0 @@
-{'length': 24, 'ops': 4, 'logit_error': 0.0, 'grad_error': 3.725290298461914e-09, 'ms': {'operator': 31.50995649999988, 'event': 29.369049999999675}}
-{'length': 96, 'ops': 4, 'logit_error': 0.0, 'grad_error': 4.889443516731262e-09, 'ms': {'operator': 149.27949800000027, 'event': 137.71448599999925}}
-{'length': 96, 'ops': 16, 'logit_error': 0.0, 'grad_error': 1.5133991837501526e-08, 'ms': {'operator': 114.31338199999885, 'event': 110.39223050000047}}

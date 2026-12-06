@@ -1,8 +1,0 @@
-Internal ctest changing into directory: /mnt/data/bpcn_build
-Test project /mnt/data/bpcn_build
-    Start 1: bpcn_core
-1/1 Test #1: bpcn_core ........................   Passed    0.12 sec
-
-100% tests passed, 0 tests failed out of 1
-
-Total Test time (real) =   0.12 sec

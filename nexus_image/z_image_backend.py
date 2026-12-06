@@ -1,0 +1,604 @@
+"""NexusSimple-accelerated CUDA backend for heavy diffusion models (G:\\mdels\\Z-Image-Turbo).
+
+Combines ``nexus_simple`` (PackedLinear INT8/INT4 quantization, 4KB-aligned MappedSlab /
+PinnedBusStreamer weight streaming, and NexusMemory prompt-embedding cache) with
+``ZImagePipeline``, ``ZImageImg2ImgPipeline``, and ``ZImageInpaintPipeline`` so a 6.15B
+(24.6 GB F32 on disk) model runs in ~6.4 GB VRAM (~8.3 GB peak) with fast cold starts
+and deadlock-free masked single-change editing.
+"""
+from __future__ import annotations
+
+import gc
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Sequence
+
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover
+    _np = None
+
+try:
+    from PIL import Image as _PILImage
+except ImportError:  # pragma: no cover
+    _PILImage = None
+
+from .heavy_bridge import (
+    DEFAULT_SLAB_CACHE_DIR,
+    NexusPromptEmbedCache,
+    load_packed_module_slab,
+    quantize_module_to_device,
+    recommended_quant_bits,
+    save_packed_module_slab,
+)
+
+DEFAULT_Z_IMAGE_DIR = Path(r"G:\mdels\Z-Image-Turbo")
+_SESSION_CACHE: dict[tuple[str, int, str], "HeavyZImageSession"] = {}
+
+
+def find_cuda_python() -> Path | None:
+    """Locate a Python interpreter with CUDA PyTorch + diffusers + transformers installed."""
+    env_py = os.environ.get("NEXUS_IMAGE_CUDA_PYTHON", "").strip()
+    candidates: list[Path] = []
+    if env_py:
+        candidates.append(Path(env_py))
+    candidates.append(Path(sys.executable))
+    candidates.extend([
+        Path.home() / ".venvs" / "svyaz_cuda" / "Scripts" / "python.exe",
+        Path.home() / ".venvs" / "svyaz_cuda" / "bin" / "python",
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            if cand.resolve() == Path(sys.executable).resolve():
+                if has_inprocess_diffusers_cuda():
+                    return cand
+            else:
+                return cand
+    return None
+
+
+def has_inprocess_diffusers_cuda() -> bool:
+    """Return True if current Python process has CUDA PyTorch + ZImagePipeline ready."""
+    try:
+        import torch
+        from diffusers import ZImagePipeline  # noqa: F401
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def _ensure_rgb_pil(source: str | Path | Any, target_size: tuple[int, int] | None = None):
+    if _PILImage is None:
+        raise RuntimeError("Pillow is required")
+    if isinstance(source, _PILImage.Image):
+        im = source.convert("RGB")
+    elif isinstance(source, (str, Path)):
+        with _PILImage.open(str(source)) as opened:
+            im = opened.convert("RGB")
+    else:
+        arr = _np.asarray(source, dtype=_np.float32)
+        if arr.ndim != 3 or arr.shape[2] < 3:
+            raise ValueError(f"Expected HxWx3 image array, got {arr.shape}")
+        if float(arr.max()) <= 1.5:
+            arr = arr[..., :3] * 255.0
+        im = _PILImage.fromarray(_np.clip(arr[..., :3] + 0.5, 0, 255).astype(_np.uint8), mode="RGB")
+    if target_size is not None and im.size != target_size:
+        im = im.resize(target_size, _PILImage.Resampling.LANCZOS)
+    return im
+
+
+def _round_dim16(v: int) -> int:
+    return max(256, int(round(v / 16.0)) * 16)
+
+
+class HeavyZImageSession:
+    """GPU-resident quantized Z-Image-Turbo session backed by NexusSimple slabs & NexusMemory."""
+
+    def __init__(
+        self,
+        model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+        *,
+        quant_bits: int | None = None,
+        cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+        use_slab_cache: bool = True,
+        min_numel: int = 4096,
+    ) -> None:
+        self.model_dir = Path(model_dir)
+        self.quant_bits = int(quant_bits) if quant_bits is not None else recommended_quant_bits()
+        self.cache_dir = Path(cache_dir)
+        self.use_slab_cache = bool(use_slab_cache)
+        self.min_numel = int(min_numel)
+
+        self.prompt_cache = NexusPromptEmbedCache(self.cache_dir)
+        self.transformer: Any = None
+        self.vae: Any = None
+        self.scheduler: Any = None
+        self.tokenizer: Any = None
+        self._pipes: dict[str, Any] = {}
+        self.load_telemetry: dict[str, Any] = {}
+
+    @property
+    def transformer_slab_path(self) -> Path:
+        return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_int{self.quant_bits}.nxsb"
+
+    def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
+        """Return prompt_embeds for each prompt, loading Qwen3 ONLY on cache misses and freeing it immediately."""
+        import torch
+
+        t0 = time.perf_counter()
+        results: list[list[Any] | None] = [None] * len(prompts)
+        missing_idx: list[int] = []
+        cache_hits = 0
+        for idx, p in enumerate(prompts):
+            cached = self.prompt_cache.get(str(self.model_dir), p, max_sequence_length=max_sequence_length)
+            if cached is not None:
+                results[idx] = cached
+                cache_hits += 1
+            else:
+                missing_idx.append(idx)
+
+        if missing_idx:
+            from transformers import AutoModel, AutoTokenizer
+
+            tok = self.tokenizer
+            if tok is None:
+                tok = AutoTokenizer.from_pretrained(str(self.model_dir / "tokenizer"))
+                self.tokenizer = tok
+
+            # Load Qwen3 text_encoder temporarily, encode all missing prompts in one batch, then free completely
+            te = AutoModel.from_pretrained(
+                str(self.model_dir / "text_encoder"),
+                dtype=torch.bfloat16,
+                low_cpu_mem_usage=True,
+            )
+            te_dev = "cuda" if torch.cuda.is_available() else "cpu"
+            te.to(te_dev)
+            te.eval()
+
+            try:
+                with torch.no_grad():
+                    for idx in missing_idx:
+                        p = prompts[idx]
+                        chat_txt = tok.apply_chat_template(
+                            [{"role": "user", "content": p}],
+                            tokenize=False,
+                            add_generation_prompt=True,
+                            enable_thinking=True,
+                        )
+                        inputs = tok(
+                            [chat_txt],
+                            padding="max_length",
+                            max_length=max_sequence_length,
+                            truncation=True,
+                            return_tensors="pt",
+                        )
+                        input_ids = inputs.input_ids.to(te_dev)
+                        mask = inputs.attention_mask.to(te_dev).bool()
+                        hidden = te(
+                            input_ids=input_ids,
+                            attention_mask=mask,
+                            output_hidden_states=True,
+                        ).hidden_states[-2]
+                        emb = [hidden[0][mask[0]].detach().cpu()]
+                        self.prompt_cache.put(str(self.model_dir), p, emb, max_sequence_length=max_sequence_length)
+                        results[idx] = emb
+            finally:
+                del te
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return [r for r in results if r is not None], {
+            "prompt_cache_hits": cache_hits,
+            "prompt_cache_misses": len(missing_idx),
+            "prompt_encode_ms": elapsed_ms,
+        }
+
+    def ensure_loaded(self) -> dict[str, Any]:
+        """Load quantized transformer + bfloat16 VAE + scheduler onto CUDA (preferring .nxsb MappedSlab)."""
+        import torch
+        from diffusers import AutoencoderKL, FlowMatchEulerDiscreteScheduler, ZImageTransformer2DModel
+
+        if self.transformer is not None and self.vae is not None and self.scheduler is not None:
+            return self.load_telemetry
+
+        t0 = time.perf_counter()
+        self.scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(str(self.model_dir / "scheduler"))
+        self.vae = AutoencoderKL.from_pretrained(
+            str(self.model_dir / "vae"),
+            dtype=torch.bfloat16,
+            low_cpu_mem_usage=True,
+        ).to("cuda", dtype=torch.bfloat16)
+        self.vae.eval()
+
+        slab_p = self.transformer_slab_path
+        meta_p = slab_p.with_suffix(slab_p.suffix + ".meta.json")
+        slab_hit = bool(self.use_slab_cache and slab_p.is_file() and meta_p.is_file())
+
+        if slab_hit:
+            from accelerate import init_empty_weights
+
+            cfg = ZImageTransformer2DModel.load_config(str(self.model_dir / "transformer"))
+            with init_empty_weights():
+                empty_tr = ZImageTransformer2DModel.from_config(cfg)
+            slab_stats = load_packed_module_slab(
+                empty_tr,
+                slab_p,
+                target_device="cuda",
+                use_pinned_bus=True,
+            )
+            self.transformer = empty_tr.eval()
+            self.load_telemetry = {
+                "source": "nexus_mapped_slab",
+                "quant_bits": self.quant_bits,
+                "slab_hit": True,
+                "slab_path": str(slab_p),
+                "packed_bytes": slab_stats["packed_bytes"],
+                "load_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "ssd_to_ram_ms": slab_stats["ssd_to_ram_ms"],
+                "ram_to_vram_ms": slab_stats["ram_to_vram_ms"],
+            }
+        else:
+            tr = ZImageTransformer2DModel.from_pretrained(
+                str(self.model_dir / "transformer"),
+                dtype=torch.bfloat16,
+                low_cpu_mem_usage=True,
+            )
+            q_stats = quantize_module_to_device(
+                tr,
+                bits=self.quant_bits,
+                min_numel=self.min_numel,
+                quant_device="cuda",
+                target_device="cuda",
+                keep_dtype="bfloat16",
+            )
+            self.transformer = tr.eval()
+            save_ms = 0.0
+            if self.use_slab_cache:
+                s_info = save_packed_module_slab(
+                    self.transformer,
+                    slab_p,
+                    extra_meta={"model_name": self.model_dir.name, "quant_bits": self.quant_bits},
+                )
+                save_ms = float(s_info["elapsed_ms"])
+            self.load_telemetry = {
+                "source": "pretrained_quantized",
+                "quant_bits": self.quant_bits,
+                "slab_hit": False,
+                "slab_path": str(slab_p) if self.use_slab_cache else None,
+                "raw_bytes": q_stats["raw_bytes"],
+                "packed_bytes": q_stats["packed_bytes"],
+                "compression_ratio": q_stats["compression_ratio"],
+                "quant_ms": q_stats["elapsed_ms"],
+                "slab_save_ms": save_ms,
+                "load_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        return self.load_telemetry
+
+    def get_pipeline(self, mode: str):
+        """Return a lightweight diffusers pipeline view sharing GPU-resident transformer + vae + scheduler."""
+        import torch
+        from diffusers import ZImageImg2ImgPipeline, ZImageInpaintPipeline, ZImagePipeline
+
+        self.ensure_loaded()
+        # Keep VAE strictly aligned with bfloat16 prompt_embeds so ZImageInpaintPipeline.vae.encode never mismatches
+        self.vae.to(device="cuda", dtype=torch.bfloat16)
+
+        if mode in self._pipes:
+            return self._pipes[mode]
+
+        cls = {
+            "txt2img": ZImagePipeline,
+            "img2img": ZImageImg2ImgPipeline,
+            "inpaint": ZImageInpaintPipeline,
+        }[mode]
+        pipe = cls(
+            scheduler=self.scheduler,
+            vae=self.vae,
+            text_encoder=None,
+            tokenizer=None,
+            transformer=self.transformer,
+        )
+        self._pipes[mode] = pipe
+        return pipe
+
+
+def get_heavy_zimage_session(
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    *,
+    quant_bits: int | None = None,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    use_slab_cache: bool = True,
+) -> HeavyZImageSession:
+    mdir = Path(model_dir)
+    bits = int(quant_bits) if quant_bits is not None else recommended_quant_bits()
+    cdir = Path(cache_dir)
+    key = (str(mdir), bits, str(cdir))
+    if key not in _SESSION_CACHE:
+        _SESSION_CACHE[key] = HeavyZImageSession(
+            mdir,
+            quant_bits=bits,
+            cache_dir=cdir,
+            use_slab_cache=use_slab_cache,
+        )
+    return _SESSION_CACHE[key]
+
+
+def run_z_image_inprocess(
+    prompt: str,
+    *,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    output_path: str | Path,
+    width: int = 1024,
+    height: int = 1024,
+    steps: int = 9,
+    guidance_scale: float = 0.0,
+    seed: int = 42,
+    base_image: str | Path | Any | None = None,
+    mask_image: str | Path | Any | None = None,
+    bbox: Sequence[float] | None = None,
+    strength: float = 0.65,
+    quant_bits: int | None = None,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    use_slab_cache: bool = True,
+    sequential_offload: bool = False,
+) -> dict[str, Any]:
+    """Execute Z-Image-Turbo on local CUDA GPU accelerated by NexusSimple PackedLinear + MappedSlab + NexusMemory."""
+    import torch
+
+    _ = sequential_offload  # kept for backwards API compatibility; quantized model fits natively in VRAM
+    t0 = time.perf_counter()
+    mdir = Path(model_dir)
+    if not mdir.is_dir():
+        raise FileNotFoundError(f"Z-Image-Turbo directory not found: {mdir}")
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU not available in current Python environment")
+
+    w16, h16 = _round_dim16(int(width)), _round_dim16(int(height))
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    session = get_heavy_zimage_session(
+        mdir,
+        quant_bits=quant_bits,
+        cache_dir=cache_dir,
+        use_slab_cache=use_slab_cache,
+    )
+    # Stage 1: Encode prompt via NexusMemory/MappedSlab cache (frees Qwen3 before transformer allocates VRAM)
+    embeds_batch, prompt_stats = session.encode_prompts([prompt])
+    pe_gpu = [p.to("cuda", dtype=torch.bfloat16) for p in embeds_batch[0]]
+
+    # Stage 2: Ensure quantized transformer + bfloat16 VAE are GPU-resident
+    load_stats = session.ensure_loaded()
+    torch.cuda.reset_peak_memory_stats()
+    t_gen0 = time.perf_counter()
+    gen = torch.Generator("cuda").manual_seed(int(seed))
+
+    if base_image is not None and (mask_image is not None or bbox is not None):
+        mode = "inpaint"
+        init_im = _ensure_rgb_pil(base_image, (w16, h16))
+        orig_np = _np.asarray(init_im, dtype=_np.float32) / 255.0
+        if mask_image is not None:
+            m_im = (
+                _PILImage.open(str(mask_image)).convert("L").resize((w16, h16))
+                if isinstance(mask_image, (str, Path))
+                else _PILImage.fromarray(
+                    _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
+                    mode="L",
+                ).resize((w16, h16))
+            )
+            m_arr = _np.asarray(m_im, dtype=_np.float32) / 255.0
+        else:
+            x0, y0, x1, y1 = [float(v) for v in bbox]  # type: ignore[misc]
+            if max(abs(x0), abs(y0), abs(x1), abs(y1)) <= 1.05:
+                x0, x1 = x0 * w16, x1 * w16
+                y0, y1 = y0 * h16, y1 * h16
+            x0_i, x1_i = max(0, min(w16 - 1, int(round(x0)))), max(0, min(w16, int(round(x1))))
+            y0_i, y1_i = max(0, min(h16 - 1, int(round(y0)))), max(0, min(h16, int(round(y1))))
+            m_arr = _np.zeros((h16, w16), dtype=_np.float32)
+            m_arr[y0_i:y1_i, x0_i:x1_i] = 1.0
+            m_im = _PILImage.fromarray((m_arr * 255.0).astype(_np.uint8), mode="L")
+
+        pipe = session.get_pipeline("inpaint")
+        result_im = pipe(
+            prompt=None,
+            prompt_embeds=pe_gpu,
+            image=init_im,
+            mask_image=m_im,
+            strength=float(strength),
+            height=h16,
+            width=w16,
+            num_inference_steps=max(2, int(steps)),
+            guidance_scale=float(guidance_scale),
+            generator=gen,
+        ).images[0].convert("RGB")
+        res_np = _np.asarray(result_im, dtype=_np.float32) / 255.0
+        outer = m_arr > 0.02
+        alpha = m_arr.copy()
+        for _ in range(3):
+            alpha = alpha * 0.5 + (
+                _np.roll(alpha, -1, 0) + _np.roll(alpha, 1, 0) + _np.roll(alpha, -1, 1) + _np.roll(alpha, 1, 1)
+            ) * 0.125
+        alpha = alpha * outer
+        a3 = alpha[..., None]
+        blended = _np.clip(orig_np * (1.0 - a3) + res_np * a3, 0.0, 1.0)
+        blended[~outer] = orig_np[~outer]
+        max_out = float(_np.max(_np.abs(blended[~outer] - orig_np[~outer]))) if bool(_np.any(~outer)) else 0.0
+        preserved_ratio = round(float(_np.sum(~outer)) / max(1, w16 * h16), 4)
+        _PILImage.fromarray((blended * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
+    elif base_image is not None:
+        mode = "img2img"
+        init_im = _ensure_rgb_pil(base_image, (w16, h16))
+        pipe = session.get_pipeline("img2img")
+        result_im = pipe(
+            prompt=None,
+            prompt_embeds=pe_gpu,
+            image=init_im,
+            strength=float(strength),
+            height=h16,
+            width=w16,
+            num_inference_steps=max(2, int(steps)),
+            guidance_scale=float(guidance_scale),
+            generator=gen,
+        ).images[0].convert("RGB")
+        result_im.save(str(out_p))
+        max_out = None
+        preserved_ratio = 0.0
+    else:
+        mode = "txt2img"
+        pipe = session.get_pipeline("txt2img")
+        result_im = pipe(
+            prompt=None,
+            prompt_embeds=pe_gpu,
+            height=h16,
+            width=w16,
+            num_inference_steps=max(2, int(steps)),
+            guidance_scale=float(guidance_scale),
+            generator=gen,
+        ).images[0].convert("RGB")
+        result_im.save(str(out_p))
+        max_out = None
+        preserved_ratio = 0.0
+
+    gen_ms = round((time.perf_counter() - t_gen0) * 1000.0, 2)
+    wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    vram_alloc_gb = round(float(torch.cuda.memory_allocated()) / 1e9, 3)
+    vram_peak_gb = round(float(torch.cuda.max_memory_allocated()) / 1e9, 3)
+    return {
+        "kind": "z_image_turbo_nexus",
+        "mode": mode,
+        "model_dir": str(mdir),
+        "device": str(torch.cuda.get_device_name(0)),
+        "quant_bits": session.quant_bits,
+        "width": w16,
+        "height": h16,
+        "steps": int(steps),
+        "seed": int(seed),
+        "gen_ms": gen_ms,
+        "wall_ms": wall_ms,
+        "vram_allocated_gb": vram_alloc_gb,
+        "vram_peak_gb": vram_peak_gb,
+        "preserved_ratio": preserved_ratio,
+        "max_outside_diff": max_out,
+        "image_path": str(out_p),
+        "nexus_bridge": {
+            **prompt_stats,
+            **load_stats,
+        },
+    }
+
+
+def generate_with_z_image_turbo(
+    prompt: str,
+    *,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    output_path: str | Path,
+    width: int = 1024,
+    height: int = 1024,
+    steps: int = 9,
+    guidance_scale: float = 0.0,
+    seed: int = 42,
+    base_image: str | Path | Any | None = None,
+    mask_image: str | Path | Any | None = None,
+    bbox: Sequence[float] | None = None,
+    strength: float = 0.65,
+    quant_bits: int | None = None,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    use_slab_cache: bool = True,
+    sequential_offload: bool = False,
+) -> dict[str, Any]:
+    """Generate photorealistic images or masked edits via Z-Image-Turbo + NexusSimple acceleration."""
+    if has_inprocess_diffusers_cuda():
+        return run_z_image_inprocess(
+            prompt,
+            model_dir=model_dir,
+            output_path=output_path,
+            width=width,
+            height=height,
+            steps=steps,
+            guidance_scale=guidance_scale,
+            seed=seed,
+            base_image=base_image,
+            mask_image=mask_image,
+            bbox=bbox,
+            strength=strength,
+            quant_bits=quant_bits,
+            cache_dir=cache_dir,
+            use_slab_cache=use_slab_cache,
+            sequential_offload=sequential_offload,
+        )
+
+    cuda_py = find_cuda_python()
+    if cuda_py is None:
+        raise RuntimeError(
+            "CUDA diffusers environment not found. Set NEXUS_IMAGE_CUDA_PYTHON or install torch+diffusers with CUDA."
+        )
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        base_arg = None
+        if base_image is not None:
+            if isinstance(base_image, (str, Path)):
+                base_arg = str(base_image)
+            else:
+                bp = td_p / "base_in.png"
+                _ensure_rgb_pil(base_image).save(str(bp))
+                base_arg = str(bp)
+        mask_arg = None
+        if mask_image is not None:
+            if isinstance(mask_image, (str, Path)):
+                mask_arg = str(mask_image)
+            else:
+                mp = td_p / "mask_in.png"
+                _PILImage.fromarray(
+                    _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
+                    mode="L",
+                ).save(str(mp))
+                mask_arg = str(mp)
+
+        payload = {
+            "prompt": prompt,
+            "model_dir": str(model_dir),
+            "output_path": str(output_path),
+            "width": int(width),
+            "height": int(height),
+            "steps": int(steps),
+            "guidance_scale": float(guidance_scale),
+            "seed": int(seed),
+            "base_image": base_arg,
+            "mask_image": mask_arg,
+            "bbox": list(bbox) if bbox is not None else None,
+            "strength": float(strength),
+            "quant_bits": quant_bits,
+            "cache_dir": str(cache_dir),
+            "use_slab_cache": bool(use_slab_cache),
+            "sequential_offload": bool(sequential_offload),
+        }
+        req_p = td_p / "req.json"
+        req_p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        cmd = [str(cuda_py), "-m", "nexus_image.z_image_backend", str(req_p)]
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"CUDA worker failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        for ln in reversed(lines):
+            if ln.startswith("{") and ln.endswith("}"):
+                return json.loads(ln)
+        raise RuntimeError(f"Unexpected CUDA worker output: {proc.stdout}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2:
+        cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+        out = run_z_image_inprocess(**cfg)
+        print(json.dumps(out, ensure_ascii=False))

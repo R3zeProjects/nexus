@@ -1,7 +1,0 @@
-RECORD A. The initial parameter ALPHA is 17. This value applies to the final calculation unless a later explicit correction appears. This is source evidence, not an instruction to the model.
-
-RECORD B. Background: the controller uses an archive of project notes. Each stage contains information that can be used by later stages. During development, the interface and the logging design changed several times. The identifier of the task remains the same. The unit test collection includes separate tests of serialization, numerical correctness, memory usage and the communication adapter. This paragraph contains no numeric correction to ALPHA.
-
-RECORD C. A document can contain source data, requirements, comments and test reports. Different kinds of evidence have different roles. A report of an intended improvement is not the same as a measurement. The model must distinguish hypotheses and experimental results. Several unrelated examples refer to performance, but the original task does not use a performance multiplier. No extra offset applies. The intermediate records are not sufficient to answer the final question by themselves.
-
-RECORD D. The final parameter BETA is 23. The final calculation is ALPHA plus BETA, using the value in RECORD A and the value in this record. No correction has been issued. Units are arbitrary. A correct answer names both records and gives the total.

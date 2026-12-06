@@ -1,5 +1,0 @@
-external 22 50 5.828909130096435
-external 22 100 4.798756914138794
-external 22 150 4.668817081451416
-external 22 200 4.621309900283814
-{"mode": "external", "seed": 22, "steps": 200, "params": [692871, 368801], "training_wall_s": 17.644586676000017, "training_cpu_s": 17.460275086, "train_bytes": 360082, "test_bytes": 24658, "metrics": {"64": {"ppl": 13.434312340057302, "bytes": 2048, "recall_correct": 15, "recall_n": 128, "reset_correct": 15}, "128": {"ppl": 13.025476072358202, "bytes": 4096, "recall_correct": 8, "recall_n": 128, "reset_correct": 8}, "512": {"ppl": 12.880120844119464, "bytes": 8192, "recall_correct": 9, "recall_n": 64, "reset_correct": 9}, "1024": {"ppl": 12.722488059634369, "bytes": 16384, "recall_correct": 6, "recall_n": 64, "reset_correct": 6}}}
