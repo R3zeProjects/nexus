@@ -33,6 +33,7 @@ _NF4_LEVELS = (
 )
 _NF4_MIDPOINTS = tuple((_NF4_LEVELS[i] + _NF4_LEVELS[i + 1]) * 0.5 for i in range(15))
 _NF4_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
+_NF4_BYTE_LUT_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF4_MID_CACHE: dict[str, torch.Tensor] = {}
 
 # Information-theoretically optimal 3-bit NormalFloat (NF3) codebook in [-1, 1] (8 symmetric levels)
@@ -58,6 +59,17 @@ def _get_nf4_table(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         tbl = torch.tensor(_NF4_LEVELS, device=device, dtype=dtype)
         _NF4_TABLE_CACHE[key] = tbl
     return tbl
+
+
+def _get_nf4_byte_lut(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Precomputed (256, 2) byte->pair LUT for fast single-lookup NF4 unpacking (4x less index VRAM)."""
+    key = (str(device), dtype)
+    lut = _NF4_BYTE_LUT_CACHE.get(key)
+    if lut is None:
+        pairs = [(_NF4_LEVELS[(b >> 4) & 0x0F], _NF4_LEVELS[b & 0x0F]) for b in range(256)]
+        lut = torch.tensor(pairs, device=device, dtype=dtype)
+        _NF4_BYTE_LUT_CACHE[key] = lut
+    return lut
 
 
 def _get_nf4_midpoints(device: torch.device) -> torch.Tensor:
@@ -89,20 +101,25 @@ def _get_nf3_midpoints(device: torch.device) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class ResourceProfile:
-    """Tunable compression, chunking, and VRAM/speed knobs (default: ``zero`` / zero-regym)."""
+    """Tunable compression, quality, chunking, and VRAM/speed knobs (default: ``zero`` / zero-regym)."""
 
     name: str = "zero"
-    quant_mode: str = "int8"  # "int8" | "mixed" | "int4"
-    quant_scheme: str = "nf4"  # "nf4" (higher quality + smaller) | "minmax"
+    quant_mode: str = "int8"  # "int8" | "mixed" | "int4" | "int3"
+    quant_scheme: str = "nf4"  # "nf4" | "nf3" | "minmax"
     quant_bits: int = 8
     sensitive_bits: int = 8
     group_size: int = 64
     min_numel: int = 4096
     io_chunk_bytes: int = 8 * 1024 * 1024
     default_steps: int = 9
+    mse_scale_opt: bool = True
     vae_offload: bool = False
+    vae_tiling: bool = False
+    vae_slicing: bool = False
     allow_tf32: bool = True
+    cudnn_benchmark: bool = True
     inference_mode: bool = True
+    dtype: str = "bfloat16"
 
 
 RESOURCE_PROFILES: dict[str, ResourceProfile] = {
@@ -255,11 +272,44 @@ def _unpack_3bit_octets(packed: torch.Tensor) -> torch.Tensor:
     return torch.stack((i0, i1, i2, i3, i4, i5, i6, i7), dim=-1).reshape(rows, -1)
 
 
+def _mse_optimal_nf_quantize(
+    wg: torch.Tensor,
+    mids: torch.Tensor,
+    levels_tbl: torch.Tensor,
+    *,
+    mse_scale_opt: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Find per-group scale (via fast 3-point outlier-clipping MSE search) and NF3/NF4 indices."""
+    absmax = wg.abs().amax(dim=-1, keepdim=True)
+    base_scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
+    if not mse_scale_opt:
+        wn = torch.clamp(wg / base_scale, -1.0, 1.0)
+        return torch.bucketize(wn, mids).to(torch.uint8), base_scale
+
+    best_scale = base_scale
+    wn0 = torch.clamp(wg / base_scale, -1.0, 1.0)
+    best_u = torch.bucketize(wn0, mids)
+    best_err = ((levels_tbl[best_u] * base_scale) - wg).square().sum(dim=-1, keepdim=True)
+
+    for alpha in (0.94, 0.88):
+        cand_scale = base_scale * alpha
+        wn = torch.clamp(wg / cand_scale, -1.0, 1.0)
+        u_c = torch.bucketize(wn, mids)
+        err = ((levels_tbl[u_c] * cand_scale) - wg).square().sum(dim=-1, keepdim=True)
+        better = err < best_err
+        best_err = torch.where(better, err, best_err)
+        best_scale = torch.where(better, cand_scale, best_scale)
+        best_u = torch.where(better, u_c, best_u)
+
+    return best_u.to(torch.uint8), best_scale
+
+
 def _quantize_rows(
     weight: torch.Tensor,
     bits: int,
     group_size: int = DEFAULT_GROUP_SIZE,
     scheme: str = "nf4",
+    mse_scale_opt: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, int, int]:
     """Quantize a 2D weight tensor into packed 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit int8."""
     if bits not in (3, 4, 8):
@@ -280,12 +330,11 @@ def _quantize_rows(
             w = F.pad(w, (0, pad_cols), value=0.0)
         num_groups = w.shape[1] // gs
         wg = w.view(rows, num_groups, gs)
-        absmax = wg.abs().amax(dim=-1, keepdim=True)
-        scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
-        wn = torch.clamp(wg / scale, -1.0, 1.0)
         mids = _get_nf3_midpoints(w.device)
-        u = torch.bucketize(wn, mids).to(torch.uint8).view(rows, -1)
-        packed = _pack_3bit_octets(u)
+        tbl = _get_nf3_table(w.device, torch.float32)
+        # 3-bit has only 8 levels: exact absmax preserves outer-tail accuracy (cos=0.99837 on DPT)
+        u, scale = _mse_optimal_nf_quantize(wg, mids, tbl, mse_scale_opt=False)
+        packed = _pack_3bit_octets(u.view(rows, -1))
         return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
 
     gs = max(2, min(group_size, orig_cols))
@@ -298,12 +347,11 @@ def _quantize_rows(
     wg = w.view(rows, num_groups, gs)
 
     if scheme in ("nf4", "nf3"):
-        absmax = wg.abs().amax(dim=-1, keepdim=True)
-        scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
-        wn = torch.clamp(wg / scale, -1.0, 1.0)
         mids = _get_nf4_midpoints(w.device)
-        u = torch.bucketize(wn, mids).to(torch.uint8).view(rows, -1)
-        packed = (u[:, 0::2] << 4) | (u[:, 1::2] & 0x0F)
+        tbl = _get_nf4_table(w.device, torch.float32)
+        u, scale = _mse_optimal_nf_quantize(wg, mids, tbl, mse_scale_opt=mse_scale_opt)
+        u_flat = u.view(rows, -1)
+        packed = (u_flat[:, 0::2] << 4) | (u_flat[:, 1::2] & 0x0F)
         return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
 
     w_min = wg.amin(dim=-1, keepdim=True)
@@ -328,28 +376,30 @@ def _dequantize_rows(
     """Dequantize packed weight rows back to ``dtype`` on the target device."""
     if bits == 8:
         if dtype in (torch.bfloat16, torch.float16):
-            return packed.to(dtype) * scale.to(dtype)
+            s = scale if scale.dtype == dtype else scale.to(dtype)
+            return packed.to(dtype) * s
         return (packed.to(torch.float32) * scale.to(torch.float32)).to(dtype)
     rows = packed.shape[0]
     num_groups = scale.shape[1]
     if bits == 3:
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
         tbl = _get_nf3_table(packed.device, work_dt)
-        idx = _unpack_3bit_octets(packed).reshape(-1).to(torch.long)
-        unpacked = tbl.index_select(0, idx).view(rows, num_groups, group_size)
-        deq = unpacked * scale.to(work_dt).unsqueeze(-1)
+        idx = _unpack_3bit_octets(packed).to(torch.int32)
+        unpacked = tbl[idx].view(rows, num_groups, group_size)
+        s = scale if scale.dtype == work_dt else scale.to(work_dt)
+        deq = unpacked * s.unsqueeze(-1)
+        out = deq.view(rows, -1)[:, :orig_cols]
+        return out if work_dt == dtype else out.to(dtype)
+    if scheme in ("nf4", "nf3") or zeros is None:
+        work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
+        byte_lut = _get_nf4_byte_lut(packed.device, work_dt)
+        unpacked = byte_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+        s = scale if scale.dtype == work_dt else scale.to(work_dt)
+        deq = unpacked * s.unsqueeze(-1)
         out = deq.view(rows, -1)[:, :orig_cols]
         return out if work_dt == dtype else out.to(dtype)
     hi = (packed >> 4) & 0x0F
     lo = packed & 0x0F
-    if scheme in ("nf4", "nf3") or zeros is None:
-        work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
-        tbl = _get_nf4_table(packed.device, work_dt)
-        idx = torch.stack((hi, lo), dim=-1).reshape(-1).to(torch.long)
-        unpacked = tbl.index_select(0, idx).view(rows, num_groups, group_size)
-        deq = unpacked * scale.to(work_dt).unsqueeze(-1)
-        out = deq.view(rows, -1)[:, :orig_cols]
-        return out if work_dt == dtype else out.to(dtype)
     if dtype in (torch.bfloat16, torch.float16):
         unpacked = torch.stack((hi, lo), dim=-1).reshape(rows, num_groups, group_size).to(dtype)
         deq = unpacked * scale.to(dtype).unsqueeze(-1) + zeros.to(dtype).unsqueeze(-1)
@@ -413,6 +463,9 @@ class PackedLinear(nn.Module):
             self.register_buffer("bias", torch.zeros(out_features, dtype=torch.float32))
         else:
             self.register_buffer("bias", None)
+        self._cached_dt: torch.dtype | None = None
+        self._cached_scale: torch.Tensor | None = None
+        self._cached_bias: torch.Tensor | None = None
 
     @classmethod
     def from_linear(
@@ -422,6 +475,7 @@ class PackedLinear(nn.Module):
         bits: int = 4,
         group_size: int = DEFAULT_GROUP_SIZE,
         scheme: str = "nf4",
+        mse_scale_opt: bool = True,
     ) -> "PackedLinear":
         """Quantize an ``nn.Linear`` into a ``PackedLinear``."""
         mod = cls(
@@ -432,7 +486,9 @@ class PackedLinear(nn.Module):
             group_size=group_size,
             scheme=scheme,
         )
-        q, scale, zeros, _, _ = _quantize_rows(linear.weight, bits, group_size, scheme=mod.scheme)
+        q, scale, zeros, _, _ = _quantize_rows(
+            linear.weight, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt
+        )
         dev = linear.weight.device
         mod.qweight.copy_(q.to(dev))
         mod.scale.copy_(scale.to(dev))
@@ -457,18 +513,24 @@ class PackedLinear(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        dt = x.dtype
+        if self._cached_dt != dt or (self._cached_scale is not None and self._cached_scale.device != self.scale.device):
+            self._cached_dt = dt
+            self._cached_scale = self.scale if self.scale.dtype == dt else self.scale.to(dt)
+            self._cached_bias = (
+                None if self.bias is None else (self.bias if self.bias.dtype == dt else self.bias.to(dt))
+            )
         w = _dequantize_rows(
             self.qweight,
-            self.scale,
+            self._cached_scale if self._cached_scale is not None else self.scale,
             self.zeros,
             self.bits,
             self.in_features,
             self.group_size,
-            x.dtype,
+            dt,
             scheme=self.scheme,
         )
-        bias = self.bias.to(x.dtype) if self.bias is not None else None
-        return F.linear(x, w, bias)
+        return F.linear(x, w, self._cached_bias)
 
 
 class PackedEmbedding(nn.Module):
