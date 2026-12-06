@@ -252,7 +252,7 @@ See [modular architecture and backend contracts](docs/MODULAR_ARCHITECTURE.md), 
 
 ## Packed inference and resource profiles
 
-The packed-layer runtime reduces stored linear and embedding weights with NF4, NF3, or INT8 quantization. Choose a preset or override its fields:
+The packed-layer runtime reduces stored linear and embedding weights with NF4, NF3, or INT8 quantization. Install a compatible PyTorch build before using this optional runtime. Choose a preset or override its fields:
 
 ```python
 from nexus_simple import auto_profile, pack, profile
