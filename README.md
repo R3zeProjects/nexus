@@ -2,10 +2,19 @@
 
 **`nexus_simple`** is a lightweight, **local-LLM-first** O(1)-VRAM dynamic memory, hybrid retrieval, and giant-context processing library built for local inference engines (`llama.cpp` / `llama-server`, LM Studio, Ollama, vLLM, Qwen, Ternary Bonsai).
 
+Nexus continues the idea behind **SVYAZ** (“connection”): connect a model to useful memory while keeping resource use practical.
+
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.1.0`
+- **Version:** `0.1.2`
 - **License:** MIT
+
+### What's new in 0.1.2
+
+- **NF4 and NF3 packed inference:** `PackedLinear` and `PackedEmbedding` support 4-bit NormalFloat (NF4), 3-bit NormalFloat (NF3), and 8-bit integer weights. The bfloat16 and float16 paths dequantize directly to the requested compute dtype.
+- **Named resource profiles:** `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme` configure quantization, chunk size, offload, and default inference steps together.
+- **Lazy packing API:** `pack()` and `profile()` are exported from `nexus_simple`; the optional PyTorch runtime loads only when one of these features is used.
+- The memory, retrieval, context, local inference, and distributed numeric-expert APIs remain available.
 
 ---
 
@@ -34,6 +43,8 @@
 Clone the repository and import directly from the root, or install in editable mode:
 
 ```bash
+git clone --branch nexus-simple --single-branch https://github.com/R3zeProjects/nexus.git nexus-simple
+cd nexus-simple
 pip install -e .
 # Optional extras:
 pip install -e ".[fast]"   # numpy acceleration
@@ -122,7 +133,9 @@ nexus-simple --save-dir ./my_memory compact
 
 ---
 
-## 0.0.1-alpha: recorded integrated result
+## Historical 0.0.1-alpha result
+
+These measurements describe the original alpha run and are kept as historical results, not as a general benchmark of every current configuration.
 
 This alpha combines Nexus retrieval, the RNC-compressed BPCN core, and a local Qwen3-8B-Q4_K_M GGUF backend through `NexusEngine`.
 
@@ -143,13 +156,14 @@ See [ALPHA_RESULTS.md](ALPHA_RESULTS.md) for the recorded run and reproducibilit
 
 ---
 
-## Repository Structure
+## Project layout
 
-- `nexus_simple/` — Standalone Python package (`memory.py`, `controller.py`, `vector_store.py`, `store.py`, `session.py`, `evidence.py`, `language.py`, `patterns.py`, `neural.py`, `system.py`).
-- `core/svyaz_v04/` — Original SVYAZ v0.4 platform & C++/Python core.
-- `experiments/` — Layer placement lab, `SVYAZ-1M` CUDA experiment, and `Qwen3-8B` benchmarks.
-- `archive/` — 20 historical BPCN/SVYAZ development stages, manifests, and master prompts.
-- `PROJECT_KNOWLEDGE_BASE/` — Comprehensive project audit, registries, dependency maps, and passports.
+- `nexus_simple/memory_core/` — Facts, sessions, and the SVYAZ memory controller.
+- `nexus_simple/retrieval/` — Embeddings, vector storage, evidence search, and fusion.
+- `nexus_simple/context/` — Budgeting, chunking, working memory, and tiered storage.
+- `nexus_simple/runtimes/` — Local generation, packed layers, native adapters, and operations tools.
+- `nexus_simple/distributed/` — Optional numeric expert runtime.
+- `tests/`, `benchmarks/`, and `docs/` — Tests, measurements, and architecture documentation.
 
 ## RNC and WeightOpt integration
 
@@ -233,6 +247,20 @@ The optional `nexus-other` v0.8 numeric expert subsystem is available through `p
 
 See [modular architecture and backend contracts](docs/MODULAR_ARCHITECTURE.md), [distributed configuration](docs/DISTRIBUTED_RUNTIME.md), and [example settings](examples/nexus-config.json).
 
+## Packed inference and resource profiles
+
+The packed-layer runtime reduces stored linear and embedding weights with NF4, NF3, or INT8 quantization. Choose a preset or override its fields:
+
+```python
+from nexus_simple import pack, profile
+
+settings = profile("ultra")
+packed_model = pack(model, profile_name="ultra")
+print(settings.quant_scheme, settings.quant_bits, settings.default_steps)
+```
+
+Profiles are configuration presets; actual speed and memory use depend on model, hardware, and backend. See `nexus_simple/runtimes/packed_layers.py` for available fields.
+
 ## Visual Extension (`nexus-image`)
 
-3-phase generative rendering (`Silhouette -> Shadows -> Paint+Style`), loadable region micro-experts, and zero-rerender visual continuity (`edit_region`, `extend_canvas`, `continue_series`, `refine_external_image`) live in the standalone sister package **`nexus-image`** (`../nexus-image`), which plugs directly onto `NexusMemory` via `NexusExtension`.
+The visual generation and continuity project is **`nexus-image`**, published on the repository's separate `nexus-image` branch. It provides the Z-Image-Turbo bridge, a staged procedural rendering pipeline, loadable region micro-experts, and continuity tools such as region editing, canvas extension, and series anchors. Clone the branch separately; its README documents installation and both APIs.
