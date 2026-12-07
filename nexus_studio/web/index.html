@@ -74,6 +74,7 @@
           <div class="panel-header">
             <div class="panel-tabs">
               <button class="panel-tab active" data-ptab="terminal">TERMINAL</button>
+              <button class="panel-tab" data-ptab="jobs">JOBS &amp; QUALITY</button>
               <button class="panel-tab" data-ptab="output">OUTPUT LOG</button>
             </div>
             <div class="panel-actions">
@@ -88,6 +89,9 @@
               <input type="text" id="term-input" placeholder="e.g. git status, python --version, ls..." autocomplete="off" />
               <button type="submit" class="btn-primary btn-sm">Run</button>
             </form>
+          </div>
+          <div class="panel-body hidden" id="panel-jobs">
+            <div class="term-output" id="jobs-list">No jobs recorded yet.</div>
           </div>
           <div class="panel-body hidden" id="panel-output">
             <div class="term-output" id="studio-log"></div>
@@ -123,7 +127,7 @@
         <span class="status-item" id="st-ram">RAM: --</span>
         <span class="status-item" id="st-ssd">SSD: --</span>
         <span class="status-item" id="st-spec">Spec: nano</span>
-        <span class="status-item">MIT · v0.1.2</span>
+        <span class="status-item">MIT · v0.1.3</span>
       </div>
     </footer>
   </div>

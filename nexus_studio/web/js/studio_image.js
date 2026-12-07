@@ -36,8 +36,8 @@ window.StudioImage = (() => {
       </div>
 
       <div class="grid-2">
-        <div><label class="field-label">Max VRAM (GB)</label><input type="number" id="img-vram" value="${cfg.max_vram_gb || 4}" step="0.5" min="2" max="24" /></div>
-        <div><label class="field-label">Max RAM (GB)</label><input type="number" id="img-ram" value="${cfg.max_ram_gb || 4}" step="0.5" min="2" max="64" /></div>
+        <div><label class="field-label">Max VRAM (GB, blank=auto)</label><input type="number" id="img-vram" value="${cfg.max_vram_gb ?? ""}" placeholder="auto" step="0.5" min="2" max="24" /></div>
+        <div><label class="field-label">Max RAM (GB, blank=auto)</label><input type="number" id="img-ram" value="${cfg.max_ram_gb ?? ""}" placeholder="auto" step="0.5" min="2" max="64" /></div>
       </div>
 
       <div class="grid-2">
@@ -194,8 +194,8 @@ window.StudioImage = (() => {
             mode: document.getElementById("img-mode").value,
             width: Number(document.getElementById("img-w").value),
             height: Number(document.getElementById("img-h").value),
-            max_vram_gb: Number(document.getElementById("img-vram").value),
-            max_ram_gb: Number(document.getElementById("img-ram").value),
+            max_vram_gb: document.getElementById("img-vram").value ? Number(document.getElementById("img-vram").value) : null,
+            max_ram_gb: document.getElementById("img-ram").value ? Number(document.getElementById("img-ram").value) : null,
             grade: document.getElementById("img-grade").value,
             seed: Number(document.getElementById("img-seed").value),
             procedural_only: document.getElementById("img-proc-only").checked,

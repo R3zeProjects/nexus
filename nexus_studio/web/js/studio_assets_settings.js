@@ -51,7 +51,7 @@ window.StudioAssets = (() => {
       card.innerHTML = `
         ${media}
         <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${app.escapeHtml(it.title)}</div>
-        <div class="asset-meta">${it.kind.toUpperCase()} · ${(it.size_bytes / 1024).toFixed(1)} KB</div>
+        <div class="asset-meta">${it.kind.toUpperCase()} · ${(it.size_bytes / 1024).toFixed(1)} KB${it.content_hash ? ` · sha256:${it.content_hash.slice(0,8)}` : ""}</div>
         <div class="row-between">
           <a class="btn-secondary btn-sm" href="${it.url}" download style="text-decoration:none">⬇ Save</a>
           <button class="btn-danger btn-sm" data-del="${it.id}">Delete</button>

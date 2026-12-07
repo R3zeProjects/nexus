@@ -249,6 +249,55 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         _, summary = self._get("/api/models")
         self.assertEqual(summary["execution_modes"]["llm"], "auto")
 
+    def test_15_platform_core_jobs_governor_and_cas(self) -> None:
+        import urllib.error
+
+        # Admission rejection on out-of-envelope dimensions (> 2048)
+        with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+            self._post("/api/image/generate", {"prompt": "huge", "width": 4096, "height": 4096, "procedural_only": True})
+        self.assertEqual(ctx_err.exception.code, 400)
+
+        # Valid governed job records SHA-256 CAS hash, policy_hash, QualityReport, and lineage
+        _, img = self._post("/api/image/generate", {"prompt": "cas check", "width": 256, "height": 256, "procedural_only": True})
+        self.assertIn("job_id", img)
+        self.assertIn("policy_hash", img)
+        self.assertTrue(img["quality_report"]["accepted"])
+        self.assertEqual(len(img["asset"]["content_hash"]), 64)
+
+        _, ver = self._get(f"/api/assets/verify?id={img['asset']['id']}")
+        self.assertTrue(ver["ok"])
+
+        _, up = self._post("/api/image/upscale", {"asset_id": img["asset"]["id"], "factor": 2.0})
+        _, lin = self._get(f"/api/assets/lineage?id={up['asset']['id']}")
+        self.assertEqual(len(lin["lineage"]), 2)
+
+        _, jobs = self._get("/api/v1/jobs")
+        self.assertGreaterEqual(len(jobs["jobs"]), 2)
+
+    def test_16_zero_drift_mask_compositing(self) -> None:
+        import base64
+        import io
+        from PIL import Image
+
+        _, img = self._post("/api/image/generate", {"prompt": "mask base", "width": 128, "height": 128, "procedural_only": True})
+        # Create a half-image RGBA mask (left half painted, right half transparent)
+        mask = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        for y in range(128):
+            for x in range(64):
+                mask.putpixel((x, y), (0, 255, 255, 255))
+        buf = io.BytesIO()
+        mask.save(buf, format="PNG")
+        data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+        _, ed = self._post("/api/image/edit", {
+            "asset_id": img["asset"]["id"],
+            "mask_data_url": data_url,
+            "filters": {"brightness": 1.4},
+        })
+        self.assertTrue(ed["ok"])
+        self.assertEqual(ed["asset"]["meta"]["mask_leakage"], 0.0)
+        self.assertTrue(ed["quality_report"]["hard_checks"]["zero_mask_drift"])
+
 
 if __name__ == "__main__":
     unittest.main()

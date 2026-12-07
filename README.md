@@ -1,12 +1,17 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.1.2** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.1.3** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, supports seamless **Local + Cloud** model routing per modality, and provides dedicated pro tools across Chat, Code, Image, Video, Voice, Audio, and 3D.
+**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, supports seamless **Local + Cloud** model routing per modality, and implements Nexus Architecture v1.0 P0 platform invariants.
 
 ---
 
-## What's new in 0.1.2
+## What's new in 0.1.3
+
+- **Platform Core (`platform_core.py`):** Immutable `PolicySnapshot` with canonical SHA-256 `policy_hash` and `B_effective = min(...)` cap intersection, `ResourceGovernor` preflight admission control, canonical **Job State Machine** (`/api/v1/jobs`, `/api/v1/jobs/{id}`, cancel), and structured `QualityReport` hard gates.
+- **SHA-256 Content-Addressed Assets & Lineage (`asset_store.py`):** Every artifact stores a verified SHA-256 `content_hash`, MIME type, and `parent_ids` provenance graph (`/api/assets/verify`, `/api/assets/lineage`).
+- **Deterministic Zero-Drift Mask Compositing & Auto VRAM Budgets:** Masked edits strictly enforce `I_out = M * I_edit + (1 - M) * I_orig` (`mask_leakage == 0.0` hard gate), and `max_vram_gb`/`max_ram_gb` default to `auto` so `max_speed`/`fp8` run at full GPU speed while `nano` stays under `4 GB`.
+- **Jobs & Quality Panel:** Live `JOBS & QUALITY` tab in the VS Code bottom panel (`Ctrl+J`).
 
 - **3D Remesh, UV Texturing & PBR Map Baking (`🧊 3D`):**
   - **Remesh:** Subdivide (1→4 midpoint split), Voxel Retopo (spatial vertex clustering), and Laplacian Smooth.

@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import mimetypes
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 class AssetStore:
@@ -57,25 +67,72 @@ class AssetStore:
         title: str,
         prompt: str = "",
         meta: Optional[Dict[str, Any]] = None,
+        parent_ids: Optional[List[str]] = None,
+        policy_hash: str = "",
+        quality_tier: str = "standard",
     ) -> Dict[str, Any]:
         p = Path(path).resolve()
         rel = p.relative_to(self.assets_dir.resolve()).as_posix()
+        meta_d = dict(meta or {})
+        inferred_parents = list(parent_ids or [])
+        for pk in ("source_id", "source_3d_id"):
+            if meta_d.get(pk) and meta_d[pk] not in inferred_parents:
+                inferred_parents.append(str(meta_d[pk]))
+        mime, _ = mimetypes.guess_type(str(p))
         item: Dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
+            "schema_version": "1.0",
             "kind": kind,
             "title": title,
             "prompt": prompt,
             "filename": p.name,
             "rel_path": rel,
             "url": f"/assets/{rel}",
+            "mime": mime or "application/octet-stream",
+            "content_hash": _sha256_file(p) if p.exists() else "",
             "size_bytes": p.stat().st_size if p.exists() else 0,
+            "parent_ids": inferred_parents,
+            "policy_hash": policy_hash,
+            "quality_tier": quality_tier,
+            "status": "active",
             "created_at": time.time(),
-            "meta": meta or {},
+            "meta": meta_d,
         }
         self._items.insert(0, item)
         self._items = self._items[:500]
         self._save()
         return item
+
+    def verify_integrity(self, asset_id: str) -> Dict[str, Any]:
+        item = self.get(asset_id)
+        if not item:
+            return {"ok": False, "error": "Asset not found"}
+        full = self.assets_dir / item["rel_path"]
+        if not full.exists():
+            return {"ok": False, "error": "Backing file missing"}
+        expected = item.get("content_hash", "")
+        actual = _sha256_file(full)
+        ok = (not expected) or (actual == expected)
+        return {"ok": ok, "asset_id": asset_id, "expected_sha256": expected, "actual_sha256": actual}
+
+    def lineage(self, asset_id: str) -> List[Dict[str, Any]]:
+        """Walk parent_ids provenance graph back to original source assets."""
+        chain: List[Dict[str, Any]] = []
+        seen = set()
+        queue = [asset_id]
+        while queue:
+            cid = queue.pop(0)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            it = self.get(cid)
+            if not it:
+                continue
+            chain.append({"id": it["id"], "kind": it["kind"], "title": it["title"], "content_hash": it.get("content_hash", "")[:12]})
+            for pid in it.get("parent_ids") or []:
+                if pid not in seen:
+                    queue.append(pid)
+        return chain
 
     def list(self, kind: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         out = []

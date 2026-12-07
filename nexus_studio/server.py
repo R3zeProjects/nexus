@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __app_name__, __version__
 from .config import PROVIDER_PRESETS, StudioConfig, get_system_telemetry
 from .models import ModelRegistry, ModelRequiredError
+from .platform_core import AdmissionError, JobManager, PolicySnapshot, QualityReport, ResourceGovernor
 from .engines import (
     AssetStore,
     AudioStudioEngine,
@@ -42,6 +43,8 @@ class StudioContext:
     def __init__(self, cfg: StudioConfig) -> None:
         self.cfg = cfg
         self.registry = ModelRegistry(cfg)
+        self.governor = ResourceGovernor()
+        self.jobs = JobManager()
         self.assets = AssetStore(cfg.assets_dir)
         self.chat = ChatEngine(cfg, self.registry)
         self.code = CodeEngine(cfg)
@@ -157,6 +160,16 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(
                         {"assets": ctx.assets.list(kind=qs.get("kind"))}
                     )
+                if path == "/api/assets/verify":
+                    return self._send_json(ctx.assets.verify_integrity(qs.get("id", "")))
+                if path == "/api/assets/lineage":
+                    return self._send_json({"lineage": ctx.assets.lineage(qs.get("id", ""))})
+                if path == "/api/v1/jobs":
+                    return self._send_json({"jobs": ctx.jobs.list(), "policy": asdict(PolicySnapshot.compile(ctx.cfg))})
+                if path.startswith("/api/v1/jobs/"):
+                    jid = path.split("/")[-1]
+                    job = ctx.jobs.get(jid)
+                    return self._send_json(job or {"error": "Job not found"}, 200 if job else 404)
 
                 # Serve generated assets
                 if path.startswith("/assets/"):
@@ -239,13 +252,43 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                 if path == "/api/code/deploy":
                     return self._send_json(ctx.code.run_deploy(body.get("target", "build_wheel"), body.get("command", "")))
 
+                def _run_governed(mode_name: str, task_name: str, fn):
+                    snap = PolicySnapshot.compile(ctx.cfg, body)
+                    ctx.governor.admit(mode_name, task_name, body, snap)
+                    jid = ctx.jobs.create(mode_name, task_name, snap, body)
+                    ctx.jobs.transition(jid, "RUNNING")
+                    try:
+                        res = fn()
+                        ctx.jobs.transition(jid, "VERIFYING")
+                        asset = res.get("asset") if isinstance(res, dict) else None
+                        checks = {"output_ok": bool(res.get("ok", True))}
+                        if asset and asset.get("meta", {}).get("mask_leakage") is not None:
+                            checks["zero_mask_drift"] = float(asset["meta"]["mask_leakage"]) == 0.0
+                        qr = QualityReport(
+                            hard_checks=checks,
+                            metrics={"elapsed_s": asset["meta"].get("elapsed_s") if asset else 0.0},
+                        ).evaluate()
+                        ctx.jobs.transition(jid, "SUCCEEDED", artifact_id=asset["id"] if asset else None, quality_report=qr)
+                        if isinstance(res, dict):
+                            res["job_id"] = jid
+                            res["policy_hash"] = snap.policy_hash
+                            res["quality_report"] = asdict(qr)
+                        return self._send_json(res)
+                    except Exception as exc:
+                        ctx.jobs.transition(jid, "FAILED", error=str(exc))
+                        raise
+
+                if path.startswith("/api/v1/jobs/") and path.endswith("/cancel"):
+                    jid = path.split("/")[-2]
+                    return self._send_json(ctx.jobs.cancel(jid))
+
                 # Image Studio
                 if path == "/api/image/generate":
-                    return self._send_json(ctx.image.generate(body))
+                    return _run_governed("image", "generate", lambda: ctx.image.generate(body))
                 if path == "/api/image/edit":
-                    return self._send_json(ctx.image.edit_image(body))
+                    return _run_governed("image", "edit", lambda: ctx.image.edit_image(body))
                 if path == "/api/image/upscale":
-                    return self._send_json(ctx.image.upscale_image(body))
+                    return _run_governed("image", "upscale", lambda: ctx.image.upscale_image(body))
                 if path == "/api/image/upload":
                     return self._send_json(ctx.image.upload_image(body.get("data_url", ""), body.get("filename", "upload.png")))
                 if path == "/api/image/cache/prune":
@@ -253,17 +296,17 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
 
                 # Video Studio
                 if path == "/api/video/generate":
-                    return self._send_json(ctx.video.generate(body))
+                    return _run_governed("video", "generate", lambda: ctx.video.generate(body))
 
                 # Audio Studio
                 if path == "/api/audio/music":
-                    return self._send_json(ctx.audio.generate_music(body))
+                    return _run_governed("audio", "music", lambda: ctx.audio.generate_music(body))
                 if path == "/api/audio/sfx":
-                    return self._send_json(ctx.audio.generate_sfx(body))
+                    return _run_governed("audio", "sfx", lambda: ctx.audio.generate_sfx(body))
                 if path == "/api/audio/tts":
-                    return self._send_json(ctx.audio.generate_tts(body))
+                    return _run_governed("audio", "tts", lambda: ctx.audio.generate_tts(body))
                 if path == "/api/audio/process":
-                    return self._send_json(ctx.audio.process_audio(body))
+                    return _run_governed("audio", "process", lambda: ctx.audio.process_audio(body))
 
                 # Local Model Registry
                 if path == "/api/models/scan":
@@ -297,21 +340,23 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
 
                 # 3D Model Studio
                 if path == "/api/3d/generate":
-                    return self._send_json(ctx.model3d.generate(body))
+                    return _run_governed("3d", "generate", lambda: ctx.model3d.generate(body))
                 if path == "/api/3d/from_image":
-                    return self._send_json(ctx.model3d.generate_from_image(body))
+                    return _run_governed("3d", "from_image", lambda: ctx.model3d.generate_from_image(body))
                 if path == "/api/3d/remesh":
-                    return self._send_json(ctx.model3d.remesh(body))
+                    return _run_governed("3d", "remesh", lambda: ctx.model3d.remesh(body))
                 if path == "/api/3d/texture":
-                    return self._send_json(ctx.model3d.apply_texture(body))
+                    return _run_governed("3d", "texture", lambda: ctx.model3d.apply_texture(body))
                 if path == "/api/3d/bake":
-                    return self._send_json(ctx.model3d.bake_maps(body))
+                    return _run_governed("3d", "bake", lambda: ctx.model3d.bake_maps(body))
 
                 # Assets
                 if path == "/api/assets/delete":
                     return self._send_json({"ok": ctx.assets.delete(body.get("id", ""))})
 
                 self._send_json({"ok": False, "error": f"Unknown endpoint: {path}"}, 404)
+            except AdmissionError as exc:
+                self._send_json({"ok": False, "error": str(exc), "category": "admission_rejected"}, 400)
             except ModelRequiredError as exc:
                 self._send_json(exc.to_dict(), 409)
             except Exception as exc:

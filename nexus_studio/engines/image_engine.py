@@ -38,23 +38,22 @@ class ImageStudioEngine:
         return self.cfg.image_model_dir
 
     def _get_nexus_image(
-        self, spec: str, mode: str, max_vram_gb: float, max_ram_gb: float, model_dir: str = ""
+        self, spec: str, mode: str, max_vram_gb: Optional[float], max_ram_gb: Optional[float], model_dir: str = ""
     ):
         model_dir = model_dir or self.cfg.image_model_dir
         if not model_dir or not Path(model_dir).is_dir():
             return None
-        key = (spec, mode, float(max_vram_gb), float(max_ram_gb))
+        key = (spec, mode, max_vram_gb, max_ram_gb)
         if key in self._nexus_instances:
             return self._nexus_instances[key]
         from nexus_image import NexusImage
 
-        inst = NexusImage(
-            spec=spec,
-            mode=mode,
-            model_dir=model_dir,
-            max_vram_gb=float(max_vram_gb),
-            max_ram_gb=float(max_ram_gb),
-        )
+        kwargs: Dict[str, Any] = {"spec": spec, "mode": mode, "model_dir": model_dir}
+        if max_vram_gb is not None and float(max_vram_gb) > 0:
+            kwargs["max_vram_gb"] = float(max_vram_gb)
+        if max_ram_gb is not None and float(max_ram_gb) > 0:
+            kwargs["max_ram_gb"] = float(max_ram_gb)
+        inst = NexusImage(**kwargs)
         self._nexus_instances[key] = inst
         return inst
 
@@ -87,8 +86,10 @@ class ImageStudioEngine:
         steps = params.get("steps")
         detail_enhance = float(params.get("detail_enhance", 0.2))
         grade = params.get("grade") or "none"
-        max_vram = float(params.get("max_vram_gb", self.cfg.max_vram_gb))
-        max_ram = float(params.get("max_ram_gb", self.cfg.max_ram_gb))
+        raw_vram = params.get("max_vram_gb", self.cfg.max_vram_gb)
+        raw_ram = params.get("max_ram_gb", self.cfg.max_ram_gb)
+        max_vram = None if raw_vram in (None, "", 0, "0", "auto") else float(raw_vram)
+        max_ram = None if raw_ram in (None, "", 0, "0", "auto") else float(raw_ram)
         use_procedural = bool(params.get("procedural_only", False))
         ref_ids = params.get("refs") or []
         ref_paths = [
@@ -172,11 +173,14 @@ class ImageStudioEngine:
         filters = params.get("filters") or {}
         spec = params.get("spec") or self.cfg.image_spec
         mode = params.get("mode") or "detail_swap"
-        max_vram = float(params.get("max_vram_gb", self.cfg.max_vram_gb))
-        max_ram = float(params.get("max_ram_gb", self.cfg.max_ram_gb))
+        raw_vram = params.get("max_vram_gb", self.cfg.max_vram_gb)
+        raw_ram = params.get("max_ram_gb", self.cfg.max_ram_gb)
+        max_vram = None if raw_vram in (None, "", 0, "0", "auto") else float(raw_vram)
+        max_ram = None if raw_ram in (None, "", 0, "0", "auto") else float(raw_ram)
 
         out_path = self.assets.new_path("image", "png", prefix="edit")
         engine_used = "pil-editor"
+        mask_leakage = 0.0
 
         # A text prompt means a neural edit -> requires Z-Image-Turbo via nexus-image
         nx = None
@@ -200,7 +204,11 @@ class ImageStudioEngine:
                 self._apply_pil_edits(out_path, out_path, filters, "", "")
 
         if not out_path.exists():
-            self._apply_pil_edits(src_path, out_path, filters, "", prompt)
+            self._apply_pil_edits(src_path, out_path, filters, mask_b64, prompt)
+
+        # Deterministic lossless mask compositing: I_out = M * I_edit + (1 - M) * I_orig (Section 16)
+        if mask_b64 and "," in mask_b64 and out_path.exists():
+            mask_leakage = self._enforce_lossless_mask(src_path, out_path, mask_b64)
 
         asset = self.assets.register(
             kind="image",
@@ -211,10 +219,32 @@ class ImageStudioEngine:
                 "source_id": asset_id,
                 "engine": engine_used,
                 "filters": filters,
+                "mask_leakage": mask_leakage,
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             },
         )
         return {"ok": True, "asset": asset}
+
+    def _enforce_lossless_mask(self, src_path: Path, out_path: Path, mask_b64: str) -> float:
+        """Strictly preserve unmasked pixels: I_out = M * I_edit + (1 - M) * I_orig (zero drift)."""
+        import numpy as np
+        from PIL import Image
+
+        orig = Image.open(src_path).convert("RGB")
+        edited = Image.open(out_path).convert("RGB").resize(orig.size, Image.Resampling.LANCZOS)
+        painted = Image.open(io.BytesIO(base64.b64decode(mask_b64.split(",", 1)[1]))).convert("RGBA")
+        alpha = painted.getchannel("A").resize(orig.size, Image.Resampling.NEAREST)
+        bin_mask = np.array(alpha, dtype=np.uint8) > 20
+
+        a_orig = np.array(orig, dtype=np.uint8)
+        a_edit = np.array(edited, dtype=np.uint8)
+        comp = np.where(bin_mask[..., None], a_edit, a_orig)
+        Image.fromarray(comp, mode="RGB").save(out_path, format="PNG")
+
+        unmasked = ~bin_mask
+        if not np.any(unmasked):
+            return 0.0
+        return float(np.abs(comp[unmasked].astype(np.float32) - a_orig[unmasked].astype(np.float32)).max())
 
     def upload_image(self, data_url: str, filename: str = "upload.png") -> Dict[str, Any]:
         if "," in data_url:

@@ -131,7 +131,9 @@ window.NexusApp = (() => {
         tab.classList.add("active");
         const which = tab.dataset.ptab;
         document.getElementById("panel-terminal").classList.toggle("hidden", which !== "terminal");
+        document.getElementById("panel-jobs").classList.toggle("hidden", which !== "jobs");
         document.getElementById("panel-output").classList.toggle("hidden", which !== "output");
+        if (which === "jobs") refreshJobsPanel();
       };
     });
 
@@ -153,6 +155,18 @@ window.NexusApp = (() => {
         out.textContent += `Error: ${err.message}\n`;
       }
     };
+  }
+
+  async function refreshJobsPanel() {
+    const box = document.getElementById("jobs-list");
+    if (!box) return;
+    try {
+      const res = await api("/api/v1/jobs");
+      const jobs = res.jobs || [];
+      box.textContent = jobs.length
+        ? jobs.map((j) => `[${j.state}] ${j.mode}.${j.task} | tier=${j.quality_tier} | policy=${j.policy_hash} | ${j.elapsed_s}s | gate=${j.quality_report?.accepted ?? "-"}`).join("\n")
+        : "No jobs recorded yet.";
+    } catch {}
   }
 
   async function runInTerminal(cmd) {

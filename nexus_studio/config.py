@@ -80,8 +80,9 @@ class StudioConfig:
     image_model_dir: str = ""
     image_spec: str = "nano"
     image_mode: str = "photo"
-    max_vram_gb: float = 4.0
-    max_ram_gb: float = 4.0
+    quality_tier: str = "standard"  # draft | standard | pro | batch (ADR-04 decoupled from hardware profile)
+    max_vram_gb: float | None = None  # None = let active profile use its native VRAM budget
+    max_ram_gb: float | None = None   # None = let active profile use its native RAM budget
 
     # Audio / TTS / Video / 3D optional external OpenAI-compatible endpoints
     audio_api_url: str = ""
@@ -149,8 +150,10 @@ class StudioConfig:
             if hasattr(self, k) and k not in ("data_dir",):
                 if k in ("port", "llm_max_tokens", "editor_font_size"):
                     v = int(v)
-                elif k in ("llm_temperature", "max_vram_gb", "max_ram_gb"):
+                elif k in ("llm_temperature",):
                     v = float(v)
+                elif k in ("max_vram_gb", "max_ram_gb"):
+                    v = None if (v in (None, "", 0, "0", "auto")) else float(v)
                 elif k in ("use_nexus_memory", "llm_disable_thinking"):
                     v = bool(v)
                 elif k == "model_roots" and isinstance(v, str):

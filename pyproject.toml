@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-studio"
-version = "0.1.2"
+version = "0.1.3"
 description = "Nexus Code (nexus-studio) — Commercial-free MIT VS Code-style Universal AI IDE & Multimodal Creative Studio (Chat, Code, Image, Video, Audio, 3D)."
 readme = "README.md"
 license = {text = "MIT"}
