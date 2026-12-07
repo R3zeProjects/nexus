@@ -269,6 +269,36 @@ class PackedLayersTests(unittest.TestCase):
         self.assertEqual(m.smooth_mlp.bits, 4)
         self.assertEqual(m.spiky_mlp.bits, 8)
 
+    def test_v017_fp8_e4m3_profile_and_accuracy(self):
+        from nexus_simple import pack, profile
+
+        cfg = profile("fp8")
+        self.assertEqual(cfg.quant_mode, "fp8")
+        self.assertEqual(cfg.quant_scheme, "fp8")
+        self.assertEqual(cfg.quant_bits, 8)
+        self.assertTrue(cfg.fp8_compute)
+
+        torch.manual_seed(17)
+        lin = nn.Linear(256, 128, bias=True)
+        with torch.no_grad():
+            lin.weight.normal_(0.0, 0.03)
+        x = torch.randn(16, 256)
+        with torch.no_grad():
+            ref = lin(x)
+
+        p8 = PackedLinear.from_linear(lin, bits=8, scheme="fp8")
+        if hasattr(torch, "float8_e4m3fn"):
+            self.assertEqual(p8.scheme, "fp8")
+            self.assertEqual(p8.qweight.dtype, torch.uint8)
+        with torch.no_grad():
+            out = p8(x)
+        cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.995)
+
+        mod = nn.Sequential(nn.Linear(128, 128))
+        pack(mod, "fp8", min_numel=128)
+        self.assertIsInstance(mod[0], PackedLinear)
+
 
 if __name__ == "__main__":
     unittest.main()
