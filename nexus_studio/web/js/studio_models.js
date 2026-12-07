@@ -55,6 +55,15 @@ window.StudioModels = (() => {
         </div>
       </div>
       <div style="padding:16px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;">
+        <div class="asset-card" style="border-color:var(--accent)">
+          <strong>🎯 Best Model Picker for Your Task</strong>
+          <div class="row" style="margin-top:6px">
+            <input type="text" id="mod-task-q" placeholder="Describe your task (e.g. coding Python, emotional voiceover, 3D glass mesh, short video, music)..." />
+            <button class="btn-primary btn-sm" id="mod-task-btn">Recommend</button>
+          </div>
+          <div id="mod-task-out" style="margin-top:8px;display:flex;flex-direction:column;gap:5px;"></div>
+        </div>
+
         <div class="asset-card">
           <strong>🌐 Local vs Cloud Execution Routing (per Modality)</strong>
           <div class="asset-meta">Choose Local (nexus-simple / nexus-image / offline models), Cloud (OpenAI-compatible API), or Auto fallback.</div>
@@ -91,6 +100,38 @@ window.StudioModels = (() => {
         </div>
       </div>
     `;
+
+    document.getElementById("mod-task-btn").onclick = async () => {
+      const q = document.getElementById("mod-task-q").value.trim();
+      if (!q) return;
+      const res = await app.api("/api/models/recommend", { method: "POST", body: JSON.stringify({ task: q }) });
+      const out = document.getElementById("mod-task-out");
+      out.innerHTML = `<div class="asset-meta">Category: <b>${res.kind.toUpperCase()}</b> · ${app.escapeHtml(res.reason)}</div>` +
+        (res.recommendations || []).map((r, i) => `
+          <div class="row-between" style="padding:6px 8px;background:#141418;border:1px solid var(--border);border-radius:5px">
+            <div><b>#${i + 1} ${app.escapeHtml(r.name)}</b> <span class="pill-tag">${r.size_gb} GB</span> <span class="pill-tag">${r.installed ? "INSTALLED" : (r.fits_hardware ? "FITS PC" : "HEAVY")}</span></div>
+            <div class="row">
+              <a class="btn-secondary btn-sm" href="${app.escapeHtml(r.source_url)}" target="_blank" rel="noopener" style="text-decoration:none">🔗 HF</a>
+              ${r.installed
+                ? `<button class="btn-primary btn-sm rec-use" data-k="${r.kind}" data-id="${app.escapeHtml(r.installed_id)}">Use</button>`
+                : (r.downloadable ? `<button class="btn-primary btn-sm rec-dl" data-cid="${r.catalog_id}">⬇ Download</button>` : "")}
+            </div>
+          </div>`).join("");
+      out.querySelectorAll(".rec-use").forEach((b) => {
+        b.onclick = async () => {
+          await app.api("/api/models/select", { method: "POST", body: JSON.stringify({ kind: b.dataset.k, model_id: b.dataset.id }) });
+          app.toast("Selected best model for task", "ok");
+          render({ sbTitle, sbActions, sbContent, stage });
+        };
+      });
+      out.querySelectorAll(".rec-dl").forEach((b) => {
+        b.onclick = async () => {
+          await app.api("/api/models/download", { method: "POST", body: JSON.stringify({ catalog_id: b.dataset.cid }) });
+          app.toast("Started download from HuggingFace", "info");
+          render({ sbTitle, sbActions, sbContent, stage });
+        };
+      });
+    };
 
     stage.querySelectorAll(".em-select").forEach((sel) => {
       sel.onchange = async () => {

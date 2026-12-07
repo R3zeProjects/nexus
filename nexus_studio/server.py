@@ -334,6 +334,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(ctx.registry.download(body.get("catalog_id", "")))
                 if path == "/api/models/llm/start":
                     return self._send_json(ctx.registry.start_llm(body.get("model_id", "")))
+                if path == "/api/models/recommend":
+                    return self._send_json(ctx.registry.recommend_for_task(body.get("task", "")))
 
                 # Voice Studio (Neural Voiceover, Voice Changer, STT)
                 if path == "/api/voice/upload":

@@ -684,3 +684,77 @@ class ModelRegistry:
             "llm_server": self.llm_server_status(),
             "engines": {"piper": self.piper_available(), "lms": LMS_EXE.exists()},
         }
+
+    def recommend_for_task(self, task_query: str) -> Dict[str, Any]:
+        """Select the best installed & catalog models for a specific user task and hardware envelope."""
+        q = (task_query or "").strip().lower()
+        models = self.scan(force=False)
+        vram = float(self.hw.get("vram_total_gb") or 16.0)
+        ram = float(self.hw.get("ram_total_gb") or 32.0)
+
+        # Task intent -> ranked catalog IDs & reason
+        task_rules = [
+            (("code", "coding", "refactor", "debug", "python", "c++", "javascript", "програм", "код"),
+             "llm", ["qwen25-coder-14b", "qwen3-14b", "qwen3-8b"], "Code & refactoring specialist fitting 16 GB VRAM"),
+            (("reason", "math", "architect", "plan", "chat", "dialog", "чат", "анализ"),
+             "llm", ["qwen3-30b-a3b", "qwen3-14b", "qwen3-8b"], "High-reasoning MoE/dense LLM with NexusMemory"),
+            (("photo", "portrait", "image", "art", "picture", "draw", "фото", "картин", "собак", "рисун"),
+             "image", ["z-image-turbo", "flux-1-schnell"], "Fast photorealistic generation via nexus-image v0.3.0 slabs"),
+            (("video", "clip", "animation", "movie", "видео", "ролик", "анимац"),
+             "video", ["wan2.1-t2v-1.3b", "ltx-video-2b", "cogvideox-2b"], "Native neural video model fitting 16 GB VRAM"),
+            (("3d", "mesh", "glb", "obj", "sculpt", "model", "стакан", "модел", "меш"),
+             "model3d", ["hunyuan3d-2mini", "trellis-large", "triposr", "shap-e"], "High-detail native neural 3D mesh + PBR generator"),
+            (("depth", "relief", "heightmap", "рельеф", "глубин"),
+             "depth", ["dpt-hybrid-midas"], "Fast local depth estimation for Image-to-3D relief"),
+            (("emotion", "poem", "acting", "expressive", "laugh", "эмоц", "стих", "голос", "озвуч"),
+             "tts", ["chatterbox-tts", "bark-small", "kokoro-82m", "piper-ru-irina"], "Expressive neural speech with emotion & natural cadence"),
+            (("russian", "русск", "ru ", "dictation"),
+             "tts", ["bark-small", "piper-ru-irina", "mms-tts-rus"], "Natural Russian neural TTS"),
+            (("music", "song", "beat", "track", "soundtrack", "музык", "трек", "песн"),
+             "audio", ["ace-step-3.5b", "musicgen-small"], "Fast commercial-free neural music generation on 16 GB GPU"),
+            (("transcribe", "subtitle", "srt", "stt", "whisper", "субтитр", "транскриб"),
+             "stt", ["whisper-large-v3-turbo", "whisper-small"], "Top fast multilingual RU/EN speech-to-text"),
+        ]
+
+        matched_kind = "llm"
+        ranked_ids = ["qwen3-14b", "qwen3-8b"]
+        reason = "General local assistant task"
+        for keywords, kind, ids, why in task_rules:
+            if any(kw in q for kw in keywords):
+                matched_kind = kind
+                ranked_ids = ids
+                reason = why
+                break
+
+        installed_matches = [m for m in models if m.kind == matched_kind and m.fits]
+        recs = []
+        for cid in ranked_ids:
+            c = CATALOG_BY_ID.get(cid)
+            if not c:
+                continue
+            fits = (c.min_vram_gb <= vram) and (c.min_ram_gb <= ram)
+            inst = next((m for m in models if m.catalog_id == cid), None)
+            recs.append({
+                "catalog_id": c.id,
+                "name": c.name,
+                "kind": c.kind,
+                "size_gb": c.size_gb,
+                "min_vram_gb": c.min_vram_gb,
+                "license": c.license,
+                "commercial_ok": c.commercial_ok,
+                "source_url": c.source_url,
+                "downloadable": c.downloadable,
+                "fits_hardware": fits,
+                "installed": inst is not None,
+                "installed_id": inst.id if inst else "",
+                "note": c.note,
+            })
+
+        return {
+            "ok": True,
+            "task": task_query,
+            "kind": matched_kind,
+            "reason": reason,
+            "best_installed": asdict(installed_matches[0]) if installed_matches else None,
+            "recommendations": recs,
+        }
