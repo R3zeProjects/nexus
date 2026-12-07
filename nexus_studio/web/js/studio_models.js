@@ -1,6 +1,8 @@
 /* Nexus Code — Local Model Manager, Tool Readiness Matrix & HuggingFace Downloader */
 
 window.StudioModels = (() => {
+  let catFilter = "all";
+
   async function render({ sbTitle, sbActions, sbContent, stage }) {
     const app = window.NexusApp;
     sbTitle.textContent = "LOCAL MODEL STATUS";
@@ -78,8 +80,13 @@ window.StudioModels = (() => {
         </div>
 
         <div class="asset-card">
-          <strong>⬇ Recommended Local Models Catalog (HuggingFace Hub)</strong>
-          <div class="asset-meta">Download target: ${app.escapeHtml(summary.download_dir || "")}</div>
+          <div class="row-between" style="flex-wrap:wrap;gap:6px">
+            <strong>⬇ Top PC-Runnable Models Catalog (HuggingFace Direct Links + 1-Click Download)</strong>
+            <div class="row" style="flex-wrap:wrap">
+              ${["all","llm","image","video","model3d","tts","audio","stt","depth"].map((k) => `<button class="mini-btn cat-flt" data-cf="${k}" style="${catFilter===k?"border-color:var(--cyan);color:#fff":""}">${k.toUpperCase()}</button>`).join("")}
+            </div>
+          </div>
+          <div class="asset-meta" style="margin-top:4px">Download target: ${app.escapeHtml(summary.download_dir || "")}</div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;" id="mod-catalog-list"></div>
         </div>
       </div>
@@ -132,25 +139,38 @@ window.StudioModels = (() => {
       detList.appendChild(row);
     });
 
+    stage.querySelectorAll(".cat-flt").forEach((b) => {
+      b.onclick = () => { catFilter = b.dataset.cf; render({ sbTitle, sbActions, sbContent, stage }); };
+    });
+
     const catList = document.getElementById("mod-catalog-list");
-    catalog.filter((c) => c.downloadable).forEach((c) => {
+    catalog.filter((c) => catFilter === "all" || c.kind === catFilter).forEach((c) => {
       const dl = downloads[c.id];
       const installed = models.some((m) => m.catalog_id === c.id);
       const row = document.createElement("div");
       row.className = "row-between";
       row.style.cssText = "padding:8px;background:#16161b;border:1px solid var(--border);border-radius:6px;";
+      const hfUrl = c.source_url || (c.hf_repo ? `https://huggingface.co/${c.hf_repo}` : "");
       row.innerHTML = `
         <div>
-          <div><b>[${c.kind.toUpperCase()}]</b> ${app.escapeHtml(c.name)} <span class="pill-tag">${c.size_gb} GB</span> <span class="pill-tag" style="color:${c.commercial_ok ? "var(--green)" : "var(--amber)"}">${app.escapeHtml(c.license)}</span></div>
-          <div class="asset-meta">${app.escapeHtml(c.hf_repo)} ${c.note ? "· " + app.escapeHtml(c.note) : ""} ${dl ? "· Status: " + dl.state + (dl.error ? " (" + dl.error + ")" : "") : ""}</div>
+          <div><b>[${c.kind.toUpperCase()}]</b> ${app.escapeHtml(c.name)} <span class="pill-tag">${c.size_gb} GB</span> <span class="pill-tag">min ${c.min_vram_gb}G VRAM</span> <span class="pill-tag" style="color:${c.commercial_ok ? "var(--green)" : "var(--amber)"}">${app.escapeHtml(c.license)}</span></div>
+          <div class="asset-meta">${app.escapeHtml(c.hf_repo || "")} ${c.note ? "· " + app.escapeHtml(c.note) : ""} ${dl ? "· Status: " + dl.state + (dl.error ? " (" + dl.error + ")" : "") : ""}</div>
         </div>
-        <button class="btn-primary btn-sm" ${installed || dl?.state === "running" ? "disabled" : ""} data-dl="${c.id}">${installed ? "✓ Installed" : (dl?.state === "running" ? "⏳ Downloading..." : "⬇ Download")}</button>
+        <div class="row" style="flex-shrink:0">
+          ${hfUrl ? `<a class="btn-secondary btn-sm" href="${app.escapeHtml(hfUrl)}" target="_blank" rel="noopener" style="text-decoration:none">🔗 HuggingFace</a>` : ""}
+          ${c.downloadable
+            ? `<button class="btn-primary btn-sm" ${installed || dl?.state === "running" ? "disabled" : ""} data-dl="${c.id}">${installed ? "✓ Installed" : (dl?.state === "running" ? "⏳ Downloading..." : "⬇ Download")}</button>`
+            : `<span class="pill-tag">Import via LM Studio</span>`}
+        </div>
       `;
-      row.querySelector("button").onclick = async () => {
-        await app.api("/api/models/download", { method: "POST", body: JSON.stringify({ catalog_id: c.id }) });
-        app.toast(`Started download: ${c.name}`, "info");
-        render({ sbTitle, sbActions, sbContent, stage });
-      };
+      const dlBtn = row.querySelector("[data-dl]");
+      if (dlBtn) {
+        dlBtn.onclick = async () => {
+          await app.api("/api/models/download", { method: "POST", body: JSON.stringify({ catalog_id: c.id }) });
+          app.toast(`Started download: ${c.name}`, "info");
+          render({ sbTitle, sbActions, sbContent, stage });
+        };
+      }
       catList.appendChild(row);
     });
   }
