@@ -299,6 +299,42 @@ class PackedLayersTests(unittest.TestCase):
         pack(mod, "fp8", min_numel=128)
         self.assertIsInstance(mod[0], PackedLinear)
 
+    def test_v019_fuse_fp8_swiglu(self):
+        from nexus_simple.runtimes.packed_layers import FusedFP8SwiGLU, fuse_fp8_swiglu
+
+        class _SwiGLU(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.w1 = nn.Linear(128, 256, bias=False)
+                self.w3 = nn.Linear(128, 256, bias=False)
+                self.w2 = nn.Linear(256, 128, bias=False)
+
+            def forward(self, x):
+                return self.w2(nn.functional.silu(self.w1(x)) * self.w3(x))
+
+        class _Host(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.ff = _SwiGLU()
+
+            def forward(self, x):
+                return self.ff(x)
+
+        torch.manual_seed(19)
+        m = _Host().eval()
+        x = torch.randn(16, 128)
+        with torch.no_grad():
+            ref = m(x)
+        pack_module(m, bits=8, scheme="fp8", min_numel=128)
+        fused = fuse_fp8_swiglu(m)
+        if hasattr(torch, "float8_e4m3fn"):
+            self.assertEqual(fused, 1)
+            self.assertIsInstance(m.ff, FusedFP8SwiGLU)
+        with torch.no_grad():
+            out = m(x)
+        cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.995)
+
 
 if __name__ == "__main__":
     unittest.main()

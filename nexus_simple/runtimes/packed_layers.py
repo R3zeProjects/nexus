@@ -1148,6 +1148,69 @@ def _tensor_bytes(t: torch.Tensor) -> int:
     return t.numel() * t.element_size()
 
 
+class FusedFP8SwiGLU(nn.Module):
+    """Fused FP8 SwiGLU MLP replacing separate w1(x), w3(x), w2(...) with 1 combined FP8 w13 GEMM + in-place SiLU."""
+
+    def __init__(self, w13: PackedLinear, w2: PackedLinear, hidden_dim: int) -> None:
+        super().__init__()
+        self.w13 = w13
+        self.w2 = w2
+        self.hidden_dim = int(hidden_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        gate_up = self.w13(x)
+        gate, up = gate_up.split(self.hidden_dim, dim=-1)
+        return self.w2(F.silu(gate).mul_(up))
+
+
+def fuse_fp8_swiglu(module: nn.Module) -> int:
+    """In-place fuse SwiGLU modules (with FP8 PackedLinear w1, w3, w2) into FusedFP8SwiGLU for fewer GEMM launches."""
+    fused = 0
+    for name, child in list(module.named_children()):
+        w1 = getattr(child, "w1", None)
+        w2 = getattr(child, "w2", None)
+        w3 = getattr(child, "w3", None)
+        if (
+            isinstance(w1, PackedLinear)
+            and isinstance(w2, PackedLinear)
+            and isinstance(w3, PackedLinear)
+            and w1.scheme == "fp8"
+            and w3.scheme == "fp8"
+            and w1.in_features == w3.in_features
+            and w1.out_features == w3.out_features
+            and w1.bias is None
+            and w3.bias is None
+            and hasattr(torch, "float8_e4m3fn")
+        ):
+            s1 = float(w1.scale.item())
+            s3 = float(w3.scale.item())
+            ratio = max(s1, s3) / max(min(s1, s3), 1e-12)
+            if ratio <= 2.5:
+                dev = w1.qweight.device
+                w1_f = w1.qweight.view(torch.float8_e4m3fn).to(torch.float32) * s1
+                w3_f = w3.qweight.view(torch.float8_e4m3fn).to(torch.float32) * s3
+                w13_f = torch.cat((w1_f, w3_f), dim=0)
+                w_amax = w13_f.abs().amax().clamp_min(1e-12)
+                s13 = (w_amax / 448.0).reshape(1, 1).to(torch.float32)
+                q13 = torch.clamp(w13_f / s13, -448.0, 448.0).to(torch.float8_e4m3fn).view(torch.uint8)
+                w13_mod = PackedLinear(
+                    w1.in_features,
+                    w1.out_features + w3.out_features,
+                    bits=8,
+                    bias=False,
+                    scheme="fp8",
+                    fp8_compute=True,
+                ).to(dev)
+                w13_mod.qweight.copy_(q13)
+                w13_mod.scale.copy_(s13.to(dev))
+                setattr(module, name, FusedFP8SwiGLU(w13_mod, w2, w1.out_features))
+                del w1_f, w3_f, w13_f, q13, w1, w3
+                fused += 1
+                continue
+        fused += fuse_fp8_swiglu(child)
+    return fused
+
+
 def module_tensor_bytes(module: nn.Module) -> int:
     """Return total bytes of all parameters and buffers held in RAM/VRAM by ``module``."""
     total = 0
