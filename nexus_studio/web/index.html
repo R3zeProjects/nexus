@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nexus Code — Universal AI IDE & Multimodal Studio</title>
+  <link rel="stylesheet" href="/css/studio.css" />
+</head>
+<body>
+  <div id="workbench" class="workbench">
+    <!-- VS Code Title Bar -->
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <span class="brand-logo">◆</span>
+        <span class="brand-name">Nexus Code</span>
+        <span class="brand-badge">Studio</span>
+      </div>
+
+      <nav class="mode-switcher" id="mode-switcher" aria-label="Studio Modes">
+        <button class="mode-pill active" data-mode="chat" title="AI Chat & Memory (Ctrl+1)">💬 Chat</button>
+        <button class="mode-pill" data-mode="code" title="VS Code IDE & Terminal (Ctrl+2)">&lt;/&gt; Code</button>
+        <button class="mode-pill" data-mode="image" title="Image & Inpaint Studio (Ctrl+3)">🎨 Image</button>
+        <button class="mode-pill" data-mode="video" title="Video & Timeline Studio (Ctrl+4)">🎬 Video</button>
+        <button class="mode-pill" data-mode="audio" title="Music, SFX & Voice Studio (Ctrl+5)">🎵 Audio</button>
+        <button class="mode-pill" data-mode="3d" title="3D Mesh & PBR Studio (Ctrl+6)">🧊 3D</button>
+      </nav>
+
+      <div class="titlebar-right">
+        <button class="cmd-trigger" id="btn-cmd-palette" title="Command Palette (Ctrl+Shift+P)">
+          <span>⌘ Command Palette</span><kbd>Ctrl+Shift+P</kbd>
+        </button>
+        <button class="icon-btn" id="btn-toggle-terminal" title="Toggle Bottom Terminal (Ctrl+J)">⌨</button>
+        <button class="icon-btn" id="btn-toggle-copilot" title="Toggle AI Side Panel (Ctrl+Alt+B)">✨</button>
+      </div>
+    </header>
+
+    <!-- Main Workbench Body -->
+    <div class="workbench-body">
+      <!-- VS Code Activity Bar -->
+      <aside class="activity-bar">
+        <div class="activity-top">
+          <button class="act-btn active" data-mode="chat" title="Chat & NexusMemory">💬</button>
+          <button class="act-btn" data-mode="code" title="Code Explorer & IDE">&lt;/&gt;</button>
+          <button class="act-btn" data-mode="image" title="Image Studio">🎨</button>
+          <button class="act-btn" data-mode="video" title="Video Studio">🎬</button>
+          <button class="act-btn" data-mode="audio" title="Audio & Music Studio">🎵</button>
+          <button class="act-btn" data-mode="3d" title="3D Model Studio">🧊</button>
+          <button class="act-btn" data-mode="assets" title="Unified Asset Library">🧩</button>
+        </div>
+        <div class="activity-bottom">
+          <button class="act-btn" data-mode="settings" title="Settings & Providers">⚙</button>
+        </div>
+      </aside>
+
+      <!-- Context-Aware Primary Side Bar -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <span id="sidebar-title">CHATS &amp; MEMORY</span>
+          <div id="sidebar-actions" class="sidebar-actions"></div>
+        </div>
+        <div class="sidebar-content" id="sidebar-content"></div>
+      </aside>
+
+      <!-- Center Column (Main Stage + Bottom Terminal) -->
+      <div class="center-column">
+        <main class="main-stage" id="main-stage"></main>
+
+        <!-- VS Code Bottom Panel (Integrated Terminal + Output) -->
+        <section class="bottom-panel collapsed" id="bottom-panel">
+          <div class="panel-header">
+            <div class="panel-tabs">
+              <button class="panel-tab active" data-ptab="terminal">TERMINAL</button>
+              <button class="panel-tab" data-ptab="output">OUTPUT LOG</button>
+            </div>
+            <div class="panel-actions">
+              <button class="mini-btn" id="btn-clear-term">Clear</button>
+              <button class="mini-btn" id="btn-close-panel">✕</button>
+            </div>
+          </div>
+          <div class="panel-body" id="panel-terminal">
+            <div class="term-output" id="term-output">Nexus Code Integrated Terminal ready. Type any PowerShell / Shell command below.</div>
+            <form class="term-input-row" id="term-form">
+              <span class="term-prompt">$</span>
+              <input type="text" id="term-input" placeholder="e.g. git status, python --version, ls..." autocomplete="off" />
+              <button type="submit" class="btn-primary btn-sm">Run</button>
+            </form>
+          </div>
+          <div class="panel-body hidden" id="panel-output">
+            <div class="term-output" id="studio-log"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Collapsible Right AI Copilot Panel -->
+      <aside class="copilot-panel collapsed" id="copilot-panel">
+        <div class="sidebar-header">
+          <span>✨ NEXUS COPILOT</span>
+          <button class="mini-btn" id="btn-close-copilot">✕</button>
+        </div>
+        <div class="copilot-messages" id="copilot-messages">
+          <div class="msg assistant">Hi! I'm your always-on Nexus Copilot. Ask anything about your open code file, prompt ideas for Image/Video/3D, or audio moods.</div>
+        </div>
+        <form class="copilot-input-box" id="copilot-form">
+          <textarea id="copilot-input" rows="2" placeholder="Ask Copilot about active file or project..."></textarea>
+          <button type="submit" class="btn-primary btn-sm">Send</button>
+        </form>
+      </aside>
+    </div>
+
+    <!-- VS Code Status Bar -->
+    <footer class="statusbar">
+      <div class="status-left">
+        <span class="status-item status-accent" id="st-mode">◆ CHAT</span>
+        <span class="status-item" id="st-branch">⎇ nexus-studio</span>
+        <span class="status-item" id="st-workspace">workspace</span>
+      </div>
+      <div class="status-right">
+        <span class="status-item" id="st-gpu">GPU: detecting...</span>
+        <span class="status-item" id="st-ram">RAM: --</span>
+        <span class="status-item" id="st-ssd">SSD: --</span>
+        <span class="status-item" id="st-spec">Spec: nano</span>
+        <span class="status-item">MIT · v0.1.0</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Command Palette Modal (Ctrl+Shift+P) -->
+  <div id="cmd-modal" class="modal hidden">
+    <div class="modal-box cmd-box">
+      <input type="text" id="cmd-search" placeholder="Type a command or mode (Chat, Code, Image, Video, Audio, 3D, Terminal, Settings)..." autocomplete="off" />
+      <div id="cmd-list" class="cmd-list"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Modular Studio Scripts -->
+  <script src="/js/studio_chat.js"></script>
+  <script src="/js/studio_code.js"></script>
+  <script src="/js/studio_image.js"></script>
+  <script src="/js/studio_video.js"></script>
+  <script src="/js/studio_audio.js"></script>
+  <script src="/js/studio_3d.js"></script>
+  <script src="/js/studio_assets_settings.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

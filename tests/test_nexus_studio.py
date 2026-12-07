@@ -1,0 +1,154 @@
+"""End-to-end automated test suite for Nexus Code (nexus-studio)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+from nexus_studio.config import StudioConfig
+from nexus_studio.server import create_server
+
+
+class NexusStudioEndToEndTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = Path(cls._tmp.name)
+        cls.workspace = root / "ws"
+        cls.workspace.mkdir()
+        (cls.workspace / "hello.py").write_text("print('hello nexus')\n", encoding="utf-8")
+
+        cfg = StudioConfig.load(data_dir=str(root / "data"), workspace_dir=str(cls.workspace))
+        cfg.host = "127.0.0.1"
+        cfg.port = 0  # OS-assigned ephemeral port
+        cls.server = create_server(cfg)
+        cls.port = cls.server.server_address[1]
+        cls.base = f"http://127.0.0.1:{cls.port}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        if hasattr(cls.server, "studio_ctx"):
+            cls.server.studio_ctx.chat.close()
+        try:
+            cls._tmp.cleanup()
+        except PermissionError:
+            pass
+
+    def _get(self, path: str):
+        with urllib.request.urlopen(f"{self.base}{path}", timeout=15) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+
+    def _post(self, path: str, payload: dict):
+        req = urllib.request.Request(
+            f"{self.base}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+
+    def test_01_health_and_system(self) -> None:
+        st, data = self._get("/api/health")
+        self.assertEqual(st, 200)
+        self.assertTrue(data["ok"])
+        st2, sys_data = self._get("/api/system")
+        self.assertEqual(st2, 200)
+        self.assertIn("telemetry", sys_data)
+        self.assertIn("providers", sys_data)
+
+    def test_02_frontend_index_served(self) -> None:
+        with urllib.request.urlopen(f"{self.base}/", timeout=10) as r:
+            html = r.read().decode("utf-8")
+            self.assertEqual(r.status, 200)
+            self.assertIn("Nexus Code", html)
+
+    def test_03_code_ide_crud_search_terminal(self) -> None:
+        _, tree = self._get("/api/code/tree")
+        self.assertTrue(any(n["name"] == "hello.py" for n in tree["tree"]))
+
+        _, f = self._get("/api/code/file?path=hello.py")
+        self.assertIn("hello nexus", f["content"])
+
+        _, wr = self._post("/api/code/file", {"path": "sub/demo.txt", "content": "nexus studio test"})
+        self.assertTrue(wr["ok"])
+
+        _, sr = self._get("/api/code/search?q=nexus%20studio")
+        self.assertTrue(any(m["path"] == "sub/demo.txt" for m in sr["matches"]))
+
+        _, term = self._post("/api/code/terminal", {"command": "echo NEXUS_OK"})
+        self.assertTrue(term["ok"])
+        self.assertIn("NEXUS_OK", term["stdout"])
+
+    def test_04_chat_threads_and_offline_stream(self) -> None:
+        _, th = self._post("/api/chat/threads", {"title": "Test Thread"})
+        tid = th["id"]
+        req = urllib.request.Request(
+            f"{self.base}/api/chat/stream",
+            data=json.dumps({"thread_id": tid, "message": "Hello!"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = r.read().decode("utf-8")
+            self.assertIn("data:", body)
+
+    def test_05_image_generate_and_edit(self) -> None:
+        _, res = self._post(
+            "/api/image/generate",
+            {"prompt": "neon cyberpunk city", "width": 256, "height": 256, "procedural_only": True},
+        )
+        self.assertTrue(res["ok"])
+        aid = res["asset"]["id"]
+        _, ed = self._post(
+            "/api/image/edit",
+            {"asset_id": aid, "filters": {"brightness": 1.15, "contrast": 1.1}},
+        )
+        self.assertTrue(ed["ok"])
+
+    def test_06_video_generate(self) -> None:
+        _, res = self._post(
+            "/api/video/generate",
+            {"prompt": "sunset clouds", "motion": "zoom_in", "fps": 8, "duration_s": 1.0, "width": 256, "height": 256},
+        )
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["asset"]["meta"]["frames"], 8)
+
+    def test_07_audio_music_sfx_and_dsp(self) -> None:
+        _, m = self._post(
+            "/api/audio/music",
+            {"prompt": "synthwave", "mood": "cyberpunk", "key": "Am", "bpm": 120, "duration_s": 2.0},
+        )
+        self.assertTrue(m["ok"])
+        _, s = self._post("/api/audio/sfx", {"sfx_type": "laser", "duration_s": 0.5})
+        self.assertTrue(s["ok"])
+        _, fx = self._post(
+            "/api/audio/process",
+            {"asset_id": m["asset"]["id"], "speed": 1.1, "gain_db": -2, "lowpass": True},
+        )
+        self.assertTrue(fx["ok"])
+
+    def test_08_model3d_glb_and_obj(self) -> None:
+        _, res = self._post(
+            "/api/3d/generate",
+            {"prompt": "sci-fi spaceship", "preset": "spaceship", "color": "#38bdf8", "twist": 0.2},
+        )
+        self.assertTrue(res["ok"])
+        self.assertGreater(res["asset"]["meta"]["triangles"], 10)
+        self.assertIn("preview_mesh", res)
+        # Verify binary GLB magic header ("glTF")
+        with urllib.request.urlopen(f"{self.base}{res['asset']['url']}", timeout=10) as r:
+            magic = r.read(4)
+            self.assertEqual(magic, b"glTF")
+
+
+if __name__ == "__main__":
+    unittest.main()

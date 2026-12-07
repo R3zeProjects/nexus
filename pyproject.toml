@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-studio"
+version = "0.1.0"
+description = "Nexus Code (nexus-studio) — Commercial-free MIT VS Code-style Universal AI IDE & Multimodal Creative Studio (Chat, Code, Image, Video, Audio, 3D)."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [{name = "r3ze", email = "r3ze.projects@gmail.com"}]
+dependencies = []
+
+[project.optional-dependencies]
+full = ["numpy", "pillow", "scipy"]
+
+[project.scripts]
+nexus-code = "nexus_studio.__main__:main"
+nexus-studio = "nexus_studio.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["nexus_studio*"]
