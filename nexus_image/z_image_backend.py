@@ -617,8 +617,8 @@ class HeavyZImageSession:
             self.vae.enable_tiling()
             max_v = getattr(self.resource_profile, "max_vram_gb", None)
             if max_v is not None:
-                # v0.2.1: 768px single-pass decode (~1.6 GB peak << 4 GB) saves ~1.0s; 1024px+ tiles cleanly
-                tile_px = 768 if float(max_v) >= 4.0 else 512
+                # Strict ultra-low peak VRAM (~1.42 GB peak at 512px tile, ~1.18 GB at 384px tile)
+                tile_px = 512 if float(max_v) >= 3.0 else 384
                 self.vae.tile_sample_min_size = tile_px
                 self.vae.tile_latent_min_size = tile_px // 8
         self.vae.eval()

@@ -8,7 +8,7 @@
 
 - **Compact `spec=` API:** `NexusImage`, `draw()`, and `edit()` accept compact DSL specs like `spec="nano"`, `spec="fp8:5s"`, or `spec="3b:dq:stream:4g"` (fully backwards-compatible with `profile=` and overrides).
 - **Fused FP8 QKV & SwiGLU + TaylorSeer FBCache:** automatically fuses all 34 attention QKV projections (`fuse_fp8_qkv`) and 34 SwiGLU blocks (`fuse_fp8_swiglu`) into single Ada/Hopper FP8 Tensor Core GEMMs alongside 1st-order TaylorSeer first-block residual caching.
-- **Zero-copy `.nxsb` v2 slabs & RAM compression across all modes:** compact `.meta.json` v2 metadata, zero-copy slab streaming (`copy=False`, `prefetch=False`), and periodic 512 MB working-set trimming cut private RAM in `fp8`/`max_speed` by **7.8×** (`12.22 GB → 1.56 GB`, peak Working Set `1.70 GB`) while `nano` runs strictly inside `≤ 4 GB` VRAM and `≤ 4 GB` RAM (`0.53 GB` alloc / `2.14 GB` peak VRAM, `1.43 GB` private RAM).
+- **Zero-copy `.nxsb` v2 slabs & RAM compression across all modes:** compact `.meta.json` v2 metadata, zero-copy slab streaming (`copy=False`, `prefetch=False`), and periodic 512 MB working-set trimming cut private RAM in `fp8`/`max_speed` by **7.8×** (`12.22 GB → 1.56 GB`, peak Working Set `1.70 GB`) while `nano` runs strictly inside `≤ 4 GB` VRAM and `≤ 4 GB` RAM (`0.53 GB` alloc / `1.42 GB` peak VRAM, `1.43 GB` private RAM).
 - **Extensible post-processing hooks:** `register_post_hook(name, fn)` plugs custom post-filters into `draw()` / `edit()` without modifying core pipelines.
 - **Quantized slabs & finishing:** NF4/NF3 Quad-LUTs, `double_quant` scales, ALS MSE scale refinement, outlier-aware sensitivity, 12 task modes (`register_mode()`), `ReferenceBank` (paths/folders/arrays), `Qwen3` 4-bit VRAM guard, and dual-scale edge-preserving micro-detail enhancement.
 
@@ -16,7 +16,7 @@
 
 | Spec / Mode | Gen Time (`gen_ms`) | Step Speed | VRAM (`alloc / peak`) | RAM (`private / peak WS`) | Sharpness |
 |---|---:|---:|---:|---:|---:|
-| `spec="nano"` (9 steps, `≤4 GB`) | **12.87 s** | 0.81 it/s | **0.53 / 2.14 GB** | **1.43 / 3.49 GB** | 0.01381 |
+| `spec="nano"` (9 steps, `≤4 GB`) | **13.67 s** | 0.81 it/s | **0.53 / 1.42 GB** | **1.43 / 3.50 GB** | 0.01381 |
 | `spec="fp8"` (9 steps, warm) | **7.05 s** | **1.56 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01242 |
 | `spec="max_speed"` (5 steps) | **4.54 s** | **1.55 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01340 |
 
