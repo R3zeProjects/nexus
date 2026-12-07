@@ -84,6 +84,7 @@ window.StudioImage = (() => {
           </div>
           <div class="row">
             <label class="btn-secondary btn-sm" style="cursor:pointer">📤 Upload<input type="file" id="img-upload-inp" accept="image/*" class="hidden" /></label>
+            <button class="btn-secondary btn-sm" id="img-upscale-btn">🔍 Upscale 2x</button>
             <button class="btn-secondary btn-sm" id="img-to-video">🎬 Animate → Video</button>
             <a class="btn-secondary btn-sm" id="img-download" download style="text-decoration:none">⬇ Download</a>
           </div>
@@ -163,6 +164,16 @@ window.StudioImage = (() => {
         render({ sbTitle, sbActions, sbContent, stage });
       };
       reader.readAsDataURL(file);
+    };
+
+    document.getElementById("img-upscale-btn").onclick = async () => {
+      if (!currentAsset) return app.toast("Generate or upload an image first", "err");
+      try {
+        const res = await app.api("/api/image/upscale", { method: "POST", body: JSON.stringify({ asset_id: currentAsset.id, factor: 2.0 }) });
+        currentAsset = res.asset;
+        app.toast(`Upscaled to ${res.asset.meta.width}x${res.asset.meta.height}`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) { app.handleError(err); }
     };
 
     document.getElementById("img-to-video").onclick = () => {

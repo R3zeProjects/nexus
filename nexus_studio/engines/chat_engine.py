@@ -263,25 +263,45 @@ class ChatEngine:
         used_fallback = False
         backend_used = "nexus-simple"
 
-        # Model requirement: a suitable local LLM must be served
-        status = self.registry.llm_server_status() if self.registry else {"online": True}
-        if not status.get("online"):
-            used_fallback = True
-            backend_used = "none"
-            msg = self._offline_helper(user_message, mem_ctx, status.get("error", "offline"))
-            full_reply.append(msg)
-            yield {"type": "model_required", "kind": "llm", "content": msg}
-        else:
+        # Model requirement: support Local (nexus-simple + LM Studio) OR Cloud OpenAI-compatible API
+        llm_mode = self.registry.execution_mode("llm") if self.registry else "local"
+        use_cloud = llm_mode == "cloud" or (
+            llm_mode == "auto"
+            and self.registry is not None
+            and not self.registry.llm_server_status().get("online")
+            and self.registry.cloud_ready("llm")
+        )
+        if use_cloud:
+            backend_used = "cloud-openai"
             try:
-                for ev in self._stream_nexus_simple(sys_text, history, user_message, temperature, max_tokens):
+                for ev in self._stream_cloud(sys_text, history, user_message, temperature, max_tokens):
                     if ev["type"] == "delta":
                         full_reply.append(ev["content"])
                     yield ev
             except Exception as exc:
                 used_fallback = True
-                fallback_msg = self._offline_helper(user_message, mem_ctx, str(exc))
+                fallback_msg = self._offline_helper(user_message, mem_ctx, f"Cloud error: {exc}")
                 full_reply.append(fallback_msg)
                 yield {"type": "delta", "content": fallback_msg}
+        else:
+            status = self.registry.llm_server_status() if self.registry else {"online": True}
+            if not status.get("online"):
+                used_fallback = True
+                backend_used = "none"
+                msg = self._offline_helper(user_message, mem_ctx, status.get("error", "offline"))
+                full_reply.append(msg)
+                yield {"type": "model_required", "kind": "llm", "content": msg}
+            else:
+                try:
+                    for ev in self._stream_nexus_simple(sys_text, history, user_message, temperature, max_tokens):
+                        if ev["type"] == "delta":
+                            full_reply.append(ev["content"])
+                        yield ev
+                except Exception as exc:
+                    used_fallback = True
+                    fallback_msg = self._offline_helper(user_message, mem_ctx, str(exc))
+                    full_reply.append(fallback_msg)
+                    yield {"type": "delta", "content": fallback_msg}
 
         assistant_text = "".join(full_reply)
         thread["messages"].append(
@@ -310,21 +330,59 @@ class ChatEngine:
             "offline_fallback": used_fallback,
         }
 
+    def _stream_cloud(self, sys_text, history, user_message, temperature, max_tokens):
+        """Stream from any OpenAI-compatible Cloud API (OpenRouter, Groq, OpenAI, DeepSeek, etc.)."""
+        base = self.cfg.cloud_base_url.rstrip("/")
+        url = f"{base}/chat/completions"
+        messages = [{"role": "system", "content": sys_text}]
+        for m in history:
+            messages.append({"role": m["role"], "content": m["content"]})
+        messages.append({"role": "user", "content": user_message})
+        payload = {
+            "model": self.cfg.cloud_llm_model,
+            "messages": messages,
+            "temperature": temperature if temperature is not None else self.cfg.llm_temperature,
+            "max_tokens": max_tokens if max_tokens is not None else self.cfg.llm_max_tokens,
+            "stream": True,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "text/event-stream",
+                "Authorization": f"Bearer {self.cfg.cloud_api_key}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="ignore").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                chunk_str = line[5:].strip()
+                if chunk_str == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(chunk_str)
+                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
+                    if delta:
+                        yield {"type": "delta", "content": delta}
+                except Exception:
+                    continue
+
     def _offline_helper(self, prompt: str, mem_ctx: str, err: str) -> str:
         lines = [
-            f"⚠️ **LLM-сервер не отвечает** (`{self.cfg.llm_base_url}` — `{err}`).",
+            f"Warning: LLM server is not responding (`{self.cfg.llm_base_url}` — `{err}`).",
             "",
-            "Чату нужна **локальная LLM**. Откройте **📦 Models → ▶ Start local LLM** — Nexus Code сам запустит LM Studio-сервер "
-            "и загрузит подходящую под вашу видеокарту модель (например `qwen3-8b`). Либо укажите другой сервер в **⚙ Settings**:",
-            "- **LM Studio** → `http://127.0.0.1:1234/v1`",
-            "- **Ollama** → `http://127.0.0.1:11434/v1` (`ollama serve`)",
-            "- **llama.cpp** → `http://127.0.0.1:8080/v1`",
-            "- **OpenRouter / Groq** → облачный бесплатный tier по API-ключу",
+            "Chat requires a **Local LLM** or a **Cloud API**:",
+            "- **Local (Recommended):** Open **Models -> Start Local LLM** to launch LM Studio and load a GPU-compatible model (e.g. `qwen3-8b`).",
+            "- **Cloud:** Open **Models** or **Settings**, switch LLM routing to **Cloud**, and enter your OpenRouter / Groq / OpenAI API key.",
         ]
         if mem_ctx:
-            lines += ["", "**Найдено в локальной NexusMemory:**", mem_ctx[:1000]]
+            lines += ["", "**Retrieved from local NexusMemory:**", mem_ctx[:1000]]
         lines += [
             "",
-            "💡 При этом все остальные студии (**Code**, **Image**, **Video**, **Audio**, **3D**) полностью работают локально прямо сейчас.",
+            "All other studio modules (**Code**, **Image**, **Video**, **Voice**, **Audio**, **3D**) remain available.",
         ]
         return "\n".join(lines)

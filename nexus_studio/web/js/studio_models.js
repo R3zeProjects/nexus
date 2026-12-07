@@ -54,6 +54,24 @@ window.StudioModels = (() => {
       </div>
       <div style="padding:16px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;">
         <div class="asset-card">
+          <strong>🌐 Local vs Cloud Execution Routing (per Modality)</strong>
+          <div class="asset-meta">Choose Local (nexus-simple / nexus-image / offline models), Cloud (OpenAI-compatible API), or Auto fallback.</div>
+          <div class="grid-2" style="margin-top:8px;">
+            ${["llm","image","tts","stt","depth"].map((k) => {
+              const cur = summary.execution_modes?.[k] || "local";
+              return `<div class="row-between" style="padding:6px 8px;background:#16161b;border:1px solid var(--border);border-radius:5px">
+                <span style="font-size:12px;font-weight:600">${k.toUpperCase()}</span>
+                <select class="em-select" data-em="${k}" style="width:120px">
+                  <option value="local" ${cur==="local"?"selected":""}>Local</option>
+                  <option value="cloud" ${cur==="cloud"?"selected":""}>Cloud API</option>
+                  <option value="auto" ${cur==="auto"?"selected":""}>Auto</option>
+                </select>
+              </div>`;
+            }).join("")}
+          </div>
+        </div>
+
+        <div class="asset-card">
           <strong>✅ Detected Local Models (${models.length})</strong>
           <div class="asset-meta">Scanned: ${(summary.roots || []).join(" · ")}</div>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;" id="mod-detected-list"></div>
@@ -66,6 +84,15 @@ window.StudioModels = (() => {
         </div>
       </div>
     `;
+
+    stage.querySelectorAll(".em-select").forEach((sel) => {
+      sel.onchange = async () => {
+        await app.api("/api/config", { method: "POST", body: JSON.stringify({ execution_modes: { [sel.dataset.em]: sel.value } }) });
+        await app.refreshSystem();
+        app.toast(`${sel.dataset.em.toUpperCase()} routing set to ${sel.value.toUpperCase()}`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      };
+    });
 
     document.getElementById("mod-start-llm").onclick = async () => {
       const btn = document.getElementById("mod-start-llm");

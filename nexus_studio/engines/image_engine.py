@@ -101,10 +101,15 @@ class ImageStudioEngine:
 
         nx = None
         if not use_procedural:
-            model_dir = self._model_dir("image.generate")
-            nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
-            if nx is None:
-                raise RuntimeError(f"nexus-image could not open Z-Image-Turbo at {model_dir}")
+            req_model = self.registry.require("image.generate") if self.registry else None
+            if req_model is not None and req_model.backend == "cloud-openai-api":
+                self._generate_cloud_image(prompt, out_path, width, height)
+                engine_used = f"cloud:{self.cfg.cloud_image_model}"
+            else:
+                model_dir = req_model.path if req_model else self.cfg.image_model_dir
+                nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
+                if nx is None:
+                    raise RuntimeError(f"nexus-image could not open Z-Image-Turbo at {model_dir}")
         if nx is not None:
             kwargs: Dict[str, Any] = {
                 "size": (width, height),
@@ -226,6 +231,57 @@ class ImageStudioEngine:
             meta={"uploaded": True},
         )
         return {"ok": True, "asset": asset}
+
+    def upscale_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """2x or 4x Lanczos + UnsharpMask upscaler for any image asset."""
+        from PIL import Image, ImageFilter
+
+        t0 = time.perf_counter()
+        asset_id = params.get("asset_id") or ""
+        src = self.assets.resolve_path(asset_id)
+        if not src:
+            raise FileNotFoundError("Image asset not found")
+        factor = max(1.5, min(4.0, float(params.get("factor", 2.0))))
+        img = Image.open(src).convert("RGB")
+        nw, nh = min(4096, int(img.width * factor)), min(4096, int(img.height * factor))
+        up = img.resize((nw, nh), Image.Resampling.LANCZOS).filter(
+            ImageFilter.UnsharpMask(radius=1.4, percent=135, threshold=3)
+        )
+        out_path = self.assets.new_path("image", "png", prefix="upscale")
+        up.save(out_path, format="PNG")
+        asset = self.assets.register(
+            "image", out_path, title=f"Upscaled {nw}x{nh}",
+            meta={"source_id": asset_id, "width": nw, "height": nh, "factor": factor,
+                  "engine": "lanczos-unsharp", "elapsed_s": round(time.perf_counter() - t0, 2)},
+        )
+        return {"ok": True, "asset": asset}
+
+    def _generate_cloud_image(self, prompt: str, out_path: Path, width: int, height: int) -> None:
+        import json
+        import urllib.request
+
+        base = (self.cfg.cloud_image_url or self.cfg.cloud_base_url).rstrip("/")
+        url = f"{base}/images/generations"
+        payload = {
+            "model": self.cfg.cloud_image_model or "dall-e-3",
+            "prompt": prompt,
+            "size": f"{width}x{height}",
+            "response_format": "b64_json",
+        }
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.cfg.cloud_api_key}"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        item = (data.get("data") or [{}])[0]
+        if item.get("b64_json"):
+            out_path.write_bytes(base64.b64decode(item["b64_json"]))
+        elif item.get("url"):
+            with urllib.request.urlopen(item["url"], timeout=60) as ir:
+                out_path.write_bytes(ir.read())
+        else:
+            raise RuntimeError("Cloud image API returned no image data")
 
     # --- Pure PIL / NumPy Procedural & Filter Helpers -------------------------
 

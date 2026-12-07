@@ -116,6 +116,18 @@ window.StudioSettings = (() => {
         </div>
 
         <div class="asset-card">
+          <strong>🌐 Cloud OpenAI-Compatible API (used when a modality is set to Cloud or Auto)</strong>
+          <div class="grid-2">
+            <div><label class="field-label">Cloud Base URL</label><input type="text" id="set-cloud-url" value="${app.escapeHtml(cfg.cloud_base_url || "")}" /></div>
+            <div><label class="field-label">Cloud API Key</label><input type="password" id="set-cloud-key" value="${app.escapeHtml(cfg.cloud_api_key || "")}" placeholder="sk-... / or-..." /></div>
+          </div>
+          <div class="grid-2">
+            <div><label class="field-label">Cloud LLM Model</label><input type="text" id="set-cloud-llm" value="${app.escapeHtml(cfg.cloud_llm_model || "")}" /></div>
+            <div><label class="field-label">Cloud Image Model</label><input type="text" id="set-cloud-img" value="${app.escapeHtml(cfg.cloud_image_model || "")}" /></div>
+          </div>
+        </div>
+
+        <div class="asset-card">
           <strong>🎨 Image Studio &amp; Memory Budgets (nexus-image v0.3.0)</strong>
           <label class="field-label">Workspace Directory (Code IDE)</label>
           <input type="text" id="set-workspace" value="${app.escapeHtml(cfg.workspace_dir)}" />
@@ -170,6 +182,10 @@ window.StudioSettings = (() => {
           image_mode: document.getElementById("set-img-mode").value.trim(),
           max_vram_gb: Number(document.getElementById("set-vram").value),
           max_ram_gb: Number(document.getElementById("set-ram").value),
+          cloud_base_url: document.getElementById("set-cloud-url").value.trim(),
+          cloud_api_key: document.getElementById("set-cloud-key").value.trim(),
+          cloud_llm_model: document.getElementById("set-cloud-llm").value.trim(),
+          cloud_image_model: document.getElementById("set-cloud-img").value.trim(),
         }),
       });
       await app.refreshSystem();

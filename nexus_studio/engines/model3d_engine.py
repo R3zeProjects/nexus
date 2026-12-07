@@ -146,6 +146,88 @@ def _make_torus_knot(p: int = 2, q: int = 3, r_major: float = 0.8, r_tube: float
     return np.array(verts, dtype=np.float32), np.array(faces, dtype=np.uint32)
 
 
+def _compute_uvs(verts: np.ndarray, normals: np.ndarray, mode: str = "box") -> np.ndarray:
+    """Compute per-vertex UVs in [0, 1]^2 using box (triplanar), spherical, or planar projection."""
+    vmin = verts.min(axis=0)
+    vmax = verts.max(axis=0)
+    span = np.maximum(vmax - vmin, 1e-6)
+    norm_v = (verts - vmin) / span
+    if mode == "planar":
+        return np.stack([norm_v[:, 0], 1.0 - norm_v[:, 1]], axis=1).astype(np.float32)
+    if mode == "spherical":
+        c = verts - verts.mean(axis=0, keepdims=True)
+        r = np.maximum(np.linalg.norm(c, axis=1), 1e-6)
+        u = 0.5 + np.arctan2(c[:, 2], c[:, 0]) / (2.0 * math.pi)
+        v = 0.5 - np.arcsin(np.clip(c[:, 1] / r, -1.0, 1.0)) / math.pi
+        return np.stack([u, v], axis=1).astype(np.float32)
+    # Triplanar box projection based on dominant normal axis
+    an = np.abs(normals)
+    u = np.where((an[:, 0] >= an[:, 1]) & (an[:, 0] >= an[:, 2]), norm_v[:, 2],
+        np.where(an[:, 1] >= an[:, 2], norm_v[:, 0], norm_v[:, 0]))
+    v = np.where((an[:, 0] >= an[:, 1]) & (an[:, 0] >= an[:, 2]), 1.0 - norm_v[:, 1],
+        np.where(an[:, 1] >= an[:, 2], norm_v[:, 2], 1.0 - norm_v[:, 1]))
+    return np.stack([u, v], axis=1).astype(np.float32)
+
+
+def _laplacian_smooth(verts: np.ndarray, faces: np.ndarray, iters: int = 2, lam: float = 0.35) -> np.ndarray:
+    v = verts.astype(np.float32).copy()
+    n = len(v)
+    if n == 0 or len(faces) == 0:
+        return v
+    for _ in range(max(0, iters)):
+        acc = np.zeros_like(v)
+        cnt = np.zeros((n, 1), dtype=np.float32)
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            np.add.at(acc, faces[:, a], v[faces[:, b]])
+            np.add.at(acc, faces[:, b], v[faces[:, a]])
+            np.add.at(cnt, faces[:, a], 1.0)
+            np.add.at(cnt, faces[:, b], 1.0)
+        avg = acc / np.maximum(cnt, 1.0)
+        v = v * (1.0 - lam) + avg * lam
+    return v
+
+
+def _subdivide_mesh(verts: np.ndarray, faces: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Midpoint 1->4 triangle subdivision."""
+    v_list = verts.tolist()
+    edge_mid: Dict[Tuple[int, int], int] = {}
+
+    def mid(i: int, j: int) -> int:
+        key = (i, j) if i < j else (j, i)
+        if key not in edge_mid:
+            vi, vj = v_list[i], v_list[j]
+            edge_mid[key] = len(v_list)
+            v_list.append([(vi[0] + vj[0]) * 0.5, (vi[1] + vj[1]) * 0.5, (vi[2] + vj[2]) * 0.5])
+        return edge_mid[key]
+
+    new_f = []
+    for a, b, c in faces.tolist():
+        ab = mid(a, b)
+        bc = mid(b, c)
+        ca = mid(c, a)
+        new_f.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]])
+    return np.array(v_list, dtype=np.float32), np.array(new_f, dtype=np.uint32)
+
+
+def _voxel_remesh(verts: np.ndarray, faces: np.ndarray, voxel_size: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Uniform 3D grid vertex-clustering remesh (retopology / decimation)."""
+    vs = max(0.02, float(voxel_size))
+    keys = np.floor(verts / vs).astype(np.int32)
+    uniq_keys, inv = np.unique(keys, axis=0, return_inverse=True)
+    new_v = np.zeros((len(uniq_keys), 3), dtype=np.float32)
+    counts = np.zeros((len(uniq_keys), 1), dtype=np.float32)
+    np.add.at(new_v, inv, verts)
+    np.add.at(counts, inv, 1.0)
+    new_v /= np.maximum(counts, 1.0)
+
+    nf = inv[faces]
+    valid = (nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 2] != nf[:, 0])
+    nf = nf[valid]
+    if len(nf) == 0:
+        return verts, faces
+    return new_v.astype(np.float32), nf.astype(np.uint32)
+
+
 def _export_glb(
     path: Path,
     verts: np.ndarray,
@@ -154,8 +236,10 @@ def _export_glb(
     color_rgb: Tuple[float, float, float],
     metallic: float = 0.25,
     roughness: float = 0.45,
+    uvs: np.ndarray | None = None,
+    texture_png: bytes | None = None,
 ) -> None:
-    """Write a valid standalone binary glTF 2.0 (.glb) file with zero external dependencies."""
+    """Write a valid standalone binary glTF 2.0 (.glb) file with optional UVs and embedded PNG texture."""
     pos_bytes = verts.astype(np.float32).tobytes()
     norm_bytes = normals.astype(np.float32).tobytes()
     idx_bytes = faces.astype(np.uint32).tobytes()
@@ -164,52 +248,63 @@ def _export_glb(
         rem = len(b) % 4
         return b + (b"\x00" * (4 - rem) if rem else b"")
 
-    pos_p = pad4(pos_bytes)
-    norm_p = pad4(norm_bytes)
-    idx_p = pad4(idx_bytes)
-    bin_blob = pos_p + norm_p + idx_p
-
+    chunks: List[bytes] = [pad4(pos_bytes), pad4(norm_bytes), pad4(idx_bytes)]
+    offsets = [0, len(chunks[0]), len(chunks[0]) + len(chunks[1])]
+    buffer_views = [
+        {"buffer": 0, "byteOffset": offsets[0], "byteLength": len(pos_bytes), "target": 34962},
+        {"buffer": 0, "byteOffset": offsets[1], "byteLength": len(norm_bytes), "target": 34962},
+        {"buffer": 0, "byteOffset": offsets[2], "byteLength": len(idx_bytes), "target": 34963},
+    ]
     vmin = verts.min(axis=0).tolist()
     vmax = verts.max(axis=0).tolist()
+    accessors = [
+        {"bufferView": 0, "componentType": 5126, "count": int(len(verts)), "type": "VEC3", "min": vmin, "max": vmax},
+        {"bufferView": 1, "componentType": 5126, "count": int(len(normals)), "type": "VEC3"},
+        {"bufferView": 2, "componentType": 5125, "count": int(faces.size), "type": "SCALAR"},
+    ]
+    attrs: Dict[str, int] = {"POSITION": 0, "NORMAL": 1}
 
-    gltf = {
+    if uvs is not None and len(uvs) == len(verts):
+        uv_bytes = uvs.astype(np.float32).tobytes()
+        uv_off = sum(len(c) for c in chunks)
+        chunks.append(pad4(uv_bytes))
+        uv_bv = len(buffer_views)
+        buffer_views.append({"buffer": 0, "byteOffset": uv_off, "byteLength": len(uv_bytes), "target": 34962})
+        attrs["TEXCOORD_0"] = len(accessors)
+        accessors.append({"bufferView": uv_bv, "componentType": 5126, "count": int(len(uvs)), "type": "VEC2"})
+
+    pbr: Dict[str, Any] = {
+        "baseColorFactor": [color_rgb[0], color_rgb[1], color_rgb[2], 1.0],
+        "metallicFactor": float(metallic),
+        "roughnessFactor": float(roughness),
+    }
+    images_arr: List[Dict[str, Any]] = []
+    textures_arr: List[Dict[str, Any]] = []
+    if texture_png:
+        tex_off = sum(len(c) for c in chunks)
+        chunks.append(pad4(texture_png))
+        tex_bv = len(buffer_views)
+        buffer_views.append({"buffer": 0, "byteOffset": tex_off, "byteLength": len(texture_png)})
+        images_arr.append({"bufferView": tex_bv, "mimeType": "image/png"})
+        textures_arr.append({"source": 0})
+        pbr["baseColorFactor"] = [1.0, 1.0, 1.0, 1.0]
+        pbr["baseColorTexture"] = {"index": 0}
+
+    bin_blob = b"".join(chunks)
+    gltf: Dict[str, Any] = {
         "asset": {"version": "2.0", "generator": "Nexus Code 3D Studio"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": "NexusMesh"}],
-        "materials": [
-            {
-                "name": "NexusPBR",
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [color_rgb[0], color_rgb[1], color_rgb[2], 1.0],
-                    "metallicFactor": float(metallic),
-                    "roughnessFactor": float(roughness),
-                },
-            }
-        ],
-        "meshes": [
-            {
-                "primitives": [
-                    {
-                        "attributes": {"POSITION": 0, "NORMAL": 1},
-                        "indices": 2,
-                        "material": 0,
-                    }
-                ]
-            }
-        ],
+        "materials": [{"name": "NexusPBR", "pbrMetallicRoughness": pbr}],
+        "meshes": [{"primitives": [{"attributes": attrs, "indices": 2, "material": 0}]}],
         "buffers": [{"byteLength": len(bin_blob)}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "target": 34962},
-            {"buffer": 0, "byteOffset": len(pos_p), "byteLength": len(norm_bytes), "target": 34962},
-            {"buffer": 0, "byteOffset": len(pos_p) + len(norm_p), "byteLength": len(idx_bytes), "target": 34963},
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": int(len(verts)), "type": "VEC3", "min": vmin, "max": vmax},
-            {"bufferView": 1, "componentType": 5126, "count": int(len(normals)), "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5125, "count": int(faces.size), "type": "SCALAR"},
-        ],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
     }
+    if images_arr:
+        gltf["images"] = images_arr
+        gltf["textures"] = textures_arr
 
     json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     while len(json_bytes) % 4 != 0:
@@ -239,11 +334,14 @@ class Model3DStudioEngine:
         "torus_knot", "terrain", "vase", "robot_head", "planet",
     ]
 
+    TEXTURE_STYLES = ["scifi_panel", "brushed_metal", "stone", "wood", "cyber_grid", "crystal"]
+
     def __init__(self, cfg: StudioConfig, assets: AssetStore, registry=None) -> None:
         self.cfg = cfg
         self.assets = assets
         self.registry = registry
         self._dpt_cache: Dict[str, Any] = {}
+        self._mesh_cache: Dict[str, Dict[str, Any]] = {}
 
     def _infer_preset(self, prompt: str, explicit: str) -> str:
         if explicit and explicit != "auto" and explicit in self.PRESETS:
@@ -418,10 +516,11 @@ class Model3DStudioEngine:
 
         verts = verts * scale
         normals = _compute_normals(verts, faces)
+        uvs = _compute_uvs(verts, normals, "box")
         rgb = _hex_to_rgb(color_hex)
 
         glb_path = self.assets.new_path("model3d", "glb", prefix=f"m3d_{preset}")
-        _export_glb(glb_path, verts, faces, normals, rgb, metallic, roughness)
+        _export_glb(glb_path, verts, faces, normals, rgb, metallic, roughness, uvs=uvs)
 
         obj_path = glb_path.with_suffix(".obj")
         _export_obj(obj_path, verts, faces)
@@ -442,6 +541,10 @@ class Model3DStudioEngine:
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             },
         )
+        self._mesh_cache[asset["id"]] = {
+            "verts": verts, "faces": faces, "normals": normals, "uvs": uvs,
+            "color": color_hex, "metallic": metallic, "roughness": roughness,
+        }
         return {
             "ok": True,
             "asset": asset,
@@ -516,10 +619,11 @@ class Model3DStudioEngine:
         verts_arr = np.array(verts, dtype=np.float32)
         faces_arr = np.array(faces, dtype=np.uint32)
         normals = _compute_normals(verts_arr, faces_arr)
+        uvs = _compute_uvs(verts_arr, normals, "planar")
         rgb = _hex_to_rgb(color_hex)
 
         glb_path = self.assets.new_path("model3d", "glb", prefix="m3d_relief")
-        _export_glb(glb_path, verts_arr, faces_arr, normals, rgb, metallic, roughness)
+        _export_glb(glb_path, verts_arr, faces_arr, normals, rgb, metallic, roughness, uvs=uvs)
         obj_path = glb_path.with_suffix(".obj")
         _export_obj(obj_path, verts_arr, faces_arr)
 
@@ -527,7 +631,7 @@ class Model3DStudioEngine:
             kind="model3d",
             path=glb_path,
             title=f"3D Relief ({src_path.stem[:20]})",
-            prompt=f"Image→3D via {model.name}",
+            prompt=f"Image->3D via {model.name}",
             meta={
                 "preset": "depth_relief",
                 "source_id": asset_id,
@@ -539,6 +643,10 @@ class Model3DStudioEngine:
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             },
         )
+        self._mesh_cache[asset["id"]] = {
+            "verts": verts_arr, "faces": faces_arr, "normals": normals, "uvs": uvs,
+            "color": color_hex, "metallic": metallic, "roughness": roughness,
+        }
         return {
             "ok": True,
             "asset": asset,
@@ -551,3 +659,275 @@ class Model3DStudioEngine:
                 "roughness": roughness,
             },
         }
+
+    # --- Mesh Cache Loader (supports .obj fallback across restarts) -----------
+
+    def _load_mesh(self, asset_id: str) -> Dict[str, Any]:
+        if asset_id in self._mesh_cache:
+            return self._mesh_cache[asset_id]
+        glb = self.assets.resolve_path(asset_id)
+        if glb is None:
+            raise FileNotFoundError("3D mesh asset not found")
+        obj = glb.with_suffix(".obj")
+        if not obj.exists():
+            raise FileNotFoundError("Companion OBJ mesh not found for processing")
+        vs, fs = [], []
+        for line in obj.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("v "):
+                parts = line.split()
+                vs.append([float(parts[1]), float(parts[2]), float(parts[3])])
+            elif line.startswith("f "):
+                parts = line.split()[1:4]
+                fs.append([int(p.split("/")[0]) - 1 for p in parts])
+        verts = np.array(vs, dtype=np.float32)
+        faces = np.array(fs, dtype=np.uint32)
+        normals = _compute_normals(verts, faces)
+        uvs = _compute_uvs(verts, normals, "box")
+        item = self.assets.get(asset_id) or {}
+        meta = item.get("meta") or {}
+        entry = {
+            "verts": verts, "faces": faces, "normals": normals, "uvs": uvs,
+            "color": meta.get("color", "#38bdf8"),
+            "metallic": float(meta.get("metallic", 0.35)),
+            "roughness": float(meta.get("roughness", 0.35)),
+        }
+        self._mesh_cache[asset_id] = entry
+        return entry
+
+    # --- Remesh (Subdivide / Voxel Retopo / Smooth) ---------------------------
+
+    def remesh(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        asset_id = params.get("asset_id") or ""
+        entry = self._load_mesh(asset_id)
+        mode = (params.get("mode") or "subdivide").lower()
+        smooth_iters = max(0, min(10, int(params.get("smooth_iters", 2))))
+        voxel_size = max(0.03, min(0.5, float(params.get("voxel_size", 0.12))))
+        levels = max(1, min(2, int(params.get("levels", 1))))
+
+        verts, faces = entry["verts"].copy(), entry["faces"].copy()
+        if mode == "subdivide":
+            for _ in range(levels):
+                if len(faces) > 30000:
+                    break
+                verts, faces = _subdivide_mesh(verts, faces)
+        elif mode == "voxel":
+            verts, faces = _voxel_remesh(verts, faces, voxel_size)
+
+        if smooth_iters > 0:
+            verts = _laplacian_smooth(verts, faces, iters=smooth_iters)
+        # Re-center
+        verts = verts - verts.mean(axis=0, keepdims=True)
+        normals = _compute_normals(verts, faces)
+        uvs = _compute_uvs(verts, normals, "box")
+        rgb = _hex_to_rgb(entry["color"])
+
+        glb_path = self.assets.new_path("model3d", "glb", prefix=f"remesh_{mode}")
+        _export_glb(glb_path, verts, faces, normals, rgb, entry["metallic"], entry["roughness"], uvs=uvs)
+        obj_path = glb_path.with_suffix(".obj")
+        _export_obj(obj_path, verts, faces)
+
+        asset = self.assets.register(
+            "model3d", glb_path, title=f"Remesh ({mode})",
+            meta={
+                "source_id": asset_id, "operation": f"remesh:{mode}",
+                "vertices": int(len(verts)), "triangles": int(len(faces)),
+                "color": entry["color"], "metallic": entry["metallic"], "roughness": entry["roughness"],
+                "obj_url": f"/assets/models3d/{obj_path.name}",
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        self._mesh_cache[asset["id"]] = {
+            "verts": verts, "faces": faces, "normals": normals, "uvs": uvs,
+            "color": entry["color"], "metallic": entry["metallic"], "roughness": entry["roughness"],
+        }
+        return {
+            "ok": True, "asset": asset,
+            "preview_mesh": {
+                "vertices": np.round(verts, 4).tolist(), "faces": faces.tolist(),
+                "normals": np.round(normals, 3).tolist(), "color": entry["color"],
+            },
+        }
+
+    # --- UV Texturing (Procedural PBR or Image Asset Embedded into GLB) -------
+
+    def _synthesize_texture(self, style: str, color_hex: str, size: int = 512) -> bytes:
+        import io
+        from PIL import Image
+
+        r, g, b = [int(c * 255) for c in _hex_to_rgb(color_hex)]
+        y = np.linspace(0, 1, size, dtype=np.float32)[:, None]
+        x = np.linspace(0, 1, size, dtype=np.float32)[None, :]
+        rng = np.random.default_rng(abs(hash(f"{style}|{color_hex}")) % 2**31)
+
+        if style == "scifi_panel":
+            grid = ((np.floor(x * 8) % 2) * 0.08 + (np.floor(y * 8) % 2) * 0.08)
+            seams = ((np.abs((x * 8) % 1 - 0.5) > 0.47) | (np.abs((y * 8) % 1 - 0.5) > 0.47)).astype(np.float32)
+            glow = ((np.abs((x * 8) % 1 - 0.5) < 0.04) & (np.abs((y * 8) % 1 - 0.5) < 0.35)).astype(np.float32)
+            base = np.stack([
+                r * (0.75 + grid) * (1 - 0.65 * seams) + 40 * glow,
+                g * (0.75 + grid) * (1 - 0.65 * seams) + 210 * glow,
+                b * (0.75 + grid) * (1 - 0.65 * seams) + 255 * glow,
+            ], axis=-1)
+        elif style == "brushed_metal":
+            streaks = rng.normal(0, 14, size=(size, 1)).astype(np.float32) + 8 * np.sin(y * 120)
+            fine = rng.normal(0, 5, size=(size, size)).astype(np.float32)
+            base = np.stack([r + streaks + fine, g + streaks + fine, b + streaks + fine], axis=-1)
+        elif style == "stone":
+            n1 = np.sin(x * 18 + np.cos(y * 14) * 2.2) * 24 + np.cos(y * 28 - x * 12) * 18
+            speck = rng.normal(0, 12, size=(size, size)).astype(np.float32)
+            base = np.stack([r * 0.8 + n1 + speck, g * 0.8 + n1 + speck, b * 0.8 + n1 + speck], axis=-1)
+        elif style == "wood":
+            rings = np.sin((x * 14 + 0.35 * np.sin(y * 9)) * math.pi) * 28
+            base = np.stack([r * 0.85 + rings, g * 0.65 + rings * 0.7, b * 0.45 + rings * 0.4], axis=-1)
+        elif style == "cyber_grid":
+            gx = (np.abs((x * 16) % 1 - 0.5) > 0.44).astype(np.float32)
+            gy = (np.abs((y * 16) % 1 - 0.5) > 0.44).astype(np.float32)
+            line = np.maximum(gx, gy)
+            base = np.stack([18 + line * r, 20 + line * g, 32 + line * b], axis=-1)
+        else:  # crystal
+            facets = (np.sin(x * 16 + y * 12) * np.cos(x * 9 - y * 15)) * 45
+            base = np.stack([r + facets, g + facets * 1.1, b + facets * 1.2], axis=-1)
+
+        arr = np.clip(base, 0, 255).astype(np.uint8)
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+        return buf.getvalue()
+
+    def apply_texture(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        asset_id = params.get("asset_id") or ""
+        entry = self._load_mesh(asset_id)
+        uv_mode = (params.get("uv_mode") or "box").lower()
+        style = (params.get("style") or "scifi_panel").lower()
+        color_hex = params.get("color") or entry["color"]
+        metallic = float(params.get("metallic", entry["metallic"]))
+        roughness = float(params.get("roughness", entry["roughness"]))
+        image_asset_id = params.get("image_asset_id") or ""
+
+        verts, faces, normals = entry["verts"], entry["faces"], entry["normals"]
+        uvs = _compute_uvs(verts, normals, uv_mode)
+
+        if image_asset_id:
+            img_p = self.assets.resolve_path(image_asset_id)
+            if not img_p:
+                raise FileNotFoundError("Selected texture image not found")
+            from PIL import Image
+            import io
+
+            buf = io.BytesIO()
+            Image.open(img_p).convert("RGB").resize((512, 512)).save(buf, format="PNG")
+            tex_bytes = buf.getvalue()
+            tex_label = img_p.stem
+        else:
+            tex_bytes = self._synthesize_texture(style, color_hex, 512)
+            tex_label = style
+
+        # Save standalone albedo PNG asset too
+        tex_path = self.assets.new_path("image", "png", prefix=f"tex_{tex_label[:16]}")
+        tex_path.write_bytes(tex_bytes)
+        tex_asset = self.assets.register(
+            "image", tex_path, title=f"Albedo Texture ({tex_label})",
+            meta={"source_3d_id": asset_id, "uv_mode": uv_mode, "style": tex_label},
+        )
+
+        glb_path = self.assets.new_path("model3d", "glb", prefix=f"textured_{tex_label[:12]}")
+        _export_glb(glb_path, verts, faces, normals, _hex_to_rgb(color_hex), metallic, roughness, uvs=uvs, texture_png=tex_bytes)
+        obj_path = glb_path.with_suffix(".obj")
+        _export_obj(obj_path, verts, faces)
+
+        asset = self.assets.register(
+            "model3d", glb_path, title=f"Textured 3D ({tex_label})",
+            meta={
+                "source_id": asset_id, "operation": "texture", "uv_mode": uv_mode,
+                "texture_url": tex_asset["url"], "texture_id": tex_asset["id"],
+                "vertices": int(len(verts)), "triangles": int(len(faces)),
+                "color": color_hex, "metallic": metallic, "roughness": roughness,
+                "obj_url": f"/assets/models3d/{obj_path.name}",
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        self._mesh_cache[asset["id"]] = {
+            "verts": verts, "faces": faces, "normals": normals, "uvs": uvs,
+            "color": color_hex, "metallic": metallic, "roughness": roughness,
+        }
+        return {
+            "ok": True, "asset": asset, "texture_asset": tex_asset,
+            "preview_mesh": {
+                "vertices": np.round(verts, 4).tolist(), "faces": faces.tolist(),
+                "normals": np.round(normals, 3).tolist(), "color": color_hex,
+            },
+        }
+
+    # --- PBR Map Baking (Normal, AO, Height/Curvature, Roughness) -------------
+
+    def bake_maps(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Bake Normal, Ambient Occlusion (AO), Height/Curvature, and Roughness maps in UV space."""
+        from PIL import Image, ImageFilter
+
+        t0 = time.perf_counter()
+        asset_id = params.get("asset_id") or ""
+        entry = self._load_mesh(asset_id)
+        size = max(128, min(1024, int(params.get("resolution", 512))))
+        uv_mode = (params.get("uv_mode") or "box").lower()
+
+        verts, faces, normals = entry["verts"], entry["faces"], entry["normals"]
+        uvs = _compute_uvs(verts, normals, uv_mode)
+
+        # Compute per-vertex AO & Curvature proxy from local Laplacian displacement
+        smooth_v = _laplacian_smooth(verts, faces, iters=3, lam=0.45)
+        disp = verts - smooth_v
+        curv = np.sum(disp * normals, axis=1)  # positive = convex ridge, negative = concave crevice
+        c_span = max(float(np.percentile(np.abs(curv), 95)), 1e-4)
+        curv_norm = np.clip(0.5 + 0.5 * (curv / c_span), 0.0, 1.0)
+        ao_val = np.clip(0.55 + 0.45 * (curv / c_span) + 0.15 * normals[:, 1], 0.08, 1.0)
+
+        # Radial height
+        radii = np.linalg.norm(verts - verts.mean(axis=0, keepdims=True), axis=1)
+        r_min, r_max = float(radii.min()), float(radii.max())
+        height_val = (radii - r_min) / max(r_max - r_min, 1e-6)
+
+        # Rasterize triangle vertices + centroids onto UV grid with soft splat + dilation
+        norm_img = np.zeros((size, size, 3), dtype=np.float32)
+        norm_img[:, :, 2] = 1.0  # neutral normal (0.5, 0.5, 1.0) -> tangent blue
+        ao_img = np.full((size, size), 0.85, dtype=np.float32)
+        h_img = np.full((size, size), 0.5, dtype=np.float32)
+        rough_img = np.full((size, size), float(entry["roughness"]), dtype=np.float32)
+
+        # Sample triangle barycentric points (7 samples per triangle)
+        bary = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0.5, 0.5, 0), (0, 0.5, 0.5), (0.5, 0, 0.5), (1/3, 1/3, 1/3)]
+        u0, u1, u2 = uvs[faces[:, 0]], uvs[faces[:, 1]], uvs[faces[:, 2]]
+        n0, n1, n2 = normals[faces[:, 0]], normals[faces[:, 1]], normals[faces[:, 2]]
+        a0, a1, a2 = ao_val[faces[:, 0]], ao_val[faces[:, 1]], ao_val[faces[:, 2]]
+        h0, h1, h2 = height_val[faces[:, 0]], height_val[faces[:, 1]], height_val[faces[:, 2]]
+        c0, c1, c2 = curv_norm[faces[:, 0]], curv_norm[faces[:, 1]], curv_norm[faces[:, 2]]
+
+        for w0, w1, w2 in bary:
+            uv_s = w0 * u0 + w1 * u1 + w2 * u2
+            px = np.clip((uv_s[:, 0] * (size - 1)).astype(np.int32), 0, size - 1)
+            py = np.clip((uv_s[:, 1] * (size - 1)).astype(np.int32), 0, size - 1)
+            ns = w0 * n0 + w1 * n1 + w2 * n2
+            ns = ns / np.maximum(np.linalg.norm(ns, axis=1, keepdims=True), 1e-6)
+            norm_img[py, px] = ns * 0.5 + 0.5
+            ao_s = w0 * a0 + w1 * a1 + w2 * a2
+            ao_img[py, px] = ao_s
+            h_img[py, px] = w0 * h0 + w1 * h1 + w2 * h2
+            rough_img[py, px] = np.clip(float(entry["roughness"]) + (1.0 - ao_s) * 0.35 - (w0 * c0 + w1 * c1 + w2 * c2 - 0.5) * 0.2, 0.05, 0.98)
+
+        maps_out: Dict[str, Any] = {}
+        specs = [
+            ("normal", "Normal Map", np.clip(norm_img * 255, 0, 255).astype(np.uint8), "RGB"),
+            ("ao", "Ambient Occlusion (AO)", np.clip(ao_img * 255, 0, 255).astype(np.uint8), "L"),
+            ("height", "Height / Displacement", np.clip(h_img * 255, 0, 255).astype(np.uint8), "L"),
+            ("roughness", "Roughness Map", np.clip(rough_img * 255, 0, 255).astype(np.uint8), "L"),
+        ]
+        for key, label, arr, imode in specs:
+            im = Image.fromarray(arr, mode=imode).filter(ImageFilter.GaussianBlur(radius=1.2))
+            p = self.assets.new_path("image", "png", prefix=f"bake_{key}")
+            im.save(p, format="PNG")
+            maps_out[key] = self.assets.register(
+                "image", p, title=f"Bake: {label}",
+                meta={"source_3d_id": asset_id, "bake_type": key, "resolution": size},
+            )
+
+        return {"ok": True, "maps": maps_out, "resolution": size, "elapsed_s": round(time.perf_counter() - t0, 2)}

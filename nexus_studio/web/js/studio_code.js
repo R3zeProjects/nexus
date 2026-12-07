@@ -3,17 +3,24 @@
 window.StudioCode = (() => {
   let openTabs = []; // [{ path, name, content, dirty }]
   let activePath = "";
-  let sidebarTab = "files"; // files | search | git
+  let sidebarTab = "files"; // files | search | git | plan | test | deploy
 
   async function render({ sbTitle, sbActions, sbContent, stage }) {
     const app = window.NexusApp;
     sbTitle.textContent = "CODE WORKSPACE";
 
-    ["files", "search", "git"].forEach((t) => {
+    [
+      ["files", "📁", "Files"],
+      ["search", "🔍", "Search"],
+      ["git", "⎇", "Git"],
+      ["plan", "📋", "Plan"],
+      ["test", "🧪", "Test & Lint"],
+      ["deploy", "🚀", "Build & Deploy"],
+    ].forEach(([t, icon, title]) => {
       const b = document.createElement("button");
       b.className = `mini-btn ${sidebarTab === t ? "active" : ""}`;
-      b.textContent = t === "files" ? "📁" : t === "search" ? "🔍" : "⎇";
-      b.title = t.toUpperCase();
+      b.textContent = icon;
+      b.title = title;
       b.onclick = () => { sidebarTab = t; render({ sbTitle, sbActions, sbContent, stage }); };
       sbActions.appendChild(b);
     });
@@ -22,8 +29,14 @@ window.StudioCode = (() => {
       await renderExplorer(sbContent, stage);
     } else if (sidebarTab === "search") {
       renderSearch(sbContent, stage);
-    } else {
+    } else if (sidebarTab === "git") {
       await renderGit(sbContent);
+    } else if (sidebarTab === "plan") {
+      await renderPlan(sbContent);
+    } else if (sidebarTab === "test") {
+      renderTestLint(sbContent);
+    } else {
+      renderDeploy(sbContent);
     }
 
     renderEditorStage(stage);
@@ -128,6 +141,82 @@ window.StudioCode = (() => {
       const res = await app.api("/api/code/git/commit", { method: "POST", body: JSON.stringify({ message: msg }) });
       app.toast(res.ok ? "Git commit succeeded" : (res.stderr || "Commit failed"), res.ok ? "ok" : "err");
       app.switchMode("code");
+    };
+  }
+
+  async function renderPlan(sbContent) {
+    const app = window.NexusApp;
+    const plan = await app.api("/api/code/plan");
+    sbContent.innerHTML = `
+      <div class="field-label" style="margin-top:0">📋 ENGINEERING PLAN (PLAN.md)</div>
+      <textarea id="plan-editor" rows="14" style="font-family:var(--font-mono);font-size:11px">${app.escapeHtml(plan.content || "")}</textarea>
+      <div class="row" style="margin-top:6px">
+        <button class="btn-primary btn-sm" id="plan-save" style="flex:1">💾 Save PLAN.md</button>
+        <button class="btn-secondary btn-sm" id="plan-ai">✨ AI Plan</button>
+      </div>
+    `;
+    document.getElementById("plan-save").onclick = async () => {
+      await app.api("/api/code/plan", { method: "POST", body: JSON.stringify({ content: document.getElementById("plan-editor").value }) });
+      app.toast("Saved PLAN.md", "ok");
+    };
+    document.getElementById("plan-ai").onclick = () => app.askCopilot("Review this project and draft a concise step-by-step architecture, testing, and deployment PLAN.md.");
+  }
+
+  function renderTestLint(sbContent) {
+    const app = window.NexusApp;
+    sbContent.innerHTML = `
+      <div class="field-label" style="margin-top:0">🧪 AUTOMATED TEST RUNNER</div>
+      <input type="text" id="test-cmd" placeholder="Auto-detect (unittest / npm test)" />
+      <div class="row" style="margin-top:6px">
+        <button class="btn-primary btn-sm" id="btn-run-tests" style="flex:1">▶ Run Tests</button>
+        <button class="btn-secondary btn-sm" id="btn-run-lint">🔎 Lint</button>
+      </div>
+      <pre id="test-out" style="margin-top:8px;font-size:11px;max-height:300px;overflow:auto;background:#141417;padding:8px;border-radius:5px;white-space:pre-wrap">Ready to run tests or syntax checks.</pre>
+    `;
+    const out = document.getElementById("test-out");
+    document.getElementById("btn-run-tests").onclick = async () => {
+      out.textContent = "Running tests...";
+      const res = await app.api("/api/code/test", { method: "POST", body: JSON.stringify({ command: document.getElementById("test-cmd").value }) });
+      out.textContent = `$ ${res.command}\n${res.stdout || ""}\n${res.stderr || ""}`;
+      app.toast(res.ok ? "Tests passed!" : "Tests failed", res.ok ? "ok" : "err");
+    };
+    document.getElementById("btn-run-lint").onclick = async () => {
+      out.textContent = "Checking Python syntax...";
+      const res = await app.api("/api/code/lint", { method: "POST", body: "{}" });
+      out.textContent = res.ok
+        ? `OK: Checked ${res.checked_files} Python files — 0 syntax errors.`
+        : `Errors (${res.errors.length}):\n` + res.errors.map((e) => `${e.path}: ${e.error}`).join("\n");
+      app.toast(res.ok ? `Lint passed (${res.checked_files} files)` : "Lint found errors", res.ok ? "ok" : "err");
+    };
+  }
+
+  function renderDeploy(sbContent) {
+    const app = window.NexusApp;
+    sbContent.innerHTML = `
+      <div class="field-label" style="margin-top:0">🚀 BUILD &amp; DEPLOY</div>
+      <select id="dep-target">
+        <option value="build_wheel">Build Python Wheel (dist/)</option>
+        <option value="scaffold_docker">Scaffold Dockerfile</option>
+        <option value="scaffold_ci">Scaffold GitHub Actions CI (.yml)</option>
+        <option value="git_push">Git Push to Origin</option>
+        <option value="custom">Custom Deploy Command</option>
+      </select>
+      <input type="text" id="dep-cmd" placeholder="Custom command (optional)" style="margin-top:6px" />
+      <button class="btn-primary btn-sm" id="dep-run" style="width:100%;margin-top:8px">🚀 Execute Action</button>
+      <pre id="dep-out" style="margin-top:8px;font-size:11px;max-height:260px;overflow:auto;background:#141417;padding:8px;border-radius:5px;white-space:pre-wrap">Select a build or deploy action above.</pre>
+    `;
+    const out = document.getElementById("dep-out");
+    document.getElementById("dep-run").onclick = async () => {
+      out.textContent = "Running deploy action...";
+      const res = await app.api("/api/code/deploy", {
+        method: "POST",
+        body: JSON.stringify({
+          target: document.getElementById("dep-target").value,
+          command: document.getElementById("dep-cmd").value,
+        }),
+      });
+      out.textContent = `${res.stdout || ""}\n${res.stderr || ""}`;
+      app.toast(res.ok ? "Deploy action completed" : "Deploy action failed", res.ok ? "ok" : "err");
     };
   }
 

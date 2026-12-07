@@ -160,7 +160,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertTrue(summary["tools"]["3d.from_image"]["ready"])
 
     def test_10_voice_script_voiceover_changer_and_stt_gating(self) -> None:
-        script = "Narrator: Привет, мир! [pause 500ms]\n[breath] [speed 1.1] Тест пауз."
+        script = "Narrator: Hello world! [pause 500ms]\n[breath] [speed 1.1] Pause test."
         _, prev = self._post("/api/voice/preview_script", {"script": script})
         self.assertGreaterEqual(prev["speech_segments"], 2)
         self.assertGreaterEqual(prev["pause_ms_total"], 500)
@@ -196,6 +196,58 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertTrue(m3d["ok"])
         self.assertEqual(m3d["asset"]["meta"]["preset"], "depth_relief")
         self.assertGreater(m3d["asset"]["meta"]["triangles"], 100)
+
+    def test_12_3d_remesh_texture_and_bake(self) -> None:
+        _, base = self._post("/api/3d/generate", {"preset": "crystal", "color": "#38bdf8"})
+        base_id = base["asset"]["id"]
+        base_tris = base["asset"]["meta"]["triangles"]
+
+        # 1. Subdivide Remesh (4x triangles)
+        _, sub = self._post("/api/3d/remesh", {"asset_id": base_id, "mode": "subdivide", "levels": 1, "smooth_iters": 1})
+        self.assertTrue(sub["ok"])
+        self.assertEqual(sub["asset"]["meta"]["triangles"], base_tris * 4)
+
+        # 2. Voxel Retopo Remesh
+        _, vox = self._post("/api/3d/remesh", {"asset_id": sub["asset"]["id"], "mode": "voxel", "voxel_size": 0.18})
+        self.assertTrue(vox["ok"])
+        self.assertGreater(vox["asset"]["meta"]["triangles"], 0)
+
+        # 3. UV Texturing (embeds PNG into GLB)
+        _, tex = self._post("/api/3d/texture", {"asset_id": base_id, "uv_mode": "box", "style": "scifi_panel"})
+        self.assertTrue(tex["ok"])
+        self.assertIn("texture_url", tex["asset"]["meta"])
+
+        # 4. PBR Map Baking (Normal, AO, Height, Roughness)
+        _, baked = self._post("/api/3d/bake", {"asset_id": base_id, "resolution": 256, "uv_mode": "box"})
+        self.assertTrue(baked["ok"])
+        for k in ("normal", "ao", "height", "roughness"):
+            self.assertIn(k, baked["maps"])
+
+    def test_13_code_plan_lint_deploy_and_upscale(self) -> None:
+        _, plan = self._get("/api/code/plan")
+        self.assertIn("Engineering Plan", plan["content"])
+        _, saved = self._post("/api/code/plan", {"content": "# Plan\n- [x] Done\n"})
+        self.assertTrue(saved["ok"])
+
+        _, lint = self._post("/api/code/lint", {})
+        self.assertTrue(lint["ok"])
+        self.assertGreaterEqual(lint["checked_files"], 1)
+
+        _, dep = self._post("/api/code/deploy", {"target": "scaffold_docker"})
+        self.assertTrue(dep["ok"])
+        self.assertIn("Dockerfile", dep["stdout"])
+
+        _, img = self._post("/api/image/generate", {"prompt": "skyline", "width": 256, "height": 256, "procedural_only": True})
+        _, up = self._post("/api/image/upscale", {"asset_id": img["asset"]["id"], "factor": 2.0})
+        self.assertTrue(up["ok"])
+        self.assertEqual(up["asset"]["meta"]["width"], 512)
+
+    def test_14_local_cloud_routing_config(self) -> None:
+        _, cfg_res = self._post("/api/config", {"execution_modes": {"llm": "auto", "image": "local"}})
+        self.assertTrue(cfg_res["ok"])
+        self.assertEqual(cfg_res["config"]["execution_modes"]["llm"], "auto")
+        _, summary = self._get("/api/models")
+        self.assertEqual(summary["execution_modes"]["llm"], "auto")
 
 
 if __name__ == "__main__":

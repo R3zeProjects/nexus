@@ -234,15 +234,34 @@ class ModelRegistry:
             m.backend = c.backend
 
     def _scan_lmstudio(self, found: List[LocalModel]) -> None:
-        if not LMS_EXE.exists():
+        items = []
+        if LMS_EXE.exists():
+            try:
+                proc = subprocess.run([str(LMS_EXE), "ls", "--json"], capture_output=True, text=True, timeout=6,
+                                      encoding="utf-8", errors="replace")
+                start = proc.stdout.find("[")
+                items = json.loads(proc.stdout[start:]) if start >= 0 else []
+            except Exception:
+                items = []
+        if not items:
+            # Fast zero-latency fallback: scan ~/.lmstudio/models directly for GGUF files
+            lm_dir = Path.home() / ".lmstudio" / "models"
+            if lm_dir.is_dir():
+                for g in list(lm_dir.rglob("*.gguf"))[:20]:
+                    if "mmproj" in g.name.lower() or "embed" in g.name.lower():
+                        continue
+                    size = round(g.stat().st_size / (1024 ** 3), 2)
+                    key = g.stem.lower()
+                    m = LocalModel(
+                        id=f"lms:{key}", kind="llm", name=g.stem, path=str(g), size_gb=size,
+                        backend="nexus-simple+lmstudio", min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0,
+                        extra={"model_key": key},
+                    )
+                    if "qwen3-8b" in key:
+                        self._apply_catalog(m, "qwen3-8b")
+                        m.min_vram_gb = 6.0
+                    found.append(m)
             return
-        try:
-            proc = subprocess.run([str(LMS_EXE), "ls", "--json"], capture_output=True, text=True, timeout=25,
-                                  encoding="utf-8", errors="replace")
-            start = proc.stdout.find("[")
-            items = json.loads(proc.stdout[start:]) if start >= 0 else []
-        except Exception:
-            items = []
         for it in items:
             if it.get("type") != "llm":
                 continue
@@ -413,25 +432,57 @@ class ModelRegistry:
             fits.sort(key=lambda m: (not m.commercial_ok, m.size_gb))
         return fits[0]
 
+    def execution_mode(self, kind: str) -> str:
+        return (getattr(self.cfg, "execution_modes", None) or {}).get(kind, "local")
+
+    def cloud_ready(self, kind: str) -> bool:
+        key = bool(getattr(self.cfg, "cloud_api_key", ""))
+        if kind == "llm":
+            return bool(getattr(self.cfg, "cloud_base_url", "")) and key
+        if kind == "image":
+            return bool(getattr(self.cfg, "cloud_image_url", "") or getattr(self.cfg, "cloud_base_url", "")) and key
+        if kind in ("tts", "stt"):
+            return bool(getattr(self.cfg, "cloud_audio_url", "") or getattr(self.cfg, "cloud_base_url", "")) and key
+        return False
+
     def require(self, tool: str) -> Optional[LocalModel]:
         req = TOOL_REQUIREMENTS.get(tool, {})
         kind = req.get("kind", "")
         if not kind:
             return None
+        mode = self.execution_mode(kind)
+        if mode == "cloud":
+            if self.cloud_ready(kind):
+                return LocalModel(
+                    id=f"cloud:{kind}", kind=kind, name=f"Cloud API ({kind.upper()})",
+                    path=getattr(self.cfg, "cloud_base_url", ""), size_gb=0.0,
+                    backend="cloud-openai-api", license="Provider API", commercial_ok=True, fits=True,
+                )
+            raise ModelRequiredError(
+                tool, kind,
+                f"'{req.get('label', tool)}' is set to CLOUD mode, but Cloud API URL/Key is not configured. "
+                "Open Models or Settings to enter your API key, or switch to Local mode.",
+            )
         m = self.selected(kind)
+        if m is None and mode == "auto" and self.cloud_ready(kind):
+            return LocalModel(
+                id=f"cloud:{kind}", kind=kind, name=f"Cloud API ({kind.upper()})",
+                path=getattr(self.cfg, "cloud_base_url", ""), size_gb=0.0,
+                backend="cloud-openai-api", license="Provider API", commercial_ok=True, fits=True,
+            )
         if m is None:
             all_k = self.by_kind(kind)
             recs = [c.name for c in CATALOG if c.kind == kind]
             if all_k:
                 why = "; ".join(f"{x.name}: {x.fit_reason}" for x in all_k[:3])
-                msg = f"«{req.get('label', tool)}» requires a suitable local {kind.upper()} model. Found but unsuitable → {why}."
+                msg = f"'{req.get('label', tool)}' requires a suitable local {kind.upper()} model. Found but unsuitable: {why}."
             else:
-                msg = (f"«{req.get('label', tool)}» requires a local {kind.upper()} model. None found. "
-                       f"Recommended: {', '.join(recs)}. Open 📦 Models to download or point to a folder.")
+                msg = (f"'{req.get('label', tool)}' requires a local {kind.upper()} model. None found. "
+                       f"Recommended: {', '.join(recs)}. Open Models to download or switch to Cloud mode.")
             raise ModelRequiredError(tool, kind, msg)
         if m.backend == "piper" and not self.piper_available():
             raise ModelRequiredError(tool, kind, "Piper voice found but the Piper engine is missing: run `pip install piper-tts` "
-                                                 "or select a transformers-VITS voice in 📦 Models.")
+                                                 "or select a transformers-VITS voice in Models.")
         return m
 
     def tool_status(self) -> Dict[str, Any]:
@@ -538,6 +589,8 @@ class ModelRegistry:
             "catalog": [asdict(c) for c in CATALOG],
             "tools": self.tool_status(),
             "selected": {k: (self.selected(k).id if self.selected(k) else "") for k in ("llm", "image", "video", "depth", "tts", "stt")},
+            "execution_modes": dict(getattr(self.cfg, "execution_modes", {}) or {}),
+            "cloud_ready": {k: self.cloud_ready(k) for k in ("llm", "image", "tts", "stt")},
             "downloads": self.downloads,
             "llm_server": self.llm_server_status(),
             "engines": {"piper": self.piper_available(), "lms": LMS_EXE.exists()},

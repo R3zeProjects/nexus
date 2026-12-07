@@ -1,12 +1,20 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.1.1** · **MIT License (100% Free for Commercial Use)** · Python 3.10+
+**Version 0.1.2** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, automatically discovers and validates local models (`LM Studio`, `G:\mdels`, HuggingFace Hub), and gates each tool on suitable local models.
+**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, supports seamless **Local + Cloud** model routing per modality, and provides dedicated pro tools across Chat, Code, Image, Video, Voice, Audio, and 3D.
 
 ---
 
-## What's new in 0.1.1
+## What's new in 0.1.2
+
+- **3D Remesh, UV Texturing & PBR Map Baking (`🧊 3D`):**
+  - **Remesh:** Subdivide (1→4 midpoint split), Voxel Retopo (spatial vertex clustering), and Laplacian Smooth.
+  - **UV Texturing:** Triplanar Box / Spherical / Planar auto-UV unwrap, 6 procedural PBR styles (*Sci-Fi Panel, Brushed Metal, Stone, Wood, Cyber Grid, Crystal*) or Image Studio asset binding, embedded directly inside binary **`.glb` (glTF 2.0)**.
+  - **PBR Map Baking:** Bakes **Normal**, **Ambient Occlusion (AO)**, **Height / Displacement**, and **Roughness** maps in UV space (`256px` / `512px` / `1024px` PNGs).
+- **Engineering Workflow Tools (`</> Code`):** Built-in **📋 Plan (`PLAN.md`)**, **🧪 Automated Test Runner** (`unittest` / `npm test`), **🔎 Python Syntax Lint**, and **🚀 Build & Deploy** (wheel build, `Dockerfile` & GitHub Actions CI scaffolding, `git push`, custom deploy command).
+- **Local + Cloud Model Routing (`📦 Models` & `⚙ Settings`):** Switch each modality (`LLM`, `Image`, `TTS`, `STT`, `Depth`) independently between **Local**, **Cloud API** (OpenAI-compatible), or **Auto** fallback, plus 2× Lanczos-Unsharp **Image Upscaler**.
+- **100% English UI & Codebase.**
 
 - **`nexus-simple` + `nexus-image` default backends:** Chat streams via `nexus_simple.runtimes.local_llm.LocalLLMClient` + `NexusMemory`; Image generation, inpaint, and multi-shot video keyframes default directly to `nexus-image` (`Z-Image-Turbo`).
 - **Local Model Registry & Tool Gating (`📦 Models`):** Scans local model roots (`LM Studio`, `G:\mdels`, HuggingFace cache), checks VRAM/RAM hardware fit, blocks tools when a required model is missing (`HTTP 409 model_required`), includes 1-click **▶ Start Local LLM** (`lms` CLI), and downloads missing open models directly from HuggingFace Hub.

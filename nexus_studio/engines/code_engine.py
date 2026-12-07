@@ -233,3 +233,92 @@ class CodeEngine:
         safe_msg = message.replace('"', '\\"')
         res = self.run_command(f'git add -A; git commit -m "{safe_msg}"', timeout=20)
         return res
+
+    # --- Project Planning, Test Runner, Lint & Deploy -------------------------
+
+    def get_plan(self) -> Dict[str, Any]:
+        plan_file = self.root / "PLAN.md"
+        if plan_file.exists():
+            return {"exists": True, "path": "PLAN.md", "content": plan_file.read_text(encoding="utf-8", errors="replace")}
+        template = (
+            f"# {self.root.name} — Engineering Plan\n\n"
+            "## Goals\n- [ ] Define core milestones\n- [ ] Implement features\n\n"
+            "## Verification & Testing\n- [ ] Unit tests passing\n- [ ] Lint & static checks clean\n\n"
+            "## Deployment\n- [ ] Build package / container\n- [ ] Release tag & push\n"
+        )
+        return {"exists": False, "path": "PLAN.md", "content": template}
+
+    def save_plan(self, content: str) -> Dict[str, Any]:
+        return self.write_file("PLAN.md", content)
+
+    def run_tests(self, command: str = "") -> Dict[str, Any]:
+        """Auto-detect and run Python unittest/pytest or Node npm test."""
+        cmd = (command or "").strip()
+        if not cmd:
+            if (self.root / "tests").is_dir():
+                cmd = "python -m unittest discover -s tests -v"
+            elif (self.root / "package.json").is_file():
+                cmd = "npm test"
+            else:
+                cmd = "python -m unittest discover -v"
+        res = self.run_command(cmd, timeout=90)
+        res["command"] = cmd
+        return res
+
+    def run_lint(self) -> Dict[str, Any]:
+        """Fast static syntax & compile check across Python files in the workspace."""
+        import py_compile
+
+        checked = 0
+        errors: List[Dict[str, str]] = []
+        for dirpath, dirnames, filenames in os.walk(self.root):
+            dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+            for fn in filenames:
+                if not fn.endswith(".py"):
+                    continue
+                p = Path(dirpath) / fn
+                checked += 1
+                try:
+                    py_compile.compile(str(p), doraise=True)
+                except py_compile.PyCompileError as exc:
+                    errors.append({"path": p.relative_to(self.root).as_posix(), "error": str(exc.msg)})
+        return {"ok": len(errors) == 0, "checked_files": checked, "errors": errors}
+
+    def run_deploy(self, target: str = "build_wheel", custom_cmd: str = "") -> Dict[str, Any]:
+        """Run build/deploy actions or scaffold deployment configs (Dockerfile / GitHub Actions)."""
+        if target == "scaffold_docker":
+            dockerfile = (
+                "FROM python:3.12-slim\n"
+                "WORKDIR /app\n"
+                "COPY . /app\n"
+                "RUN pip install --no-cache-dir -e .\n"
+                "EXPOSE 8765\n"
+                'CMD ["python", "-m", "nexus_studio", "--host", "0.0.0.0", "--no-browser"]\n'
+            )
+            res = self.write_file("Dockerfile", dockerfile)
+            return {"ok": True, "action": "scaffold_docker", "stdout": f"Created {res['path']} ({res['size']} bytes)", "stderr": ""}
+        if target == "scaffold_ci":
+            ci = (
+                "name: CI\n"
+                "on: [push, pull_request]\n"
+                "jobs:\n"
+                "  test:\n"
+                "    runs-on: ubuntu-latest\n"
+                "    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - uses: actions/setup-python@v5\n"
+                "        with:\n"
+                "          python-version: '3.12'\n"
+                "      - run: python -m unittest discover -s tests -v\n"
+            )
+            res = self.write_file(".github/workflows/ci.yml", ci)
+            return {"ok": True, "action": "scaffold_ci", "stdout": f"Created {res['path']} ({res['size']} bytes)", "stderr": ""}
+        if target == "git_push":
+            cmd = "git push"
+        elif target == "custom" and custom_cmd.strip():
+            cmd = custom_cmd.strip()
+        else:
+            cmd = "python -m pip wheel --no-deps -w dist ."
+        res = self.run_command(cmd, timeout=120)
+        res["command"] = cmd
+        return res

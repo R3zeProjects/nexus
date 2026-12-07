@@ -51,6 +51,26 @@ class StudioConfig:
     image_backend: str = "nexus-image"
     llm_disable_thinking: bool = True
 
+    # Local vs Cloud execution routing per modality: "local" (default) | "cloud" | "auto"
+    execution_modes: Dict[str, str] = field(
+        default_factory=lambda: {
+            "llm": "local",
+            "image": "local",
+            "video": "local",
+            "tts": "local",
+            "stt": "local",
+            "depth": "local",
+        }
+    )
+    cloud_base_url: str = "https://openrouter.ai/api/v1"
+    cloud_api_key: str = ""
+    cloud_llm_model: str = "qwen/qwen-2.5-coder-32b-instruct:free"
+    cloud_image_url: str = ""
+    cloud_image_model: str = "dall-e-3"
+    cloud_audio_url: str = ""
+    cloud_tts_model: str = "tts-1"
+    cloud_stt_model: str = "whisper-1"
+
     # Local model management
     model_roots: List[str] = field(default_factory=lambda: ["G:/mdels"])
     models_download_dir: str = ""
@@ -139,6 +159,12 @@ class StudioConfig:
                     merged = dict(self.selected_models)
                     merged.update({kk: str(vv) for kk, vv in v.items()})
                     v = merged
+                elif k == "execution_modes" and isinstance(v, dict):
+                    merged_em = dict(self.execution_modes)
+                    for kk, vv in v.items():
+                        if str(vv) in ("local", "cloud", "auto"):
+                            merged_em[kk] = str(vv)
+                    v = merged_em
                 setattr(self, k, v)
         self.save()
         return asdict(self)

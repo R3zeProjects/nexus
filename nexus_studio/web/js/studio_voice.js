@@ -132,10 +132,10 @@ window.StudioVoice = (() => {
               <button class="mini-btn" data-ins="\nHero: ">+ Speaker</button>
               <button class="btn-secondary btn-sm" id="vo-preview-btn">🔍 Preview Timing</button>
             </div>
-            <textarea id="vo-script" rows="7" style="font-family:var(--font-mono);font-size:13px;line-height:1.5">Narrator: Добро пожаловать в Nexus Code. [pause 600ms]
-[breath] Это студия нейронной озвучки с паузами, дыханием и субтитрами. [pause 900ms]
+            <textarea id="vo-script" rows="7" style="font-family:var(--font-mono);font-size:13px;line-height:1.5">Narrator: Welcome to Nexus Code. [pause 600ms]
+[breath] This is the neural voiceover studio with pauses, breathing, multi-speaker cues, and timed subtitles. [pause 900ms]
 
-[speed 1.1] Готово к работе с локальными моделями!</textarea>
+[speed 1.1] Ready to run on local or cloud models!</textarea>
             ${currentAsset ? `<div class="asset-card">
               <div class="row-between"><strong>${app.escapeHtml(currentAsset.title)}</strong><span class="asset-meta">${currentAsset.meta?.duration_s || ""}s · ${(currentAsset.meta?.voices || []).join(", ")}</span></div>
               <audio controls src="${currentAsset.url}" style="width:100%"></audio>

@@ -119,6 +119,7 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                             "audio_sfx": ctx.audio.SFX_TYPES,
                             "voice_presets": {k: v["label"] for k, v in VOICE_PRESETS.items()},
                             "model3d_presets": ctx.model3d.PRESETS,
+                            "model3d_textures": ctx.model3d.TEXTURE_STYLES,
                             "models_summary": ctx.registry.summary(force=False),
                         }
                     )
@@ -148,6 +149,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(ctx.code.git_status())
                 if path == "/api/code/git/diff":
                     return self._send_json(ctx.code.git_diff(qs.get("path", "")))
+                if path == "/api/code/plan":
+                    return self._send_json(ctx.code.get_plan())
                 if path == "/api/image/cache":
                     return self._send_json(ctx.image.cache_stats())
                 if path == "/api/assets":
@@ -227,12 +230,22 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(ctx.code.run_command(body.get("command", ""), int(body.get("timeout", 45))))
                 if path == "/api/code/git/commit":
                     return self._send_json(ctx.code.git_commit(body.get("message", "")))
+                if path == "/api/code/plan":
+                    return self._send_json(ctx.code.save_plan(body.get("content", "")))
+                if path == "/api/code/test":
+                    return self._send_json(ctx.code.run_tests(body.get("command", "")))
+                if path == "/api/code/lint":
+                    return self._send_json(ctx.code.run_lint())
+                if path == "/api/code/deploy":
+                    return self._send_json(ctx.code.run_deploy(body.get("target", "build_wheel"), body.get("command", "")))
 
                 # Image Studio
                 if path == "/api/image/generate":
                     return self._send_json(ctx.image.generate(body))
                 if path == "/api/image/edit":
                     return self._send_json(ctx.image.edit_image(body))
+                if path == "/api/image/upscale":
+                    return self._send_json(ctx.image.upscale_image(body))
                 if path == "/api/image/upload":
                     return self._send_json(ctx.image.upload_image(body.get("data_url", ""), body.get("filename", "upload.png")))
                 if path == "/api/image/cache/prune":
@@ -287,6 +300,12 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(ctx.model3d.generate(body))
                 if path == "/api/3d/from_image":
                     return self._send_json(ctx.model3d.generate_from_image(body))
+                if path == "/api/3d/remesh":
+                    return self._send_json(ctx.model3d.remesh(body))
+                if path == "/api/3d/texture":
+                    return self._send_json(ctx.model3d.apply_texture(body))
+                if path == "/api/3d/bake":
+                    return self._send_json(ctx.model3d.bake_maps(body))
 
                 # Assets
                 if path == "/api/assets/delete":

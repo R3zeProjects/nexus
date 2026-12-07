@@ -430,9 +430,39 @@ class VoiceStudioEngine:
         finally:
             tmp.unlink(missing_ok=True)
 
+    def _synth_cloud_tts(self, text: str, speed: float) -> Tuple[np.ndarray, int]:
+        import json
+        import urllib.request
+
+        base = (self.cfg.cloud_audio_url or self.cfg.cloud_base_url).rstrip("/")
+        url = f"{base}/audio/speech"
+        payload = {
+            "model": self.cfg.cloud_tts_model or "tts-1",
+            "voice": "alloy",
+            "input": text,
+            "speed": float(speed),
+            "response_format": "wav",
+        }
+        req = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.cfg.cloud_api_key}"},
+        )
+        fd, tmp_s = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        tmp = Path(tmp_s)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                tmp.write_bytes(resp.read())
+            left, _r, sr = _read_wav(tmp)
+            return left, sr
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def _synth(self, voice, text: str, speed: float) -> np.ndarray:
         if voice is None:
             wav, sr = self._synth_sapi(text, speed)
+        elif voice.backend == "cloud-openai-api":
+            wav, sr = self._synth_cloud_tts(text, speed)
         elif voice.backend == "transformers-vits":
             wav, sr = self._synth_vits(voice.path, text, speed)
         elif voice.backend == "piper":
