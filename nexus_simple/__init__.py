@@ -70,7 +70,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",

@@ -326,6 +326,36 @@ class PackedLayersTests(unittest.TestCase):
         register_codec("demo_q", lambda w: w, lambda w: w)
         self.assertIn("demo_q", list_codecs())
 
+    def test_v022_fuse_fp8_qkv(self):
+        from nexus_simple.runtimes.packed_layers import FusedFP8QKVSlot, fuse_fp8_qkv
+
+        class _Attn(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.to_q = nn.Linear(128, 128, bias=True)
+                self.to_k = nn.Linear(128, 128, bias=True)
+                self.to_v = nn.Linear(128, 128, bias=True)
+
+            def forward(self, x):
+                return self.to_q(x) + self.to_k(x) + self.to_v(x)
+
+        torch.manual_seed(22)
+        m = _Attn().eval()
+        x = torch.randn(16, 128)
+        with torch.no_grad():
+            ref = m(x)
+        pack_module(m, bits=8, scheme="fp8", min_numel=128)
+        fused = fuse_fp8_qkv(m)
+        if hasattr(torch, "float8_e4m3fn"):
+            self.assertEqual(fused, 1)
+            self.assertIsInstance(m.to_q, FusedFP8QKVSlot)
+            self.assertIsInstance(m.to_k, FusedFP8QKVSlot)
+            self.assertIsInstance(m.to_v, FusedFP8QKVSlot)
+        with torch.no_grad():
+            out = m(x)
+        cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.995)
+
         mod = nn.Sequential(nn.Linear(128, 128))
         pack(mod, "fp8", min_numel=128)
         self.assertIsInstance(mod[0], PackedLinear)
@@ -396,6 +426,36 @@ class PackedLayersTests(unittest.TestCase):
         # 4. Extensible codec registry
         register_codec("demo_q", lambda w: w, lambda w: w)
         self.assertIn("demo_q", list_codecs())
+
+    def test_v022_fuse_fp8_qkv(self):
+        from nexus_simple.runtimes.packed_layers import FusedFP8QKVSlot, fuse_fp8_qkv
+
+        class _Attn(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.to_q = nn.Linear(128, 128, bias=True)
+                self.to_k = nn.Linear(128, 128, bias=True)
+                self.to_v = nn.Linear(128, 128, bias=True)
+
+            def forward(self, x):
+                return self.to_q(x) + self.to_k(x) + self.to_v(x)
+
+        torch.manual_seed(22)
+        m = _Attn().eval()
+        x = torch.randn(16, 128)
+        with torch.no_grad():
+            ref = m(x)
+        pack_module(m, bits=8, scheme="fp8", min_numel=128)
+        fused = fuse_fp8_qkv(m)
+        if hasattr(torch, "float8_e4m3fn"):
+            self.assertEqual(fused, 1)
+            self.assertIsInstance(m.to_q, FusedFP8QKVSlot)
+            self.assertIsInstance(m.to_k, FusedFP8QKVSlot)
+            self.assertIsInstance(m.to_v, FusedFP8QKVSlot)
+        with torch.no_grad():
+            out = m(x)
+        cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.995)
 
 
 if __name__ == "__main__":

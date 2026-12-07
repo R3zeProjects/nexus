@@ -1404,6 +1404,112 @@ def fuse_fp8_swiglu(module: nn.Module) -> int:
     return fused
 
 
+class _FusedFP8QKVShared(nn.Module):
+    """Shared 3x-wide FP8 PackedLinear backing fused to_q/to_k/to_v attention projections."""
+
+    def __init__(self, qkv: PackedLinear, dim: int) -> None:
+        super().__init__()
+        self.qkv = qkv
+        self.dim = int(dim)
+        self._last_x: torch.Tensor | None = None
+        self._last_k: torch.Tensor | None = None
+        self._last_v: torch.Tensor | None = None
+
+    def run_slot(self, slot: int, x: torch.Tensor) -> torch.Tensor:
+        if slot == 0:
+            out = self.qkv(x)
+            q, k, v = out.split(self.dim, dim=-1)
+            self._last_x = x
+            self._last_k = k
+            self._last_v = v
+            return q
+        if slot == 1 and self._last_x is x and self._last_k is not None:
+            k = self._last_k
+            self._last_k = None
+            return k
+        if slot == 2 and self._last_x is x and self._last_v is not None:
+            v = self._last_v
+            self._last_x = None
+            self._last_v = None
+            return v
+        # Fallback for cross-attention or out-of-order calls
+        out = self.qkv(x)
+        return out.split(self.dim, dim=-1)[slot]
+
+
+class FusedFP8QKVSlot(nn.Module):
+    """Lightweight proxy slot replacing to_q / to_k / to_v with 1 shared FP8 QKV GEMM."""
+
+    def __init__(self, shared: _FusedFP8QKVShared, slot: int, *, own_shared: bool = False) -> None:
+        super().__init__()
+        self.slot = int(slot)
+        self.in_features = shared.qkv.in_features
+        self.out_features = shared.dim
+        if own_shared:
+            self._shared = shared
+        else:
+            # Non-module reference avoids duplicating parameters/buffers in state_dict()
+            object.__setattr__(self, "_shared", shared)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self._shared.run_slot(self.slot, x)
+
+
+def fuse_fp8_qkv(module: nn.Module) -> int:
+    """In-place fuse FP8 attention projections (to_q, to_k, to_v) into 1 shared FP8 GEMM (zero extra VRAM)."""
+    fused = 0
+    for child in list(module.modules()):
+        tq = getattr(child, "to_q", None)
+        tk = getattr(child, "to_k", None)
+        tv = getattr(child, "to_v", None)
+        if (
+            isinstance(tq, PackedLinear)
+            and isinstance(tk, PackedLinear)
+            and isinstance(tv, PackedLinear)
+            and tq.scheme == "fp8"
+            and tk.scheme == "fp8"
+            and tv.scheme == "fp8"
+            and tq.in_features == tk.in_features == tv.in_features
+            and tq.out_features == tk.out_features == tv.out_features
+            and (tq.bias is None) == (tk.bias is None) == (tv.bias is None)
+            and hasattr(torch, "float8_e4m3fn")
+        ):
+            sq = float(tq.scale.item())
+            sk = float(tk.scale.item())
+            sv = float(tv.scale.item())
+            ratio = max(sq, sk, sv) / max(min(sq, sk, sv), 1e-12)
+            if ratio <= 2.5:
+                dev = tq.qweight.device
+                wq = tq.qweight.view(torch.float8_e4m3fn).to(torch.float32) * sq
+                wk = tk.qweight.view(torch.float8_e4m3fn).to(torch.float32) * sk
+                wv = tv.qweight.view(torch.float8_e4m3fn).to(torch.float32) * sv
+                wqkv = torch.cat((wq, wk, wv), dim=0)
+                w_amax = wqkv.abs().amax().clamp_min(1e-12)
+                sqkv = (w_amax / 448.0).reshape(1, 1).to(torch.float32)
+                qqkv = torch.clamp(wqkv / sqkv, -448.0, 448.0).to(torch.float8_e4m3fn).view(torch.uint8)
+                has_bias = tq.bias is not None
+                qkv_mod = PackedLinear(
+                    tq.in_features,
+                    tq.out_features * 3,
+                    bits=8,
+                    bias=has_bias,
+                    scheme="fp8",
+                    fp8_compute=True,
+                ).to(dev)
+                qkv_mod.qweight.copy_(qqkv)
+                qkv_mod.scale.copy_(sqkv.to(dev))
+                if has_bias and tq.bias is not None and tk.bias is not None and tv.bias is not None:
+                    bcat = torch.cat((tq.bias.detach(), tk.bias.detach(), tv.bias.detach()), dim=0)
+                    qkv_mod.register_buffer("bias", bcat.to(dev))
+                shared = _FusedFP8QKVShared(qkv_mod, tq.out_features)
+                child.to_q = FusedFP8QKVSlot(shared, 0, own_shared=True)
+                child.to_k = FusedFP8QKVSlot(shared, 1, own_shared=False)
+                child.to_v = FusedFP8QKVSlot(shared, 2, own_shared=False)
+                del wq, wk, wv, wqkv, qqkv, tq, tk, tv
+                fused += 1
+    return fused
+
+
 def pin_module_tensors(module: nn.Module) -> nn.Module:
     """Move all parameters & buffers of ``module`` to pinned CPU RAM for max-speed async PCIe DMA streaming."""
     module.to("cpu")
