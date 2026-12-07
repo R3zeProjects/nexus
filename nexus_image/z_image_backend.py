@@ -645,10 +645,12 @@ class HeavyZImageSession:
             )
             self.transformer = empty_tr.eval()
             fused_swiglu = 0
+            fused_qkv = 0
             if (self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8") and not zero_copy_ram:
-                from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
+                from nexus_simple.runtimes.packed_layers import fuse_fp8_qkv, fuse_fp8_swiglu
 
                 fused_swiglu = fuse_fp8_swiglu(self.transformer)
+                fused_qkv = fuse_fp8_qkv(self.transformer)
             if stream_mode:
                 from nexus_simple.runtimes.packed_layers import pin_module_tensors
 
@@ -679,6 +681,7 @@ class HeavyZImageSession:
                 "slab_path": str(slab_p),
                 "packed_bytes": slab_stats["packed_bytes"],
                 "fused_swiglu": fused_swiglu,
+                "fused_qkv": fused_qkv,
                 "load_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "ssd_to_ram_ms": slab_stats["ssd_to_ram_ms"],
                 "ram_to_vram_ms": slab_stats["ram_to_vram_ms"],

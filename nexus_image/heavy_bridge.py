@@ -408,21 +408,28 @@ def load_packed_module_slab(
     bus_ms_sum = 0.0
     if use_pinned_bus and t_dev.startswith("cuda"):
         streamer = PinnedBusStreamer(device=t_dev, chunk_bytes=int(io_chunk_bytes))
+        bytes_since_trim = 0
         with MappedSlab(slab_p, prefetch=False) as slab:
             for name in slab.keys():
                 t_io0 = time.perf_counter()
                 arr = slab.view_numpy(name, copy=False)
                 cpu_t = _stored_tensor_to_torch(arr, tensor_dtypes[name], copy=False)
+                nbytes = cpu_t.numel() * cpu_t.element_size()
                 del arr
                 io_ms_sum += (time.perf_counter() - t_io0) * 1000.0
                 t_bus0 = time.perf_counter()
-                if cpu_t.numel() * cpu_t.element_size() >= 1_048_576 and streamer.use_pinned:
+                if nbytes >= 1_048_576 and streamer.use_pinned:
                     dev_t = streamer.stage_pinned(cpu_t).to(t_dev, non_blocking=True)
                 else:
                     dev_t = cpu_t.to(t_dev)
                 del cpu_t
                 bus_ms_sum += (time.perf_counter() - t_bus0) * 1000.0
                 _assign_state_tensor(empty_module, name, dev_t)
+                bytes_since_trim += nbytes
+                if bytes_since_trim >= 512 * 1024 * 1024:
+                    torch.cuda.synchronize()
+                    _trim_process_ram()
+                    bytes_since_trim = 0
         torch.cuda.synchronize()
         del streamer
         _trim_process_ram()
