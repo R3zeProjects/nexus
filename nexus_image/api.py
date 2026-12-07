@@ -98,6 +98,7 @@ class NexusImage:
         self,
         profile: str = "zero",
         *,
+        spec: str | None = None,
         mode: str = "default",
         model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
@@ -109,14 +110,15 @@ class NexusImage:
         self.use_slab_cache = bool(use_slab_cache)
         self.mode_name = str(mode)
         self.overrides = dict(overrides)
-        if str(profile).strip().lower() == "auto":
+        eff_spec = spec if spec is not None else profile
+        if str(eff_spec).strip().lower() == "auto":
             from nexus_simple.runtimes.packed_layers import auto_profile
 
             self.config = auto_profile(**overrides)
             self.profile_name = self.config.name
         else:
-            self.profile_name = str(profile)
-            self.config = resolve_resource_profile(profile, **overrides)
+            self.config = resolve_resource_profile(eff_spec, **overrides)
+            self.profile_name = str(eff_spec)
         self.mode_preset = resolve_image_mode(mode)
 
     def hardware(self) -> dict[str, Any]:
@@ -292,6 +294,7 @@ def draw(
     output: str | Path,
     *,
     profile: str = "zero",
+    spec: str | None = None,
     mode: str = "default",
     base_ref: str | Path | Any | None = None,
     refs: str | Path | Sequence[str | Path | Any] | None = None,
@@ -306,8 +309,8 @@ def draw(
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     **overrides: Any,
 ) -> dict[str, Any]:
-    """One-line image generation with task modes, resource profiles, and multi-reference support."""
-    return NexusImage(profile, mode=mode, model_dir=model_dir, cache_dir=cache_dir, **overrides).draw(
+    """One-line image generation with v0.2.0 compact ``spec`` DSL, task modes, and multi-reference support."""
+    return NexusImage(profile, spec=spec, mode=mode, model_dir=model_dir, cache_dir=cache_dir, **overrides).draw(
         prompt,
         output,
         base_ref=base_ref,

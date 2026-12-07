@@ -75,13 +75,15 @@ from .video_pro import render_video_pro
 from .z_image_backend import (
     DEFAULT_Z_IMAGE_DIR,
     HeavyZImageSession,
+    POST_HOOKS,
     find_cuda_python,
     generate_with_z_image_turbo,
     get_heavy_zimage_session,
     has_inprocess_diffusers_cuda,
+    register_post_hook,
 )
 
-__version__ = "0.1.11"
+__version__ = "0.2.0"
 
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",

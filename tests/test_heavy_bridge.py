@@ -418,6 +418,24 @@ class HeavyBridgeTests(unittest.TestCase):
         self.assertTrue(sfp8.stream_blocks)
         self.assertEqual(sfp8.quant_mode, "fp8")
 
+    def test_v020_compact_spec_api_post_hooks_and_compact_meta(self) -> None:
+        from nexus_image import NexusImage, register_post_hook
+        from nexus_image.z_image_backend import _apply_native_postprocess
+
+        # 1. One-line compact spec DSL in NexusImage
+        img = NexusImage(spec="3b:dq:stream:4g:5s")
+        self.assertEqual(img.config.quant_bits, 3)
+        self.assertTrue(img.config.double_quant)
+        self.assertTrue(img.config.stream_blocks)
+        self.assertEqual(img.config.max_vram_gb, 4.0)
+        self.assertEqual(img.config.default_steps, 5)
+
+        # 2. Extensible post-processing hook registry
+        register_post_hook("invert_demo", lambda arr: 1.0 - arr)
+        arr = np.full((16, 16, 3), 0.25, dtype=np.float32)
+        out = _apply_native_postprocess(arr, post_hooks=["invert_demo"])
+        self.assertAlmostEqual(float(out.mean()), 0.75, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

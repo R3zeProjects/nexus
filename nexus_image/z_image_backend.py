@@ -46,6 +46,15 @@ from .style_engine import apply_style_grading_np
 
 DEFAULT_Z_IMAGE_DIR = Path(r"G:\mdels\Z-Image-Turbo")
 _SESSION_CACHE: dict[tuple[Any, ...], "HeavyZImageSession"] = {}
+POST_HOOKS: dict[str, Any] = {}
+
+
+def register_post_hook(name: str, fn: Any) -> None:
+    """Register a custom v0.2.0 post-processing hook ``fn(arr_rgb_float01) -> arr_rgb_float01``."""
+    key = name.strip().lower()
+    if not key or not callable(fn):
+        raise ValueError("post hook requires a non-empty name and callable fn")
+    POST_HOOKS[key] = fn
 
 
 def find_cuda_python() -> Path | None:
@@ -105,8 +114,9 @@ def _apply_native_postprocess(
     detail_enhance: float = 0.0,
     grade: str | None = None,
     optics: bool = False,
+    post_hooks: Sequence[str] | None = None,
 ) -> Any:
-    """Apply TensorCanvas color grading / crisp camera optics first, then micro-detail sharpening last."""
+    """Apply TensorCanvas color grading / crisp camera optics, micro-detail sharpening, and custom v0.2.0 hooks."""
     out = _np.asarray(arr_rgb, dtype=_np.float32)
     if grade or optics:
         from nexus_simple.media import TensorCanvas
@@ -131,6 +141,12 @@ def _apply_native_postprocess(
         out = canvas._arr[..., :3].copy()
     if float(detail_enhance) > 1e-4:
         out = apply_detail_micro_enhance_np(out, strength=float(detail_enhance))
+    if post_hooks:
+        for hname in post_hooks:
+            fn = POST_HOOKS.get(str(hname).strip().lower())
+            if fn is None:
+                raise KeyError(f"Unknown post hook {hname!r}; registered={sorted(POST_HOOKS)}")
+            out = _np.asarray(fn(out), dtype=_np.float32)
     return _np.clip(out, 0.0, 1.0)
 
 
@@ -262,6 +278,7 @@ def _dit_first_block_cache(
             pm._cached_bias = None
             pm._cached_fp8_sb = None
             pm._cached_fp8_inv = None
+            pm._fast_path = -1
         gpu_slots.pop(idx, None)
 
     def _identity_layer(unified: Any, *args: Any, **kwargs: Any) -> Any:

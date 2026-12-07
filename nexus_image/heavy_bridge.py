@@ -311,13 +311,13 @@ def save_packed_module_slab(
 
     write_info = write_aligned_slab(tmp_slab, arrays)
     meta = {
-        "format": "nexus_packed_module_v1",
+        "format": "nexus_packed_module_v2",
         "packed_layers": packed_specs,
         "tensor_dtypes": tensor_dtypes,
         "packed_bytes": int(module_tensor_bytes(module)),
         "extra": dict(extra_meta or {}),
     }
-    tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    tmp_meta.write_text(json.dumps(meta, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp_slab, slab_p)
     os.replace(tmp_meta, meta_p)
     return {
