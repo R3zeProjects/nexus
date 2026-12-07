@@ -182,6 +182,7 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
         "skip": False,
         "prev_r0": None,
         "cached_deep": None,
+        "prev_cached_deep": None,
         "step_h0": None,
         "step_r0": None,
     }
@@ -211,7 +212,13 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
                 state["skip"] = True
                 state["consec_skips"] = int(state["consec_skips"]) + 1
                 stats["steps_cached"] += 1
-                return h0 + cached_deep
+                prev_deep = state["prev_cached_deep"]
+                if prev_deep is not None and prev_deep.shape == cached_deep.shape:
+                    # 1st-order TaylorSeer damped trajectory extrapolation (eliminates 1-step sharpness lag)
+                    pred_deep = cached_deep + 0.45 * (cached_deep - prev_deep)
+                else:
+                    pred_deep = cached_deep
+                return h0 + pred_deep
         state["skip"] = False
         state["consec_skips"] = 0
         state["step_h0"] = h0
@@ -223,6 +230,7 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
             return unified
         h_end = orig_layers[num_layers - 1](unified, *args, **kwargs)
         if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
+            state["prev_cached_deep"] = state["cached_deep"]
             state["cached_deep"] = (h_end - state["step_h0"]).detach()
             state["prev_r0"] = state["step_r0"].detach()
         state["step_h0"] = None
@@ -494,6 +502,13 @@ class HeavyZImageSession:
                 io_chunk_bytes=self.io_chunk_bytes,
             )
             self.transformer = empty_tr.eval()
+            fused_swiglu = 0
+            if self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8":
+                from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
+
+                fused_swiglu = fuse_fp8_swiglu(self.transformer)
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             self.load_telemetry = {
                 "source": "nexus_mapped_slab",
                 "profile": self.resource_profile.name,
@@ -503,6 +518,7 @@ class HeavyZImageSession:
                 "slab_hit": True,
                 "slab_path": str(slab_p),
                 "packed_bytes": slab_stats["packed_bytes"],
+                "fused_swiglu": fused_swiglu,
                 "load_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "ssd_to_ram_ms": slab_stats["ssd_to_ram_ms"],
                 "ram_to_vram_ms": slab_stats["ram_to_vram_ms"],

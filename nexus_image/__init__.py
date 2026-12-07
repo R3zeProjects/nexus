@@ -81,7 +81,7 @@ from .z_image_backend import (
     has_inprocess_diffusers_cuda,
 )
 
-__version__ = "0.1.8"
+__version__ = "0.1.9"
 
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",
