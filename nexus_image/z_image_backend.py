@@ -564,9 +564,19 @@ class HeavyZImageSession:
             return self.load_telemetry
 
         if torch.cuda.is_available():
+            max_vram = getattr(self.resource_profile, "max_vram_gb", None)
+            if max_vram is not None and float(max_vram) > 0.0:
+                total_vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
+                if float(max_vram) < total_vram_gb:
+                    frac = max(0.05, min(0.95, float(max_vram) / total_vram_gb))
+                    try:
+                        torch.cuda.set_per_process_memory_fraction(frac)
+                    except Exception:
+                        pass
             torch.backends.cuda.matmul.allow_tf32 = bool(self.allow_tf32)
             torch.backends.cudnn.allow_tf32 = bool(self.allow_tf32)
-            torch.backends.cudnn.benchmark = bool(self.resource_profile.cudnn_benchmark)
+            # Disable cuDNN benchmark under strict VRAM caps to prevent 10+ GB scratch workspace spikes
+            torch.backends.cudnn.benchmark = bool(self.resource_profile.cudnn_benchmark and max_vram is None)
             if hasattr(torch.backends.cuda.matmul, "allow_bf16_reduced_precision_reduction"):
                 torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = True
             if hasattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction"):
@@ -587,6 +597,9 @@ class HeavyZImageSession:
             self.vae.enable_slicing()
         if self.resource_profile.vae_tiling and hasattr(self.vae, "enable_tiling"):
             self.vae.enable_tiling()
+            if getattr(self.resource_profile, "max_vram_gb", None) is not None:
+                self.vae.tile_sample_min_size = 512
+                self.vae.tile_latent_min_size = 64
         self.vae.eval()
 
         slab_p = self.transformer_slab_path
@@ -600,16 +613,18 @@ class HeavyZImageSession:
             with init_empty_weights():
                 empty_tr = ZImageTransformer2DModel.from_config(cfg)
             stream_mode = bool(getattr(self.resource_profile, "stream_blocks", False))
+            zero_copy_ram = bool(stream_mode and getattr(self.resource_profile, "max_ram_gb", None) is not None)
             slab_stats = load_packed_module_slab(
                 empty_tr,
                 slab_p,
                 target_device="cpu" if stream_mode else "cuda",
                 use_pinned_bus=not stream_mode,
+                mmap_zero_copy=zero_copy_ram,
                 io_chunk_bytes=self.io_chunk_bytes,
             )
             self.transformer = empty_tr.eval()
             fused_swiglu = 0
-            if self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8":
+            if (self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8") and not zero_copy_ram:
                 from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
 
                 fused_swiglu = fuse_fp8_swiglu(self.transformer)
@@ -623,7 +638,8 @@ class HeavyZImageSession:
                         self.transformer._buffers[bname] = b.to("cuda")
                 for child_name, child_mod in self.transformer.named_children():
                     if child_name == "layers":
-                        pin_module_tensors(child_mod)
+                        if not zero_copy_ram:
+                            pin_module_tensors(child_mod)
                     else:
                         child_mod.to("cuda")
             if torch.cuda.is_available():

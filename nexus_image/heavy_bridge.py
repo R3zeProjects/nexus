@@ -86,10 +86,19 @@ def _tensor_to_storable_array(tensor: Any) -> tuple[Any, str]:
     return t.to(torch.float32).numpy(), "float32"
 
 
-def _stored_tensor_to_torch(raw_tensor: Any, torch_dtype_tag: str) -> Any:
+def _stored_tensor_to_torch(raw_tensor: Any, torch_dtype_tag: str, *, copy: bool = True) -> Any:
     if torch is None:
         raise RuntimeError("PyTorch is required")
-    t = raw_tensor if isinstance(raw_tensor, torch.Tensor) else torch.from_numpy(_np.array(raw_tensor, copy=True))
+    if isinstance(raw_tensor, torch.Tensor):
+        t = raw_tensor
+    elif copy:
+        t = torch.from_numpy(_np.array(raw_tensor, copy=True))
+    else:
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            t = torch.from_numpy(raw_tensor)
     if torch_dtype_tag == "bfloat16":
         return t.view(torch.bfloat16)
     target_dtype = getattr(torch, torch_dtype_tag, None)
@@ -345,6 +354,7 @@ def load_packed_module_slab(
     *,
     target_device: str = "auto",
     use_pinned_bus: bool = True,
+    mmap_zero_copy: bool = False,
     io_chunk_bytes: int = 8 * 1024 * 1024,
 ) -> dict[str, Any]:
     """Hydrate a meta/empty model skeleton directly from a 4KB-aligned ``.nxsb`` slab onto CPU or CUDA."""
@@ -399,6 +409,13 @@ def load_packed_module_slab(
                 bus_ms_sum += (time.perf_counter() - t_bus0) * 1000.0
                 _assign_state_tensor(empty_module, name, dev_t)
         torch.cuda.synchronize()
+    elif mmap_zero_copy and t_dev == "cpu":
+        slab = MappedSlab(slab_p, prefetch=False)
+        empty_module._nexus_mapped_slab = slab
+        for name in slab.keys():
+            arr = slab.view_numpy(name, copy=False)
+            t = _stored_tensor_to_torch(arr, tensor_dtypes[name], copy=False)
+            _assign_state_tensor(empty_module, name, t)
     else:
         with MappedSlab(slab_p, prefetch=True) as slab:
             for name in slab.keys():
