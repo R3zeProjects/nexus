@@ -59,15 +59,18 @@ _FP8_ACT_CACHE: dict[int, tuple[torch.Tensor, torch.dtype, torch.Tensor, torch.T
 
 
 def _quantize_act_fp8_cached(x_orig: torch.Tensor, x2d: torch.Tensor, dt: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
-    """Quantize 2D activation tensor to FP8 E4M3 with 1-entry object-identity cache for shared QKV/MLP inputs."""
+    """Quantize 2D activation tensor to FP8 E4M3 via single multiply (no clamp alloc) with 1-entry identity cache."""
     dev_idx = 0 if x2d.device.index is None else int(x2d.device.index)
     entry = _FP8_ACT_CACHE.get(dev_idx)
     if entry is not None and entry[0] is x_orig and entry[1] == dt:
         return entry[2], entry[3]
     if not x2d.is_contiguous():
         x2d = x2d.contiguous()
-    xs = (x2d.abs().amax().clamp_min(1e-12) / 448.0).to(torch.float32)
-    x_fp8 = torch.clamp(x2d / xs.to(dt), -448.0, 448.0).to(torch.float8_e4m3fn)
+    amax = x2d.abs().amax().clamp_min(1e-12)
+    xs = (amax * (1.0 / 448.0)).to(torch.float32)
+    inv_xs = (448.0 / amax).to(dt)
+    # x2d * (448 / amax) is mathematically bounded in [-448, 448] -> skips redundant clamp allocation!
+    x_fp8 = (x2d * inv_xs).to(torch.float8_e4m3fn)
     _FP8_ACT_CACHE[dev_idx] = (x_orig, dt, x_fp8, xs)
     return x_fp8, xs
 
@@ -890,6 +893,7 @@ class PackedLinear(nn.Module):
         self._cached_bias: torch.Tensor | None = None
         self._cached_fp8_sb: torch.Tensor | None = None
         self._cached_fp8_inv: torch.Tensor | None = None
+        self._cached_w_fp8_t: torch.Tensor | None = None
         self._fp8_hw_ok: bool | None = None
         self._fast_path: int = -1  # -1=uninit, 0=generic, 1=native_fp8_mm, 2=nf_to_fp8_mm
 
@@ -982,6 +986,7 @@ class PackedLinear(nn.Module):
             )
             self._cached_fp8_sb = None
             self._cached_fp8_inv = None
+            self._cached_w_fp8_t = None
             self._fast_path = -1
 
         # v0.2.0: 1-check compiled hot-path dispatch (eliminates 4-way branch tree on every layer call)
@@ -1009,10 +1014,11 @@ class PackedLinear(nn.Module):
             if (x2d.shape[0] & 15) == 0:
                 if self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
                     self._cached_fp8_sb = self.scale.reshape(()).to(torch.float32)
+                    self._cached_w_fp8_t = self.qweight.view(torch.float8_e4m3fn).t()
                 x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 out2d = torch._scaled_mm(
                     x_fp8,
-                    self.qweight.view(torch.float8_e4m3fn).t(),
+                    self._cached_w_fp8_t,
                     scale_a=xs,
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,
