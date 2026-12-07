@@ -104,15 +104,6 @@ def _set_submodule(root: Any, dotted_path: str, new_mod: Any) -> None:
     setattr(parent, parts[-1], new_mod)
 
 
-def _extract_block_index(dotted_name: str) -> int | None:
-    """Extract numeric transformer block index (e.g. layers.0 / blocks.14) for Stage-22 depth-aware placement."""
-    parts = dotted_name.split(".")
-    for i, part in enumerate(parts[:-1]):
-        if part in ("layers", "blocks", "transformer_blocks", "h", "layer") and parts[i + 1].isdigit():
-            return int(parts[i + 1])
-    return None
-
-
 def quantize_module_to_device(
     module: Any,
     *,
@@ -124,29 +115,18 @@ def quantize_module_to_device(
     min_numel: int = 4096,
     group_size: int = DEFAULT_GROUP_SIZE,
     mse_scale_opt: bool = True,
-    outlier_pct: float = 0.0,
-    layer_depth_aware: bool = True,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
 ) -> dict[str, Any]:
-    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8/int4/int3/ternary + WeightOpt outliers + Stage-22 depth protection)."""
+    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / int4 / mixed) with minimal peak RAM/VRAM."""
     if torch is None or nn is None:
         raise RuntimeError("PyTorch is required")
-    if bits not in (2, 3, 4, 8):
-        raise ValueError("bits must be 2, 3, 4, or 8")
+    if bits not in (3, 4, 8):
+        raise ValueError("bits must be 3, 4, or 8")
     q_mode = (quant_mode or "auto").strip().lower()
     if q_mode == "auto":
-        q_mode = "mixed" if bits in (2, 3, 4) and sensitive_bits > bits else (f"int{bits}")
-
-    # Detect max transformer block index for BPCN Stage-22 early/late edge-layer protection
-    max_block_idx = -1
-    if layer_depth_aware and q_mode == "mixed":
-        for full_name, _ in module.named_modules():
-            bidx = _extract_block_index(full_name)
-            if bidx is not None and bidx > max_block_idx:
-                max_block_idx = bidx
-    edge_protect_k = 2 if max_block_idx >= 8 else 0
+        q_mode = "mixed" if bits in (3, 4) and sensitive_bits > bits else (f"int{bits}")
 
     t0 = time.perf_counter()
     raw_bytes = int(module_tensor_bytes(module))
@@ -165,47 +145,32 @@ def quantize_module_to_device(
     replaced_8 = 0
     replaced_4 = 0
     replaced_3 = 0
-    replaced_2 = 0
 
     def _walk(mod: Any, prefix: str = "") -> None:
-        nonlocal replaced, replaced_8, replaced_4, replaced_3, replaced_2
+        nonlocal replaced, replaced_8, replaced_4, replaced_3
         for name, child in list(mod.named_children()):
             full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
                 if q_mode == "mixed":
                     lowered = full_name.lower()
-                    bidx = _extract_block_index(full_name) if edge_protect_k > 0 else None
-                    is_edge = bidx is not None and (bidx < edge_protect_k or bidx > max_block_idx - edge_protect_k)
-                    is_sens = is_edge or any(p in lowered for p in sensitive_patterns)
-                    layer_bits = sensitive_bits if is_sens else bits
+                    layer_bits = sensitive_bits if any(p in lowered for p in sensitive_patterns) else bits
                 elif q_mode == "int8":
                     layer_bits = 8
                 elif q_mode == "int4":
                     layer_bits = 4
                 elif q_mode == "int3":
                     layer_bits = 3
-                elif q_mode == "int2":
-                    layer_bits = 2
                 else:
                     layer_bits = bits
                 if child.weight.device != q_dev:
                     child = child.to(q_dev)
-                if layer_bits == 8:
-                    layer_scheme = "int8"
-                elif layer_bits == 2:
-                    layer_scheme = "ternary"
-                elif layer_bits == 3:
-                    layer_scheme = "nf3"
-                else:
-                    layer_scheme = "nf4" if quant_scheme in ("nf3", "ternary") else quant_scheme
-                eff_outlier = float(outlier_pct) if layer_bits <= 3 else 0.0
+                layer_scheme = "int8" if layer_bits == 8 else ("nf3" if layer_bits == 3 else ("nf4" if quant_scheme == "nf3" else quant_scheme))
                 packed = PackedLinear.from_linear(
                     child,
                     bits=layer_bits,
                     group_size=group_size,
                     scheme=layer_scheme,
                     mse_scale_opt=mse_scale_opt,
-                    outlier_pct=eff_outlier,
                 )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)
@@ -216,10 +181,8 @@ def quantize_module_to_device(
                     replaced_8 += 1
                 elif layer_bits == 4:
                     replaced_4 += 1
-                elif layer_bits == 3:
-                    replaced_3 += 1
                 else:
-                    replaced_2 += 1
+                    replaced_3 += 1
             else:
                 _walk(child, full_name)
 
@@ -259,7 +222,6 @@ def quantize_module_to_device(
         "quantized_8bit": replaced_8,
         "quantized_4bit": replaced_4,
         "quantized_3bit": replaced_3,
-        "quantized_2bit": replaced_2,
         "group_size": int(group_size),
         "raw_bytes": raw_bytes,
         "packed_bytes": packed_bytes,
@@ -296,7 +258,6 @@ def save_packed_module_slab(
                 "group_size": int(sub.group_size),
                 "scheme": str(getattr(sub, "scheme", "minmax")),
                 "bias": sub.bias is not None,
-                "outlier_count": int(sub.outlier_idx.numel()) if getattr(sub, "outlier_idx", None) is not None else 0,
             })
 
     arrays: dict[str, Any] = {}
@@ -381,7 +342,6 @@ def load_packed_module_slab(
                 bias=bool(spec["bias"]),
                 group_size=int(spec["group_size"]),
                 scheme=str(spec.get("scheme", "minmax")),
-                outlier_count=int(spec.get("outlier_count", 0)),
             )
             _set_submodule(empty_module, str(spec["path"]), shell)
 

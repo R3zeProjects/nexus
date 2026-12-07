@@ -388,8 +388,6 @@ class HeavyZImageSession:
                 min_numel=self.min_numel,
                 group_size=self.group_size,
                 mse_scale_opt=self.resource_profile.mse_scale_opt,
-                outlier_pct=0.003 if self.quant_bits == 2 else (0.001 if self.quant_bits == 3 else 0.0),
-                layer_depth_aware=True,
                 quant_device="cuda",
                 target_device="cuda",
                 keep_dtype="bfloat16",
