@@ -1,12 +1,16 @@
 # nexus-image
 
-**Version 0.1.4** · MIT · Python 3.10+
+**Version 0.1.11** · MIT · Python 3.10+
 
 `nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and configurable resource profiles. The package combines a model bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
 
-## What's new in 0.1.4
+## What's new in 0.1.11
 
-- **NF4 and NF3 model slabs** for quantized diffusion inference, with resource presets for memory and speed trade-offs.
+- **Low-memory model streaming:** asynchronous double-buffered block loading and zero-copy `MappedSlab` memory mapping reduce full-model residency. `nano` and `stream_fp8` presets enforce 4 GB VRAM and RAM budgets.
+- **FP8 E4M3 acceleration:** supported GPUs can use FP8 slabs, fused SwiGLU blocks, and cached block activations.
+- **FBCache and TaylorSeer:** cache first-block residuals to skip repeated deep DiT work and extrapolate cached trajectories between steps.
+- **Quantized slabs:** NF4/NF3, double-quantized scales, MSE scale refinement, and outlier-aware sensitivity remain available alongside FP8.
+- **Attention and VAE memory paths:** TF32/BF16 fast math, memory-efficient attention, and configurable VAE tiling/slicing reduce pressure during inference.
 - **Twelve task modes** for image generation and edits: `default`, `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`.
 - **ReferenceBank** accepts reference images from paths, folders, arrays, and image objects to guide generation and edits.
 - **Qwen3 VRAM guard:** when CUDA memory is shared with the diffusion model, the bridge can load Qwen3 using 4-bit NF4 quantization.
@@ -58,7 +62,7 @@ edited = image.edit(
 
 ## Profiles and modes
 
-Resource profiles configure quantization, slab chunking, offload behavior, and default steps. Available presets are `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`; `auto` chooses a preset from detected hardware. You can override profile settings when constructing `NexusImage`.
+Resource profiles configure quantization, slab chunking, offload behavior, and default steps. Available presets include `zero`, `fp8`, `nano`, `stream_fp8`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`; `auto` chooses a preset from detected hardware. The low-memory profiles cap VRAM and RAM at 4 GB. You can override profile settings when constructing `NexusImage`.
 
 Task modes set prompt and edit defaults: `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`, in addition to `default`. Use `register_mode(name, prompt_suffix, ...)` to add a custom mode.
 
