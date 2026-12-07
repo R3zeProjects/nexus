@@ -6,15 +6,16 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.2.2`
+- **Version:** `0.3.0`
 - **License:** MIT
 
-### What's new in 0.2.2
+### What's new in 0.3.0
 
+- **Zero-autotune VRAM & speed fix (`cudnn_benchmark=False`):** Disables PyTorch cuDNN autotuning by default across all `ResourceProfile`s, eliminating 6–11 GB cuDNN scratch VRAM spikes and 4–5 s first-call stalls across `zero`, `fp8`, `max_speed`, `eco`, and `ultra`.
+- **Independent VRAM & RAM budget controls:** `max_vram_gb` and `max_ram_gb` can be configured independently via `profile()`, `parse_spec()` (`vramXg`/`ramXg` DSL tokens, e.g. `"ultra:vram6g:ram4g"`), or `pack()`.
 - **Compact Spec DSL & 32-bit bit-packed configs:** `parse_spec()` and `format_spec()` represent full compression/streaming profiles in ~15–25 bytes (e.g. `"nano"`, `"fp8:5s:fb0.3"`, `"3b:dq:stream:4g"`), and `pack_profile_bits()` encodes discrete profile flags into a single 4-byte `uint32`.
 - **Fused FP8 Attention & SwiGLU + 1-check hot path:** `fuse_fp8_qkv()` (`FusedFP8QKVSlot`) and `fuse_fp8_swiglu()` (`FusedFP8SwiGLU`) fuse Q/K/V and SwiGLU projections into single Ada/Hopper FP8 E4M3 Tensor Core GEMMs (`torch._scaled_mm`). `PackedLinear.forward` uses a 1-check `_fast_path` dispatcher, single-multiply cached activation quantization, cached transposed FP8 weights, and compact `bf16/fp16` bias storage (−50% bias bytes).
-- **Extensible codec registry:** `register_codec(name, quant_fn, dequant_fn)` and `list_codecs()` allow plugging in custom quantization codecs without modifying the core runtime.
-- **NF4/NF3 Quad-LUTs & low-memory streaming:** 12-bit NF3 and 16-bit NF4 L1/L2 Quad-LUTs, ALS MSE scale refinement, `double_quant` scales, and `nano`/`stream_fp8` profiles enforcing strict 4 GB VRAM and RAM budgets.
+- **Extensible codec registry & NF4/NF3 Quad-LUTs:** `register_codec(name, quant_fn, dequant_fn)` and `list_codecs()` plug in custom codecs without modifying the core runtime; 12-bit NF3 and 16-bit NF4 Quad-LUTs, ALS MSE scale refinement, `double_quant` scales, and `nano`/`stream_fp8` profiles enforce strict 4 GB VRAM and RAM ceilings.
 - **Lazy packing API:** `pack()`, `profile()`, `auto_profile()`, `parse_spec()`, `format_spec()`, `pack_profile_bits()`, `register_codec()`, and `list_codecs()` are lazily exported from `nexus_simple` so PyTorch loads only when needed.
 - The memory, retrieval, context, local inference, and distributed numeric-expert APIs remain available.
 

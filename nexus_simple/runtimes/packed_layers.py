@@ -210,7 +210,7 @@ class ResourceProfile:
     vae_tiling: bool = False
     vae_slicing: bool = False
     allow_tf32: bool = True
-    cudnn_benchmark: bool = True
+    cudnn_benchmark: bool = False
     inference_mode: bool = True
     dtype: str = "bfloat16"
 
