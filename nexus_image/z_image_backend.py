@@ -413,6 +413,8 @@ class HeavyZImageSession:
         vae_tiling: bool | None = None,
         vae_slicing: bool | None = None,
         allow_tf32: bool | None = None,
+        max_vram_gb: float | None = None,
+        max_ram_gb: float | None = None,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
     ) -> None:
@@ -444,6 +446,10 @@ class HeavyZImageSession:
             overrides["vae_slicing"] = bool(vae_slicing)
         if allow_tf32 is not None:
             overrides["allow_tf32"] = bool(allow_tf32)
+        if max_vram_gb is not None:
+            overrides["max_vram_gb"] = float(max_vram_gb)
+        if max_ram_gb is not None:
+            overrides["max_ram_gb"] = float(max_ram_gb)
 
         self.resource_profile = resolve_resource_profile(profile, **overrides)
         self.quant_bits = int(self.resource_profile.quant_bits)
@@ -562,9 +568,11 @@ class HeavyZImageSession:
                         results[idx] = emb
             finally:
                 del te
-                gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
+                from .heavy_bridge import _trim_process_ram
+
+                _trim_process_ram()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return [r for r in results if r is not None], {
@@ -611,7 +619,7 @@ class HeavyZImageSession:
             dtype=torch.bfloat16,
             low_cpu_mem_usage=True,
         ).to("cuda", dtype=torch.bfloat16)
-        if self.resource_profile.vae_slicing and hasattr(self.vae, "enable_slicing"):
+        if hasattr(self.vae, "enable_slicing"):
             self.vae.enable_slicing()
         if self.resource_profile.vae_tiling and hasattr(self.vae, "enable_tiling"):
             self.vae.enable_tiling()
@@ -646,7 +654,7 @@ class HeavyZImageSession:
             self.transformer = empty_tr.eval()
             fused_swiglu = 0
             fused_qkv = 0
-            if (self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8") and not zero_copy_ram:
+            if (self.quant_mode in ("fp8", "mixed") or self.resource_profile.quant_scheme == "fp8") and not zero_copy_ram:
                 from nexus_simple.runtimes.packed_layers import fuse_fp8_qkv, fuse_fp8_swiglu
 
                 fused_swiglu = fuse_fp8_swiglu(self.transformer)
@@ -807,6 +815,8 @@ def get_heavy_zimage_session(
     vae_tiling: bool | None = None,
     vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
 ) -> HeavyZImageSession:
@@ -827,6 +837,8 @@ def get_heavy_zimage_session(
                 "vae_tiling": vae_tiling,
                 "vae_slicing": vae_slicing,
                 "allow_tf32": allow_tf32,
+                "max_vram_gb": max_vram_gb,
+                "max_ram_gb": max_ram_gb,
             }.items()
             if v is not None
         },
@@ -837,6 +849,8 @@ def get_heavy_zimage_session(
         probe.quant_bits,
         probe.group_size,
         probe.stream_blocks,
+        probe.max_vram_gb,
+        probe.max_ram_gb,
         probe.vae_offload,
         probe.vae_tiling,
         probe.vae_slicing,
@@ -856,6 +870,8 @@ def get_heavy_zimage_session(
             vae_tiling=vae_tiling,
             vae_slicing=vae_slicing,
             allow_tf32=allow_tf32,
+            max_vram_gb=max_vram_gb,
+            max_ram_gb=max_ram_gb,
             cache_dir=cdir,
             use_slab_cache=use_slab_cache,
         )
@@ -895,6 +911,8 @@ def run_z_image_inprocess(
     vae_tiling: bool | None = None,
     vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
     sequential_offload: bool = False,
@@ -927,13 +945,18 @@ def run_z_image_inprocess(
         vae_tiling=vae_tiling,
         vae_slicing=vae_slicing,
         allow_tf32=allow_tf32,
+        max_vram_gb=max_vram_gb,
+        max_ram_gb=max_ram_gb,
         cache_dir=cache_dir,
         use_slab_cache=use_slab_cache,
     )
     if session.allow_tf32:
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
-        torch.backends.cudnn.benchmark = True
+        torch.backends.cudnn.benchmark = bool(
+            session.resource_profile.cudnn_benchmark
+            and getattr(session.resource_profile, "max_vram_gb", None) is None
+        )
 
     # Stage 1: Preserve original scene context from NexusMemory + incorporate reference array/folder details
     effective_prompt = prompt
@@ -1175,6 +1198,8 @@ def generate_with_z_image_turbo(
     vae_tiling: bool | None = None,
     vae_slicing: bool | None = None,
     allow_tf32: bool | None = None,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     use_slab_cache: bool = True,
     sequential_offload: bool = False,
@@ -1213,6 +1238,8 @@ def generate_with_z_image_turbo(
             vae_tiling=vae_tiling,
             vae_slicing=vae_slicing,
             allow_tf32=allow_tf32,
+            max_vram_gb=max_vram_gb,
+            max_ram_gb=max_ram_gb,
             cache_dir=cache_dir,
             use_slab_cache=use_slab_cache,
             sequential_offload=sequential_offload,

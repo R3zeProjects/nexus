@@ -100,6 +100,8 @@ class NexusImage:
         *,
         spec: str | None = None,
         mode: str = "default",
+        max_vram_gb: float | None = None,
+        max_ram_gb: float | None = None,
         model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
@@ -110,14 +112,18 @@ class NexusImage:
         self.use_slab_cache = bool(use_slab_cache)
         self.mode_name = str(mode)
         self.overrides = dict(overrides)
+        if max_vram_gb is not None:
+            self.overrides["max_vram_gb"] = float(max_vram_gb)
+        if max_ram_gb is not None:
+            self.overrides["max_ram_gb"] = float(max_ram_gb)
         eff_spec = spec if spec is not None else profile
         if str(eff_spec).strip().lower() == "auto":
             from nexus_simple.runtimes.packed_layers import auto_profile
 
-            self.config = auto_profile(**overrides)
+            self.config = auto_profile(**self.overrides)
             self.profile_name = self.config.name
         else:
-            self.config = resolve_resource_profile(eff_spec, **overrides)
+            self.config = resolve_resource_profile(eff_spec, **self.overrides)
             self.profile_name = str(eff_spec)
         self.mode_preset = resolve_image_mode(mode)
 
@@ -214,6 +220,8 @@ class NexusImage:
             vae_tiling=self.overrides.get("vae_tiling"),
             vae_slicing=self.overrides.get("vae_slicing"),
             allow_tf32=self.overrides.get("allow_tf32"),
+            max_vram_gb=self.overrides.get("max_vram_gb"),
+            max_ram_gb=self.overrides.get("max_ram_gb"),
             cache_dir=self.cache_dir,
             use_slab_cache=self.use_slab_cache,
         )
@@ -284,6 +292,8 @@ class NexusImage:
             vae_tiling=self.overrides.get("vae_tiling"),
             vae_slicing=self.overrides.get("vae_slicing"),
             allow_tf32=self.overrides.get("allow_tf32"),
+            max_vram_gb=self.overrides.get("max_vram_gb"),
+            max_ram_gb=self.overrides.get("max_ram_gb"),
             cache_dir=self.cache_dir,
             use_slab_cache=self.use_slab_cache,
         )
@@ -305,12 +315,23 @@ def draw(
     detail_enhance: float | None = None,
     grade: str | None = None,
     optics: bool = False,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
     model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
     cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
     **overrides: Any,
 ) -> dict[str, Any]:
-    """One-line image generation with v0.2.0 compact ``spec`` DSL, task modes, and multi-reference support."""
-    return NexusImage(profile, spec=spec, mode=mode, model_dir=model_dir, cache_dir=cache_dir, **overrides).draw(
+    """One-line image generation with v0.2.3 compact ``spec`` DSL, configurable VRAM/RAM limits, and task modes."""
+    return NexusImage(
+        profile,
+        spec=spec,
+        mode=mode,
+        max_vram_gb=max_vram_gb,
+        max_ram_gb=max_ram_gb,
+        model_dir=model_dir,
+        cache_dir=cache_dir,
+        **overrides,
+    ).draw(
         prompt,
         output,
         base_ref=base_ref,

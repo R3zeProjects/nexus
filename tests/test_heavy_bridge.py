@@ -436,6 +436,18 @@ class HeavyBridgeTests(unittest.TestCase):
         out = _apply_native_postprocess(arr, post_hooks=["invert_demo"])
         self.assertAlmostEqual(float(out.mean()), 0.75, places=4)
 
+        # 3. Independent configurable VRAM & RAM limits via DSL and explicit kwargs (v0.2.3)
+        img_dsl = NexusImage(spec="fp8:vram3.5g:ram4g")
+        self.assertEqual(img_dsl.config.max_vram_gb, 3.5)
+        self.assertEqual(img_dsl.config.max_ram_gb, 4.0)
+        self.assertTrue(img_dsl.config.stream_blocks)
+        self.assertFalse(img_dsl.config.cudnn_benchmark)
+
+        img_kw = NexusImage(profile="fp8", max_vram_gb=4.0, max_ram_gb=3.0)
+        self.assertEqual(img_kw.config.max_vram_gb, 4.0)
+        self.assertEqual(img_kw.config.max_ram_gb, 3.0)
+        self.assertTrue(img_kw.config.stream_blocks)
+
 
 if __name__ == "__main__":
     unittest.main()
