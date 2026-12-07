@@ -18,10 +18,26 @@ __all__ = [
     "pack_module",
     "pack_module_mixed",
     "module_tensor_bytes",
+    "HybridResidentStreamer",
+    "MoEExpertCache",
+    "SpeculativeDecoder",
+    "TitanPlacementPlan",
+    "estimate_120b_plan",
 ]
+
+_TITAN_EXPORTS = frozenset({
+    "HybridResidentStreamer",
+    "MoEExpertCache",
+    "SpeculativeDecoder",
+    "TitanPlacementPlan",
+    "estimate_120b_plan",
+})
 
 
 def __getattr__(name: str):
+    if name in _TITAN_EXPORTS:
+        from . import titan_120b
+        return getattr(titan_120b, name)
     if name in __all__:
         from . import packed_layers
         return getattr(packed_layers, name)

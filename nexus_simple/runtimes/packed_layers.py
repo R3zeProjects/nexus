@@ -53,6 +53,50 @@ _NF3_MIDPOINTS = tuple((_NF3_LEVELS[i] + _NF3_LEVELS[i + 1]) * 0.5 for i in rang
 _NF3_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_QUAD_LUT_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_MID_CACHE: dict[str, torch.Tensor] = {}
+
+# 2-bit NF2 (4-level Gaussian optimal) and BitNet 1.58-bit Ternary {-1, 0, +1}
+_NF2_LEVELS: tuple[float, ...] = (-1.0, -0.33333334, 0.33333334, 1.0)
+_NF2_MIDPOINTS: tuple[float, ...] = (-0.66666667, 0.0, 0.66666667)
+_TERNARY_LEVELS: tuple[float, ...] = (-1.0, 0.0, 1.0, 0.0)
+_TERNARY_MIDPOINTS: tuple[float, ...] = (-0.5, 0.5, 1e9)
+_NF2_QUAD_LUT_CACHE: dict[tuple[str, torch.dtype, bool], torch.Tensor] = {}
+_NF2_TABLE_CACHE: dict[tuple[str, torch.dtype, bool], torch.Tensor] = {}
+_NF2_MID_CACHE: dict[tuple[str, bool], torch.Tensor] = {}
+
+
+def _get_nf2_table(device: torch.device, dtype: torch.dtype, ternary: bool = False) -> torch.Tensor:
+    key = (str(device), dtype, ternary)
+    tbl = _NF2_TABLE_CACHE.get(key)
+    if tbl is None:
+        levels = _TERNARY_LEVELS if ternary else _NF2_LEVELS
+        tbl = torch.tensor(levels, device=device, dtype=dtype)
+        _NF2_TABLE_CACHE[key] = tbl
+    return tbl
+
+
+def _get_nf2_midpoints(device: torch.device, ternary: bool = False) -> torch.Tensor:
+    key = (str(device), ternary)
+    mids = _NF2_MID_CACHE.get(key)
+    if mids is None:
+        vals = _TERNARY_MIDPOINTS if ternary else _NF2_MIDPOINTS
+        mids = torch.tensor(vals, device=device, dtype=torch.float32)
+        _NF2_MID_CACHE[key] = mids
+    return mids
+
+
+def _get_nf2_quad_lut(device: torch.device, dtype: torch.dtype, ternary: bool = False) -> torch.Tensor:
+    """Precomputed (256, 4) 2 KB L1-cache-resident 8-bit Quad-LUT: unpacks 4 2-bit weights per byte in 1 gather."""
+    key = (str(device), dtype, ternary)
+    lut = _NF2_QUAD_LUT_CACHE.get(key)
+    if lut is None:
+        t2 = _get_nf2_table(device, dtype, ternary=ternary)
+        b = torch.arange(256, device=device, dtype=torch.int32)
+        lut = torch.stack(
+            (t2[b & 0x03], t2[(b >> 2) & 0x03], t2[(b >> 4) & 0x03], t2[(b >> 6) & 0x03]),
+            dim=-1,
+        ).contiguous()
+        _NF2_QUAD_LUT_CACHE[key] = lut
+    return lut
 _FP8_CAP_CACHE: dict[int, bool] = {}
 # 1-entry shared activation FP8 cache: eliminates 60% of input quantizations across Q/K/V and SwiGLU Gate/Up
 _FP8_ACT_CACHE: dict[int, tuple[torch.Tensor, torch.dtype, torch.Tensor, torch.Tensor]] = {}
@@ -393,13 +437,55 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         allow_tf32=True,
         inference_mode=True,
     ),
+    "titan_120b": ResourceProfile(
+        name="titan_120b",
+        quant_mode="mixed",
+        quant_scheme="nf2",
+        quant_bits=2,
+        sensitive_bits=4,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=9,
+        mse_scale_opt=True,
+        double_quant=True,
+        adaptive_sensitivity=True,
+        fp8_compute=True,
+        stream_blocks=True,
+        max_vram_gb=14.0,
+        max_ram_gb=26.0,
+        allow_tf32=True,
+        cudnn_benchmark=False,
+        inference_mode=True,
+    ),
+    "titan_ternary": ResourceProfile(
+        name="titan_ternary",
+        quant_mode="mixed",
+        quant_scheme="ternary",
+        quant_bits=2,
+        sensitive_bits=4,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=9,
+        mse_scale_opt=True,
+        double_quant=True,
+        adaptive_sensitivity=True,
+        fp8_compute=True,
+        stream_blocks=True,
+        max_vram_gb=14.0,
+        max_ram_gb=26.0,
+        allow_tf32=True,
+        cudnn_benchmark=False,
+        inference_mode=True,
+    ),
 }
 
 
 def pack_profile_bits(cfg: ResourceProfile) -> int:
     """Bit-pack all boolean & discrete ResourceProfile flags into a single 32-bit integer (4 bytes)."""
-    mode_map = {"int8": 0, "fp8": 1, "mixed": 2, "int4": 3, "int3": 4}
-    scheme_map = {"int8": 0, "fp8": 1, "nf4": 2, "nf3": 3, "minmax": 4}
+    mode_map = {"int8": 0, "fp8": 1, "mixed": 2, "int4": 3, "int3": 4, "int2": 5}
+    scheme_map = {"int8": 0, "fp8": 1, "nf4": 2, "nf3": 3, "minmax": 4, "nf2": 5, "ternary": 6}
     bits = 0
     bits |= (mode_map.get(cfg.quant_mode, 0) & 0x07) << 0
     bits |= (scheme_map.get(cfg.quant_scheme, 2) & 0x07) << 3
@@ -459,6 +545,10 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
     base_tok = tokens[0]
     if base_tok == "auto":
         cfg = auto_profile()
+    elif base_tok in ("2b", "2bit", "nf2", "120b"):
+        cfg = resolve_resource_profile("titan_120b")
+    elif base_tok in ("ternary", "1.58b", "bitnet"):
+        cfg = resolve_resource_profile("titan_ternary")
     elif base_tok in ("3b", "3bit"):
         cfg = resolve_resource_profile("ultra")
     elif base_tok in ("4b", "4bit"):
@@ -521,7 +611,7 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
                 patch["step_cache_threshold"] = float(tok[2:])
             except ValueError:
                 pass
-        elif tok in ("int8", "fp8", "mixed", "int4", "int3"):
+        elif tok in ("int8", "fp8", "mixed", "int4", "int3", "int2"):
             patch["quant_mode"] = tok
             if tok == "fp8":
                 patch["quant_scheme"] = "fp8"
@@ -723,11 +813,33 @@ def _quantize_rows(
     scheme: str = "nf4",
     mse_scale_opt: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, int, int]:
-    """Quantize a 2D weight tensor into packed 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit int8."""
-    if bits not in (3, 4, 8):
-        raise ValueError("bits must be 3, 4, or 8")
+    """Quantize a 2D weight tensor into packed 2-bit (NF2/Ternary), 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit."""
+    if bits not in (2, 3, 4, 8):
+        raise ValueError("bits must be 2, 3, 4, or 8")
     w = weight.detach().to(torch.float32)
     rows, orig_cols = w.shape
+    if bits == 2:
+        ternary = str(scheme).lower() == "ternary"
+        gs = max(4, min(group_size, orig_cols))
+        gs = ((gs + 3) // 4) * 4
+        pad_cols = (gs - (orig_cols % gs)) % gs
+        if pad_cols:
+            w = F.pad(w, (0, pad_cols), value=0.0)
+        num_groups = w.shape[1] // gs
+        wg = w.view(rows, num_groups, gs)
+        mids = _get_nf2_midpoints(w.device, ternary=ternary)
+        tbl = _get_nf2_table(w.device, torch.float32, ternary=ternary)
+        u, scale = _mse_optimal_nf_quantize(
+            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.90, 0.80)
+        )
+        u_flat = u.view(rows, -1).to(torch.uint8)
+        packed = (
+            (u_flat[:, 0::4] & 0x03)
+            | ((u_flat[:, 1::4] & 0x03) << 2)
+            | ((u_flat[:, 2::4] & 0x03) << 4)
+            | ((u_flat[:, 3::4] & 0x03) << 6)
+        )
+        return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
     if bits == 8:
         if scheme == "fp8" and hasattr(torch, "float8_e4m3fn"):
             w_amax = w.abs().amax().clamp_min(1e-12)
@@ -804,6 +916,17 @@ def _dequantize_rows(
     rows = packed.shape[0]
     num_groups = scale.shape[1]
     padded_cols = num_groups * group_size
+    if bits == 2:
+        ternary = str(scheme).lower() == "ternary"
+        work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
+        quad_lut = _get_nf2_quad_lut(packed.device, work_dt, ternary=ternary)
+        unpacked = quad_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+        s = scale if scale.dtype == work_dt else scale.to(work_dt)
+        unpacked.mul_(s.unsqueeze(-1))
+        out = unpacked.view(rows, padded_cols)
+        if padded_cols != orig_cols:
+            out = out[:, :orig_cols]
+        return out if work_dt == dtype else out.to(dtype)
     if bits == 3:
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
         quad_lut = _get_nf3_quad_lut(packed.device, work_dt)
@@ -869,8 +992,8 @@ class PackedLinear(nn.Module):
         fp8_compute: bool = True,
     ) -> None:
         super().__init__()
-        if bits not in (3, 4, 8):
-            raise ValueError("bits must be 3, 4, or 8")
+        if bits not in (2, 3, 4, 8):
+            raise ValueError("bits must be 2, 3, 4, or 8")
         self.in_features = in_features
         self.out_features = out_features
         self.bits = bits
@@ -881,6 +1004,15 @@ class PackedLinear(nn.Module):
             packed_cols = in_features
             num_groups = 1
             q_dtype = torch.uint8 if self.scheme == "fp8" else torch.int8
+        elif bits == 2:
+            self.scheme = "ternary" if str(scheme).lower() == "ternary" else "nf2"
+            gs = max(4, min(group_size, in_features))
+            gs = ((gs + 3) // 4) * 4
+            self.group_size = gs
+            padded_cols = in_features + ((gs - (in_features % gs)) % gs)
+            packed_cols = padded_cols // 4
+            num_groups = padded_cols // gs
+            q_dtype = torch.uint8
         elif bits == 3:
             self.scheme = "nf3"
             gs = max(8, min(group_size, in_features))
@@ -901,7 +1033,7 @@ class PackedLinear(nn.Module):
             num_groups = padded_cols // gs
             q_dtype = torch.uint8
 
-        self.double_quant = bool(double_quant and bits in (3, 4) and num_groups > 1)
+        self.double_quant = bool(double_quant and bits in (2, 3, 4) and num_groups > 1)
         self.register_buffer("qweight", torch.zeros((out_features, packed_cols), dtype=q_dtype))
         if self.scheme == "fp8":
             self.register_buffer("scale", torch.ones((1, 1), dtype=torch.float32))
