@@ -204,10 +204,70 @@ class PackedLayersTests(unittest.TestCase):
         u = profile("ultra")
         self.assertEqual(u.quant_bits, 3)
         self.assertEqual(u.sensitive_bits, 4)
+        self.assertTrue(u.double_quant)
+        self.assertTrue(u.adaptive_sensitivity)
         mod = nn.Sequential(nn.Linear(256, 256))
         pack(mod, "extreme", min_numel=128)
         self.assertEqual(mod[0].bits, 3)
         self.assertEqual(mod[0].scheme, "nf3")
+        self.assertTrue(mod[0].double_quant)
+
+    def test_v015_als_mse_refinement_double_quant_and_adaptive_sensitivity(self):
+        from nexus_simple.runtimes.packed_layers import pack_module_mixed, weight_outlier_ratio
+
+        torch.manual_seed(77)
+        lin = nn.Linear(512, 256, bias=False)
+        with torch.no_grad():
+            lin.weight.normal_(0.0, 0.02)
+            # Inject heavy-tailed outliers per row to test ALS MSE clipping & refinement
+            lin.weight[:, 0] *= 15.0
+            lin.weight[:, 17] *= 12.0
+
+        # 1. ALS MSE scale opt strictly beats naive absmax on INT8, NF4, and NF3
+        for bits, scheme in ((8, "int8"), (4, "nf4"), (3, "nf3")):
+            p_naive = PackedLinear.from_linear(lin, bits=bits, group_size=64, scheme=scheme, mse_scale_opt=False)
+            p_opt = PackedLinear.from_linear(lin, bits=bits, group_size=64, scheme=scheme, mse_scale_opt=True)
+            mse_naive = (p_naive.weight - lin.weight.detach()).square().mean().item()
+            mse_opt = (p_opt.weight - lin.weight.detach()).square().mean().item()
+            self.assertLessEqual(mse_opt, mse_naive, f"Expected ALS MSE <= naive for {scheme}")
+
+        # 2. Double quantization strictly reduces byte footprint while preserving accuracy
+        p4_fp16s = PackedLinear.from_linear(lin, bits=4, group_size=64, scheme="nf4", double_quant=False)
+        p4_dq = PackedLinear.from_linear(lin, bits=4, group_size=64, scheme="nf4", double_quant=True)
+        self.assertLess(module_tensor_bytes(p4_dq), module_tensor_bytes(p4_fp16s))
+        self.assertEqual(p4_dq.scale.dtype, torch.uint8)
+        self.assertIsNotNone(p4_dq.scale_factor)
+        x = torch.randn(4, 512, dtype=torch.bfloat16)
+        with torch.no_grad():
+            ref = lin.to(torch.bfloat16)(x).float()
+            out_dq = p4_dq(x).float()
+        cos_dq = nn.functional.cosine_similarity(ref.flatten(), out_dq.flatten(), dim=0).item()
+        self.assertGreater(cos_dq, 0.99)
+
+        # 3. Adaptive weight-sensitivity promotes heavy-tailed layers even when name is generic MLP
+        class _TwoMLP(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.smooth_mlp = nn.Linear(256, 256, bias=False)
+                self.spiky_mlp = nn.Linear(256, 256, bias=False)
+                with torch.no_grad():
+                    self.smooth_mlp.weight.normal_(0.0, 0.02)
+                    self.spiky_mlp.weight.normal_(0.0, 0.02)
+                    self.spiky_mlp.weight[0, 0] = 2.5  # high peak/RMS outlier ratio
+
+        m = _TwoMLP()
+        self.assertLess(weight_outlier_ratio(m.smooth_mlp.weight), 12.0)
+        self.assertGreater(weight_outlier_ratio(m.spiky_mlp.weight), 12.0)
+        pack_module_mixed(
+            m,
+            sensitive_bits=8,
+            default_bits=4,
+            min_numel=128,
+            adaptive_sensitivity=True,
+            sensitivity_threshold=12.0,
+        )
+        self.assertEqual(m.smooth_mlp.bits, 4)
+        self.assertEqual(m.spiky_mlp.bits, 8)
 
 
 if __name__ == "__main__":

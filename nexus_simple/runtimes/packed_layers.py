@@ -113,6 +113,9 @@ class ResourceProfile:
     io_chunk_bytes: int = 8 * 1024 * 1024
     default_steps: int = 9
     mse_scale_opt: bool = True
+    double_quant: bool = False
+    adaptive_sensitivity: bool = True
+    sensitivity_threshold: float = 12.0
     vae_offload: bool = False
     vae_tiling: bool = False
     vae_slicing: bool = False
@@ -161,6 +164,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         min_numel=2048,
         io_chunk_bytes=4 * 1024 * 1024,
         default_steps=9,
+        double_quant=True,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -203,6 +207,8 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         min_numel=2048,
         io_chunk_bytes=8 * 1024 * 1024,
         default_steps=9,
+        double_quant=True,
+        adaptive_sensitivity=True,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -217,6 +223,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         min_numel=2048,
         io_chunk_bytes=4 * 1024 * 1024,
         default_steps=9,
+        double_quant=True,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -272,26 +279,46 @@ def _unpack_3bit_octets(packed: torch.Tensor) -> torch.Tensor:
     return torch.stack((i0, i1, i2, i3, i4, i5, i6, i7), dim=-1).reshape(rows, -1)
 
 
+def weight_outlier_ratio(weight: torch.Tensor) -> float:
+    """Return peak-to-RMS outlier ratio max(|W|)/rms(W) to detect heavy-tailed sensitive layers."""
+    with torch.no_grad():
+        w = weight.detach().to(torch.float32)
+        rms = float(torch.sqrt(w.square().mean()).item())
+        if rms <= 1e-12:
+            return 0.0
+        peak = float(w.abs().amax().item())
+        return peak / rms
+
+
+def _quantize_scales_u8(scale_f32: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Double-quantize positive per-group scales (rows, num_groups) -> (uint8, fp16 row_factor)."""
+    row_max = scale_f32.amax(dim=1, keepdim=True)
+    sf = torch.where(row_max > 1e-12, row_max / 255.0, torch.ones_like(row_max))
+    sq = torch.clamp(torch.round(scale_f32 / sf), 0.0, 255.0).to(torch.uint8)
+    sq = torch.where((scale_f32 > 0.0) & (sq == 0), torch.ones_like(sq), sq)
+    return sq, sf.to(torch.float16)
+
+
 def _mse_optimal_nf_quantize(
     wg: torch.Tensor,
     mids: torch.Tensor,
     levels_tbl: torch.Tensor,
     *,
     mse_scale_opt: bool = True,
+    alphas: tuple[float, ...] = (0.96, 0.92, 0.86, 0.80),
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Find per-group scale (via fast 3-point outlier-clipping MSE search) and NF3/NF4 indices."""
+    """Find per-group optimal scale via outlier-clipping MSE search + closed-form ALS refinement."""
     absmax = wg.abs().amax(dim=-1, keepdim=True)
     base_scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
-    if not mse_scale_opt:
-        wn = torch.clamp(wg / base_scale, -1.0, 1.0)
-        return torch.bucketize(wn, mids).to(torch.uint8), base_scale
-
-    best_scale = base_scale
     wn0 = torch.clamp(wg / base_scale, -1.0, 1.0)
     best_u = torch.bucketize(wn0, mids)
+    if not mse_scale_opt:
+        return best_u.to(torch.uint8), base_scale
+
+    best_scale = base_scale
     best_err = ((levels_tbl[best_u] * base_scale) - wg).square().sum(dim=-1, keepdim=True)
 
-    for alpha in (0.94, 0.88):
+    for alpha in alphas:
         cand_scale = base_scale * alpha
         wn = torch.clamp(wg / cand_scale, -1.0, 1.0)
         u_c = torch.bucketize(wn, mids)
@@ -301,7 +328,55 @@ def _mse_optimal_nf_quantize(
         best_scale = torch.where(better, cand_scale, best_scale)
         best_u = torch.where(better, u_c, best_u)
 
+    # Closed-form Alternating Least-Squares (ALS) scale refinement + 1 re-bucketize pass
+    q_val = levels_tbl[best_u]
+    denom = q_val.square().sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    ls_scale = (wg * q_val).sum(dim=-1, keepdim=True) / denom
+    ls_scale = torch.where(ls_scale > 1e-12, ls_scale, best_scale)
+    wn_ls = torch.clamp(wg / ls_scale, -1.0, 1.0)
+    u_ls = torch.bucketize(wn_ls, mids)
+    q_ls = levels_tbl[u_ls]
+    denom2 = q_ls.square().sum(dim=-1, keepdim=True).clamp_min(1e-12)
+    ls_scale2 = (wg * q_ls).sum(dim=-1, keepdim=True) / denom2
+    ls_scale2 = torch.where(ls_scale2 > 1e-12, ls_scale2, ls_scale)
+    err_ls = ((q_ls * ls_scale2) - wg).square().sum(dim=-1, keepdim=True)
+    better_ls = err_ls < best_err
+    best_scale = torch.where(better_ls, ls_scale2, best_scale)
+    best_u = torch.where(better_ls, u_ls, best_u)
+
     return best_u.to(torch.uint8), best_scale
+
+
+def _mse_optimal_int8_quantize(
+    w: torch.Tensor,
+    *,
+    mse_scale_opt: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-row INT8 quantization with optional outlier-clipping MSE search + closed-form LS refinement."""
+    max_abs = w.abs().amax(dim=1, keepdim=True)
+    base_scale = torch.where(max_abs > 1e-12, max_abs / 127.0, torch.ones_like(max_abs))
+    best_q = torch.clamp(torch.round(w / base_scale), -127.0, 127.0)
+    if not mse_scale_opt:
+        return best_q.to(torch.int8), base_scale
+
+    best_scale = base_scale
+    best_err = ((best_q * base_scale) - w).square().sum(dim=1, keepdim=True)
+    for alpha in (0.97, 0.93, 0.88):
+        cand_scale = base_scale * alpha
+        q_c = torch.clamp(torch.round(w / cand_scale), -127.0, 127.0)
+        err = ((q_c * cand_scale) - w).square().sum(dim=1, keepdim=True)
+        better = err < best_err
+        best_err = torch.where(better, err, best_err)
+        best_scale = torch.where(better, cand_scale, best_scale)
+        best_q = torch.where(better, q_c, best_q)
+
+    # Closed-form LS scale refinement for chosen int8 codes
+    denom = best_q.square().sum(dim=1, keepdim=True).clamp_min(1e-12)
+    ls_scale = (w * best_q).sum(dim=1, keepdim=True) / denom
+    ls_scale = torch.where(ls_scale > 1e-12, ls_scale, best_scale)
+    err_ls = ((best_q * ls_scale) - w).square().sum(dim=1, keepdim=True)
+    best_scale = torch.where(err_ls < best_err, ls_scale, best_scale)
+    return best_q.to(torch.int8), best_scale
 
 
 def _quantize_rows(
@@ -317,9 +392,7 @@ def _quantize_rows(
     w = weight.detach().to(torch.float32)
     rows, orig_cols = w.shape
     if bits == 8:
-        max_abs = w.abs().amax(dim=1, keepdim=True)
-        scale = torch.where(max_abs > 1e-12, max_abs / 127.0, torch.ones_like(max_abs))
-        q = torch.clamp(torch.round(w / scale), -127.0, 127.0).to(torch.int8)
+        q, scale = _mse_optimal_int8_quantize(w, mse_scale_opt=mse_scale_opt)
         return q, scale.to(torch.float16), None, orig_cols, orig_cols
 
     if bits == 3:
@@ -332,8 +405,9 @@ def _quantize_rows(
         wg = w.view(rows, num_groups, gs)
         mids = _get_nf3_midpoints(w.device)
         tbl = _get_nf3_table(w.device, torch.float32)
-        # 3-bit has only 8 levels: exact absmax preserves outer-tail accuracy (cos=0.99837 on DPT)
-        u, scale = _mse_optimal_nf_quantize(wg, mids, tbl, mse_scale_opt=False)
+        u, scale = _mse_optimal_nf_quantize(
+            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.95, 0.90)
+        )
         packed = _pack_3bit_octets(u.view(rows, -1))
         return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
 
@@ -422,6 +496,7 @@ class PackedLinear(nn.Module):
         bias: bool = True,
         group_size: int = DEFAULT_GROUP_SIZE,
         scheme: str = "nf4",
+        double_quant: bool = False,
     ) -> None:
         super().__init__()
         if bits not in (3, 4, 8):
@@ -453,8 +528,14 @@ class PackedLinear(nn.Module):
             num_groups = padded_cols // gs
             q_dtype = torch.uint8
 
+        self.double_quant = bool(double_quant and bits in (3, 4) and num_groups > 1)
         self.register_buffer("qweight", torch.zeros((out_features, packed_cols), dtype=q_dtype))
-        self.register_buffer("scale", torch.ones((out_features, num_groups), dtype=torch.float16))
+        if self.double_quant:
+            self.register_buffer("scale", torch.ones((out_features, num_groups), dtype=torch.uint8))
+            self.register_buffer("scale_factor", torch.ones((out_features, 1), dtype=torch.float16))
+        else:
+            self.register_buffer("scale", torch.ones((out_features, num_groups), dtype=torch.float16))
+            self.register_buffer("scale_factor", None)
         if bits == 4 and self.scheme == "minmax":
             self.register_buffer("zeros", torch.zeros((out_features, num_groups), dtype=torch.float16))
         else:
@@ -465,6 +546,7 @@ class PackedLinear(nn.Module):
             self.register_buffer("bias", None)
         self._cached_dt: torch.dtype | None = None
         self._cached_scale: torch.Tensor | None = None
+        self._cached_scale_factor: torch.Tensor | None = None
         self._cached_bias: torch.Tensor | None = None
 
     @classmethod
@@ -476,6 +558,7 @@ class PackedLinear(nn.Module):
         group_size: int = DEFAULT_GROUP_SIZE,
         scheme: str = "nf4",
         mse_scale_opt: bool = True,
+        double_quant: bool = False,
     ) -> "PackedLinear":
         """Quantize an ``nn.Linear`` into a ``PackedLinear``."""
         mod = cls(
@@ -485,25 +568,46 @@ class PackedLinear(nn.Module):
             bias=linear.bias is not None,
             group_size=group_size,
             scheme=scheme,
+            double_quant=double_quant,
         )
         q, scale, zeros, _, _ = _quantize_rows(
             linear.weight, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt
         )
         dev = linear.weight.device
         mod.qweight.copy_(q.to(dev))
-        mod.scale.copy_(scale.to(dev))
+        if mod.double_quant and mod.scale_factor is not None:
+            sq, sf = _quantize_scales_u8(scale.to(torch.float32))
+            mod.scale.copy_(sq.to(dev))
+            mod.scale_factor.copy_(sf.to(dev))
+        else:
+            mod.scale.copy_(scale.to(dev))
         if zeros is not None and mod.zeros is not None:
             mod.zeros.copy_(zeros.to(dev))
         if linear.bias is not None and mod.bias is not None:
             mod.bias.copy_(linear.bias.detach().to(torch.float32))
         return mod.to(dev)
 
+    def _resolve_scale(self, dt: torch.dtype) -> torch.Tensor:
+        if self.double_quant and self.scale_factor is not None:
+            work_dt = dt if dt in (torch.bfloat16, torch.float16) else torch.float32
+            sf = self._cached_scale_factor
+            if sf is None or sf.dtype != work_dt or sf.device != self.scale_factor.device:
+                sf = self.scale_factor if self.scale_factor.dtype == work_dt else self.scale_factor.to(work_dt)
+                self._cached_scale_factor = sf
+            return self.scale.to(work_dt) * sf
+        return self._cached_scale if self._cached_scale is not None else self.scale
+
     @property
     def weight(self) -> torch.Tensor:
         """On-the-fly dequantized weight for modules (e.g. MultiheadAttention) reading .weight directly."""
+        sc = (
+            self.scale.to(torch.float32) * self.scale_factor.to(torch.float32)
+            if (self.double_quant and self.scale_factor is not None)
+            else self.scale
+        )
         return _dequantize_rows(
             self.qweight,
-            self.scale,
+            sc,
             self.zeros,
             self.bits,
             self.in_features,
@@ -514,15 +618,23 @@ class PackedLinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         dt = x.dtype
-        if self._cached_dt != dt or (self._cached_scale is not None and self._cached_scale.device != self.scale.device):
+        if self._cached_dt != dt or (
+            not self.double_quant
+            and self._cached_scale is not None
+            and self._cached_scale.device != self.scale.device
+        ):
             self._cached_dt = dt
-            self._cached_scale = self.scale if self.scale.dtype == dt else self.scale.to(dt)
+            if not self.double_quant:
+                self._cached_scale = self.scale if self.scale.dtype == dt else self.scale.to(dt)
+            else:
+                self._cached_scale = None
+                self._cached_scale_factor = None
             self._cached_bias = (
                 None if self.bias is None else (self.bias if self.bias.dtype == dt else self.bias.to(dt))
             )
         w = _dequantize_rows(
             self.qweight,
-            self._cached_scale if self._cached_scale is not None else self.scale,
+            self._resolve_scale(dt),
             self.zeros,
             self.bits,
             self.in_features,
@@ -612,15 +724,37 @@ def pack_module(
     min_numel: int = 128,
     group_size: int = DEFAULT_GROUP_SIZE,
     scheme: str = "nf4",
+    mse_scale_opt: bool = True,
+    double_quant: bool = False,
 ) -> nn.Module:
     """Recursively replace ``nn.Linear`` and ``nn.Embedding`` with packed equivalents in-place."""
     for name, child in list(module.named_children()):
         if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
-            setattr(module, name, PackedLinear.from_linear(child, bits=bits, group_size=group_size, scheme=scheme))
+            setattr(
+                module,
+                name,
+                PackedLinear.from_linear(
+                    child,
+                    bits=bits,
+                    group_size=group_size,
+                    scheme=scheme,
+                    mse_scale_opt=mse_scale_opt,
+                    double_quant=double_quant,
+                ),
+            )
         elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
-            setattr(module, name, PackedEmbedding.from_embedding(child, bits=bits, group_size=group_size))
+            emb_bits = 4 if bits == 3 else bits
+            setattr(module, name, PackedEmbedding.from_embedding(child, bits=emb_bits, group_size=group_size))
         else:
-            pack_module(child, bits=bits, min_numel=min_numel, group_size=group_size, scheme=scheme)
+            pack_module(
+                child,
+                bits=bits,
+                min_numel=min_numel,
+                group_size=group_size,
+                scheme=scheme,
+                mse_scale_opt=mse_scale_opt,
+                double_quant=double_quant,
+            )
     return module
 
 
@@ -648,17 +782,37 @@ def pack_module_mixed(
     min_numel: int = 128,
     group_size: int = DEFAULT_GROUP_SIZE,
     scheme: str = "nf4",
+    mse_scale_opt: bool = True,
+    double_quant: bool = False,
+    adaptive_sensitivity: bool = True,
+    sensitivity_threshold: float = 12.0,
     prefix: str = "",
 ) -> nn.Module:
-    """Quantize sensitive attention/IO layers at higher precision (8-bit) and bulky MLPs at 4-bit (NF4)."""
+    """Quantize sensitive/high-outlier layers at higher precision and bulky MLPs at lower precision."""
     for name, child in list(module.named_children()):
         full_name = f"{prefix}.{name}" if prefix else name
         if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
             lowered = full_name.lower()
-            bits = sensitive_bits if any(pat in lowered for pat in sensitive_patterns) else default_bits
-            setattr(module, name, PackedLinear.from_linear(child, bits=bits, group_size=group_size, scheme=scheme))
+            is_sensitive = any(pat in lowered for pat in sensitive_patterns)
+            if not is_sensitive and adaptive_sensitivity and sensitive_bits > default_bits:
+                is_sensitive = weight_outlier_ratio(child.weight) >= sensitivity_threshold
+            bits = sensitive_bits if is_sensitive else default_bits
+            layer_scheme = "int8" if bits == 8 else ("nf3" if bits == 3 else ("nf4" if scheme == "nf3" else scheme))
+            setattr(
+                module,
+                name,
+                PackedLinear.from_linear(
+                    child,
+                    bits=bits,
+                    group_size=group_size,
+                    scheme=layer_scheme,
+                    mse_scale_opt=mse_scale_opt,
+                    double_quant=double_quant,
+                ),
+            )
         elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
-            setattr(module, name, PackedEmbedding.from_embedding(child, bits=sensitive_bits, group_size=group_size))
+            emb_bits = 4 if sensitive_bits == 3 else sensitive_bits
+            setattr(module, name, PackedEmbedding.from_embedding(child, bits=emb_bits, group_size=group_size))
         else:
             pack_module_mixed(
                 child,
@@ -668,6 +822,10 @@ def pack_module_mixed(
                 min_numel=min_numel,
                 group_size=group_size,
                 scheme=scheme,
+                mse_scale_opt=mse_scale_opt,
+                double_quant=double_quant,
+                adaptive_sensitivity=adaptive_sensitivity,
+                sensitivity_threshold=sensitivity_threshold,
                 prefix=full_name,
             )
     return module
@@ -702,7 +860,7 @@ def auto_profile(**overrides) -> ResourceProfile:
 
 
 def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Module:
-    """One-line model compression using a ResourceProfile (``zero`` | ``mixed`` | ``eco`` | ``turbo``)."""
+    """One-line model compression using a ResourceProfile (``zero`` | ``mixed`` | ``eco`` | ``ultra`` | ``extreme``)."""
     cfg = resolve_resource_profile(profile_name, **overrides)
     if cfg.quant_mode == "mixed":
         return pack_module_mixed(
@@ -712,6 +870,10 @@ def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Modul
             min_numel=cfg.min_numel,
             group_size=cfg.group_size,
             scheme=cfg.quant_scheme,
+            mse_scale_opt=cfg.mse_scale_opt,
+            double_quant=cfg.double_quant,
+            adaptive_sensitivity=cfg.adaptive_sensitivity,
+            sensitivity_threshold=cfg.sensitivity_threshold,
         )
     return pack_module(
         module,
@@ -719,6 +881,8 @@ def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Modul
         min_numel=cfg.min_numel,
         group_size=cfg.group_size,
         scheme=cfg.quant_scheme,
+        mse_scale_opt=cfg.mse_scale_opt,
+        double_quant=cfg.double_quant,
     )
 
 
