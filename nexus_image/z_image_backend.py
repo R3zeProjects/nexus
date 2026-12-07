@@ -154,15 +154,21 @@ def _round_dim16(v: int) -> int:
 
 
 @contextmanager
-def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_steps: int = 9):
-    """First-Block Residual Cache (FBCache) for DiT transformers: skips deep blocks on low-delta middle steps."""
-    stats: dict[str, int] = {"steps_cached": 0, "steps_total": 0}
-    if (
-        threshold <= 0.0
-        or transformer is None
-        or not hasattr(transformer, "layers")
-        or len(transformer.layers) < 4
-    ):
+def _dit_first_block_cache(
+    transformer: Any,
+    *,
+    threshold: float = 0.0,
+    total_steps: int = 9,
+    stream_blocks: bool = False,
+):
+    """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Async Double-Buffered Block Streamer."""
+    import torch
+    import torch.nn as _nn
+
+    stats: dict[str, int] = {"steps_cached": 0, "steps_total": 0, "blocks_streamed": 0}
+    has_layers = transformer is not None and hasattr(transformer, "layers") and len(transformer.layers) >= 4
+    do_stream = bool(stream_blocks and has_layers and torch.cuda.is_available())
+    if not has_layers or (threshold <= 0.0 and not do_stream):
         try:
             yield stats
         finally:
@@ -176,6 +182,7 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
 
     orig_layers = transformer.layers
     num_layers = len(orig_layers)
+    min_skip_step = 1 if int(total_steps) <= 6 else 2
     state: dict[str, Any] = {
         "step_idx": 0,
         "consec_skips": 0,
@@ -187,11 +194,83 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
         "step_r0": None,
     }
 
+    # Pre-capture pinned CPU tensor snapshots for O(1)-VRAM double-buffered async streaming
+    pinned_snapshots: list[list[tuple[Any, bool, str, Any]]] = []
+    packed_mods_per_layer: list[list[Any]] = []
+    prefetch_stream = torch.cuda.Stream() if do_stream else None
+    gpu_slots: dict[int, tuple[list[Any], Any]] = {}
+
+    if do_stream:
+        from nexus_simple.runtimes.packed_layers import PackedLinear
+
+        for layer in orig_layers:
+            snap: list[tuple[Any, bool, str, Any]] = []
+            pmods: list[Any] = []
+            for m in layer.modules():
+                if isinstance(m, PackedLinear):
+                    pmods.append(m)
+                for pname, p in list(m._parameters.items()):
+                    if p is not None:
+                        snap.append((m, True, pname, p))
+                for bname, b in list(m._buffers.items()):
+                    if b is not None:
+                        snap.append((m, False, bname, b))
+            pinned_snapshots.append(snap)
+            packed_mods_per_layer.append(pmods)
+
+    def _prefetch_block(idx: int) -> None:
+        if not do_stream or idx < 0 or idx >= num_layers or idx in gpu_slots:
+            return
+        assert prefetch_stream is not None
+        gpu_tensors: list[Any] = []
+        with torch.cuda.stream(prefetch_stream):
+            for _, is_param, _, t in pinned_snapshots[idx]:
+                gt = t.to("cuda", non_blocking=True)
+                gpu_tensors.append(_nn.Parameter(gt, requires_grad=False) if is_param else gt)
+            ev = torch.cuda.Event()
+            ev.record(prefetch_stream)
+        gpu_slots[idx] = (gpu_tensors, ev)
+
+    def _activate_block(idx: int) -> None:
+        if not do_stream:
+            return
+        if idx not in gpu_slots:
+            _prefetch_block(idx)
+        gpu_tensors, ev = gpu_slots[idx]
+        cur_stream = torch.cuda.current_stream()
+        cur_stream.wait_event(ev)
+        for (m, is_param, name, _), gt in zip(pinned_snapshots[idx], gpu_tensors):
+            gt.record_stream(cur_stream)
+            if is_param:
+                m._parameters[name] = gt
+            else:
+                m._buffers[name] = gt
+        stats["blocks_streamed"] += 1
+
+    def _release_block(idx: int) -> None:
+        if not do_stream:
+            return
+        for m, is_param, name, orig_t in pinned_snapshots[idx]:
+            if is_param:
+                m._parameters[name] = orig_t
+            else:
+                m._buffers[name] = orig_t
+        for pm in packed_mods_per_layer[idx]:
+            pm._cached_dt = None
+            pm._cached_scale = None
+            pm._cached_scale_factor = None
+            pm._cached_bias = None
+            pm._cached_fp8_sb = None
+            pm._cached_fp8_inv = None
+        gpu_slots.pop(idx, None)
+
     def _identity_layer(unified: Any, *args: Any, **kwargs: Any) -> Any:
         return unified
 
     def _layer0_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
+        _activate_block(0)
         h0 = orig_layers[0](unified, *args, **kwargs)
+        _release_block(0)
         r0 = h0 - unified
         step_idx = int(state["step_idx"])
         stats["steps_total"] += 1
@@ -199,8 +278,9 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
         prev_r0 = state["prev_r0"]
         cached_deep = state["cached_deep"]
         if (
-            step_idx >= 2
-            and step_idx < max(3, int(total_steps) - 1)
+            threshold > 0.0
+            and step_idx >= min_skip_step
+            and step_idx < max(2, int(total_steps) - 1)
             and int(state["consec_skips"]) == 0
             and prev_r0 is not None
             and cached_deep is not None
@@ -214,7 +294,6 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
                 stats["steps_cached"] += 1
                 prev_deep = state["prev_cached_deep"]
                 if prev_deep is not None and prev_deep.shape == cached_deep.shape:
-                    # 1st-order TaylorSeer damped trajectory extrapolation (eliminates 1-step sharpness lag)
                     pred_deep = cached_deep + 0.45 * (cached_deep - prev_deep)
                 else:
                     pred_deep = cached_deep
@@ -223,12 +302,32 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
         state["consec_skips"] = 0
         state["step_h0"] = h0
         state["step_r0"] = r0
+        if do_stream:
+            _prefetch_block(1)
         return h0
+
+    def _make_mid_wrap(idx: int):
+        def _mid_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
+            if state["skip"]:
+                return unified
+            if do_stream:
+                _prefetch_block(idx + 1)
+                _activate_block(idx)
+            out = orig_layers[idx](unified, *args, **kwargs)
+            if do_stream:
+                _release_block(idx)
+            return out
+
+        return _mid_wrap
 
     def _last_layer_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
         if state["skip"]:
             return unified
+        if do_stream:
+            _activate_block(num_layers - 1)
         h_end = orig_layers[num_layers - 1](unified, *args, **kwargs)
+        if do_stream:
+            _release_block(num_layers - 1)
         if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
             state["prev_cached_deep"] = state["cached_deep"]
             state["cached_deep"] = (h_end - state["step_h0"]).detach()
@@ -237,7 +336,7 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
         state["step_r0"] = None
         return h_end
 
-    import torch.nn as _nn
+    mid_wrappers = [_make_mid_wrap(i) for i in range(1, num_layers - 1)] if do_stream else None
 
     class _CachedLayerSequence(_nn.Module):
         def __init__(self, wrapped: Any) -> None:
@@ -252,6 +351,8 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
             for idx in range(1, num_layers - 1):
                 if state["skip"]:
                     yield _identity_layer
+                elif mid_wrappers is not None:
+                    yield mid_wrappers[idx - 1]
                 else:
                     yield orig_layers[idx]
             yield _last_layer_wrap
@@ -260,6 +361,10 @@ def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_st
     try:
         yield stats
     finally:
+        if do_stream:
+            for idx in list(gpu_slots.keys()):
+                _release_block(idx)
+            gpu_slots.clear()
         transformer._modules["layers"] = orig_layers
         state.clear()
         try:
@@ -494,11 +599,12 @@ class HeavyZImageSession:
             cfg = ZImageTransformer2DModel.load_config(str(self.model_dir / "transformer"))
             with init_empty_weights():
                 empty_tr = ZImageTransformer2DModel.from_config(cfg)
+            stream_mode = bool(getattr(self.resource_profile, "stream_blocks", False))
             slab_stats = load_packed_module_slab(
                 empty_tr,
                 slab_p,
-                target_device="cuda",
-                use_pinned_bus=True,
+                target_device="cpu" if stream_mode else "cuda",
+                use_pinned_bus=not stream_mode,
                 io_chunk_bytes=self.io_chunk_bytes,
             )
             self.transformer = empty_tr.eval()
@@ -507,14 +613,28 @@ class HeavyZImageSession:
                 from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
 
                 fused_swiglu = fuse_fp8_swiglu(self.transformer)
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+            if stream_mode:
+                from nexus_simple.runtimes.packed_layers import pin_module_tensors
+
+                for pname, p in list(self.transformer.named_parameters(recurse=False)):
+                    self.transformer._parameters[pname] = torch.nn.Parameter(p.to("cuda"), requires_grad=False)
+                for bname, b in list(self.transformer.named_buffers(recurse=False)):
+                    if b is not None:
+                        self.transformer._buffers[bname] = b.to("cuda")
+                for child_name, child_mod in self.transformer.named_children():
+                    if child_name == "layers":
+                        pin_module_tensors(child_mod)
+                    else:
+                        child_mod.to("cuda")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             self.load_telemetry = {
                 "source": "nexus_mapped_slab",
                 "profile": self.resource_profile.name,
                 "quant_mode": self.quant_mode,
                 "quant_bits": self.quant_bits,
                 "group_size": self.group_size,
+                "stream_blocks": stream_mode,
                 "slab_hit": True,
                 "slab_path": str(slab_p),
                 "packed_bytes": slab_stats["packed_bytes"],
@@ -529,6 +649,7 @@ class HeavyZImageSession:
                 dtype=torch.bfloat16,
                 low_cpu_mem_usage=True,
             )
+            stream_mode = bool(getattr(self.resource_profile, "stream_blocks", False))
             q_stats = quantize_module_to_device(
                 tr,
                 bits=self.quant_bits,
@@ -543,7 +664,7 @@ class HeavyZImageSession:
                 sensitivity_threshold=self.resource_profile.sensitivity_threshold,
                 fp8_compute=self.resource_profile.fp8_compute,
                 quant_device="cuda",
-                target_device="cuda",
+                target_device="cpu" if stream_mode else "cuda",
                 keep_dtype="bfloat16",
             )
             self.transformer = tr.eval()
@@ -560,12 +681,34 @@ class HeavyZImageSession:
                     },
                 )
                 save_ms = float(s_info["elapsed_ms"])
+            fused_swiglu = 0
+            if self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8":
+                from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
+
+                fused_swiglu = fuse_fp8_swiglu(self.transformer)
+            if stream_mode:
+                from nexus_simple.runtimes.packed_layers import pin_module_tensors
+
+                for pname, p in list(self.transformer.named_parameters(recurse=False)):
+                    self.transformer._parameters[pname] = torch.nn.Parameter(p.to("cuda"), requires_grad=False)
+                for bname, b in list(self.transformer.named_buffers(recurse=False)):
+                    if b is not None:
+                        self.transformer._buffers[bname] = b.to("cuda")
+                for child_name, child_mod in self.transformer.named_children():
+                    if child_name == "layers":
+                        pin_module_tensors(child_mod)
+                    else:
+                        child_mod.to("cuda")
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             self.load_telemetry = {
                 "source": "pretrained_quantized",
                 "profile": self.resource_profile.name,
                 "quant_mode": self.quant_mode,
                 "quant_bits": self.quant_bits,
                 "group_size": self.group_size,
+                "stream_blocks": stream_mode,
+                "fused_swiglu": fused_swiglu,
                 "slab_hit": False,
                 "slab_path": str(slab_p) if self.use_slab_cache else None,
                 "raw_bytes": q_stats["raw_bytes"],
@@ -650,6 +793,7 @@ def get_heavy_zimage_session(
         probe.quant_mode,
         probe.quant_bits,
         probe.group_size,
+        probe.stream_blocks,
         probe.vae_offload,
         probe.vae_tiling,
         probe.vae_slicing,
@@ -774,6 +918,7 @@ def run_z_image_inprocess(
         session.transformer,
         threshold=float(getattr(session.resource_profile, "step_cache_threshold", 0.0)),
         total_steps=max(2, int(steps)),
+        stream_blocks=bool(getattr(session.resource_profile, "stream_blocks", False)),
     ) as step_cache_stats:
         if base_image is not None and (mask_image is not None or bbox is not None):
             mode = "inpaint"

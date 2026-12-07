@@ -407,6 +407,17 @@ class HeavyBridgeTests(unittest.TestCase):
         self.assertLess(dit.layers[3].calls, dit.layers[0].calls)
         self.assertIsInstance(dit.layers, nn.ModuleList)
 
+        # Verify v0.1.10 O(1)-VRAM streaming profiles resolve cleanly
+        from nexus_simple import profile
+
+        nano = profile("nano")
+        self.assertTrue(nano.stream_blocks)
+        self.assertEqual(nano.quant_bits, 3)
+        self.assertTrue(nano.double_quant)
+        sfp8 = profile("stream_fp8")
+        self.assertTrue(sfp8.stream_blocks)
+        self.assertEqual(sfp8.quant_mode, "fp8")
+
 
 if __name__ == "__main__":
     unittest.main()
