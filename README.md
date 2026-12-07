@@ -6,15 +6,16 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.1.4`
+- **Version:** `0.1.11`
 - **License:** MIT
 
-### What's new in 0.1.4
+### What's new in 0.1.11
 
-- **Faster NF4/NF3 inference:** NF4 quantization uses a byte lookup table and MSE-optimized scales; NF3 unpacking uses an integer path. Scale and dtype data are cached, and bfloat16/float16 dequantization stays in the requested dtype.
-- **Named resource profiles:** `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme` configure quantization, chunk size, offload, and default inference steps together.
-- **Hardware-aware selection:** `auto_profile()` chooses a profile from detected CUDA VRAM and bus topology, with overrides for individual settings.
-- **Lazy packing API:** `pack()` and `profile()` are exported from `nexus_simple`; the optional PyTorch runtime loads only when one of these features is used.
+- **NF4/NF3 precision and speed:** MSE-refined scales, double-quantized scales, lookup-table dequantization, and packed NF3/NF4 paths reduce model weight storage and compute overhead.
+- **FP8 Tensor Core inference:** Ada/Hopper GPUs can use native E4M3 GEMM, FP8 compute dispatch, cached activations, and fused SwiGLU layers when supported by the installed PyTorch and device.
+- **Hardware-aware profiles:** `auto_profile()` uses detected CUDA memory and bus topology; profiles now include `fp8`, `nano`, and `stream_fp8` alongside `zero`, `mixed`, `eco`, `turbo`, `max_speed`, `ultra`, and `extreme`.
+- **Low-memory safeguards:** `nano` and `stream_fp8` enforce 4 GB VRAM and RAM budgets and support pinned tensor streaming.
+- **Lazy packing API:** `pack()`, `profile()`, and `auto_profile()` are exported from `nexus_simple`; the optional PyTorch runtime loads only when these features are used.
 - The memory, retrieval, context, local inference, and distributed numeric-expert APIs remain available.
 
 ---
@@ -263,7 +264,7 @@ hardware_settings = auto_profile()
 print(settings.quant_scheme, settings.quant_bits, hardware_settings.name)
 ```
 
-`auto_profile()` selects a preset from detected CUDA VRAM and system bus topology. Profiles are configuration presets; actual speed and memory use depend on model, hardware, and backend. See `nexus_simple/runtimes/packed_layers.py` for available fields.
+`auto_profile()` selects a preset from detected CUDA VRAM and system bus topology. The `nano` and `stream_fp8` profiles set explicit 4 GB VRAM/RAM ceilings. Profiles are configuration presets; actual speed and memory use depend on model, hardware, and backend. See `nexus_simple/runtimes/packed_layers.py` for available fields.
 
 ## Visual Extension (`nexus-image`)
 
