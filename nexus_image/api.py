@@ -151,6 +151,18 @@ class NexusImage:
         finally:
             cache.close()
 
+    def cache_stats(self) -> dict[str, Any]:
+        """Return SSD disk usage statistics for cached ``.nxsb`` weight slabs."""
+        from .heavy_bridge import slab_cache_stats
+
+        return slab_cache_stats(self.cache_dir)
+
+    def prune_cache(self, keep_latest: int = 2) -> dict[str, Any]:
+        """Reclaim SSD space by pruning older unused ``.nxsb`` slabs."""
+        from .heavy_bridge import prune_slab_cache
+
+        return prune_slab_cache(self.cache_dir, keep_latest=keep_latest)
+
     def use(self, profile: str | None = None, *, mode: str | None = None, **overrides: Any) -> "NexusImage":
         """Switch resource profile (``zero``|``mixed``|``eco``|``ultra``|``extreme``|``max-speed``) or task mode."""
         if profile is not None:

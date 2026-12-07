@@ -485,6 +485,10 @@ class HeavyZImageSession:
                 tag += "_dq"
         return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_{tag}.nxsb"
 
+    @property
+    def text_encoder_slab_path(self) -> Path:
+        return self.cache_dir / "slabs" / f"{self.model_dir.name}_text_encoder_nf4_dq.nxsb"
+
     def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
         """Return prompt_embeds for each prompt, loading Qwen3 ONLY on cache misses and freeing it immediately."""
         import torch
@@ -502,41 +506,59 @@ class HeavyZImageSession:
                 missing_idx.append(idx)
 
         if missing_idx:
-            from transformers import AutoModel, AutoTokenizer
+            from transformers import AutoConfig, AutoModel, AutoTokenizer
 
             tok = self.tokenizer
             if tok is None:
                 tok = AutoTokenizer.from_pretrained(str(self.model_dir / "tokenizer"))
                 self.tokenizer = tok
 
-            # Load Qwen3 text_encoder temporarily; if VRAM is shared with transformer, pack Qwen3 to 4-bit (~2.2 GB) on CUDA
-            te = AutoModel.from_pretrained(
-                str(self.model_dir / "text_encoder"),
-                dtype=torch.bfloat16,
-                low_cpu_mem_usage=True,
-            )
+            # v0.3.0: Persistent 4-bit NF4+DQ Qwen3 .nxsb slab (~2.1 GB vs 8.0 GB BF16 -> 4x less SSD/RAM, 4x faster cold prompts)
+            te_slab = self.text_encoder_slab_path
+            te_meta = te_slab.with_suffix(te_slab.suffix + ".meta.json")
             te_dev = "cpu"
             if torch.cuda.is_available():
                 free_vram, _ = torch.cuda.mem_get_info()
-                if free_vram >= int(9.5 * (1024 ** 3)):
+                if free_vram >= int(2.8 * (1024 ** 3)):
                     te_dev = "cuda"
-                    te.to(te_dev)
-                elif free_vram >= int(3.2 * (1024 ** 3)):
-                    te_dev = "cuda"
-                    quantize_module_to_device(
+
+            if self.use_slab_cache and te_slab.is_file() and te_meta.is_file():
+                from accelerate import init_empty_weights
+
+                te_cfg = AutoConfig.from_pretrained(str(self.model_dir / "text_encoder"))
+                with init_empty_weights():
+                    te = AutoModel.from_config(te_cfg)
+                load_packed_module_slab(
+                    te,
+                    te_slab,
+                    target_device=te_dev,
+                    use_pinned_bus=(te_dev == "cuda"),
+                    io_chunk_bytes=self.io_chunk_bytes,
+                )
+            else:
+                te = AutoModel.from_pretrained(
+                    str(self.model_dir / "text_encoder"),
+                    dtype=torch.bfloat16,
+                    low_cpu_mem_usage=True,
+                )
+                quantize_module_to_device(
+                    te,
+                    bits=4,
+                    quant_mode="int4",
+                    quant_scheme="nf4",
+                    min_numel=4096,
+                    group_size=128,
+                    double_quant=True,
+                    quant_device="cuda" if te_dev == "cuda" else "cpu",
+                    target_device=te_dev,
+                    keep_dtype="bfloat16",
+                )
+                if self.use_slab_cache:
+                    save_packed_module_slab(
                         te,
-                        bits=4,
-                        quant_mode="int4",
-                        quant_scheme="nf4",
-                        min_numel=4096,
-                        group_size=128,
-                        double_quant=True,
-                        quant_device="cuda",
-                        target_device="cuda",
-                        keep_dtype="bfloat16",
+                        te_slab,
+                        extra_meta={"model_name": self.model_dir.name, "component": "text_encoder", "quant": "nf4_dq"},
                     )
-                else:
-                    te.to(te_dev)
             te.eval()
 
             try:

@@ -349,7 +349,7 @@ def _assign_state_tensor(module: Any, full_key: str, tensor: Any) -> None:
 
 
 def _trim_process_ram() -> None:
-    """Release freed Python heap & cold OS working-set pages immediately (v0.2.1 RAM compression across all modes)."""
+    """Release freed Python heap & cold OS working-set pages immediately (v0.2.1+ RAM compression across all modes)."""
     gc.collect()
     if os.name == "nt":
         try:
@@ -361,6 +361,52 @@ def _trim_process_ram() -> None:
             k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
         except Exception:
             pass
+
+
+def slab_cache_stats(cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR) -> dict[str, Any]:
+    """Inspect SSD disk usage of cached ``.nxsb`` weight slabs."""
+    slabs_dir = Path(cache_dir) / "slabs"
+    if not slabs_dir.is_dir():
+        return {"dir": str(slabs_dir), "count": 0, "total_gb": 0.0, "files": []}
+    files = []
+    total = 0
+    for p in sorted(slabs_dir.glob("*.nxsb")):
+        sz = p.stat().st_size
+        meta_p = p.with_suffix(p.suffix + ".meta.json")
+        if meta_p.is_file():
+            sz += meta_p.stat().st_size
+        total += sz
+        files.append({"name": p.name, "size_gb": round(sz / 1e9, 3), "mtime": p.stat().st_mtime})
+    return {"dir": str(slabs_dir), "count": len(files), "total_gb": round(total / 1e9, 3), "files": files}
+
+
+def prune_slab_cache(
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    *,
+    keep_latest: int = 2,
+    keep_substrings: tuple[str, ...] = ("text_encoder",),
+) -> dict[str, Any]:
+    """Reclaim SSD space by removing older unused ``.nxsb`` slabs while keeping the newest/essential ones."""
+    slabs_dir = Path(cache_dir) / "slabs"
+    if not slabs_dir.is_dir():
+        return {"removed": [], "freed_gb": 0.0}
+    all_slabs = sorted(slabs_dir.glob("*.nxsb"), key=lambda p: p.stat().st_mtime, reverse=True)
+    kept = 0
+    removed: list[str] = []
+    freed = 0
+    for p in all_slabs:
+        if any(s in p.name for s in keep_substrings):
+            continue
+        if kept < max(0, int(keep_latest)):
+            kept += 1
+            continue
+        meta_p = p.with_suffix(p.suffix + ".meta.json")
+        for target in (p, meta_p):
+            if target.is_file():
+                freed += target.stat().st_size
+                target.unlink()
+        removed.append(p.name)
+    return {"removed": removed, "freed_gb": round(freed / 1e9, 3)}
 
 
 def load_packed_module_slab(

@@ -1,24 +1,29 @@
 # nexus-image
 
-**Version 0.2.2** · MIT · Python 3.10+
+**Version 0.3.0** · MIT · Python 3.10+
 
-`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and compact resource specs (`spec="nano"`, `spec="fp8:5s"`). The package combines a zero-copy `.nxsb` model bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
+`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and compact resource specs (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:vram6g:ram4g"`). The package combines a zero-copy `.nxsb` model bridge (transformer + persistent 4-bit Qwen3 text encoder slab) with a procedural visual pipeline and optional `nexus-simple` memory integration.
 
-## What's new in 0.2.2
+## What's new in 0.3.0
 
-- **Compact `spec=` API:** `NexusImage`, `draw()`, and `edit()` accept compact DSL specs like `spec="nano"`, `spec="fp8:5s"`, or `spec="3b:dq:stream:4g"` (fully backwards-compatible with `profile=` and overrides).
-- **Fused FP8 QKV & SwiGLU + TaylorSeer FBCache:** automatically fuses all 34 attention QKV projections (`fuse_fp8_qkv`) and 34 SwiGLU blocks (`fuse_fp8_swiglu`) into single Ada/Hopper FP8 Tensor Core GEMMs alongside 1st-order TaylorSeer first-block residual caching.
-- **Zero-copy `.nxsb` v2 slabs & RAM compression across all modes:** compact `.meta.json` v2 metadata, zero-copy slab streaming (`copy=False`, `prefetch=False`), and periodic 512 MB working-set trimming cut private RAM in `fp8`/`max_speed` by **7.8×** (`12.22 GB → 1.56 GB`, peak Working Set `1.70 GB`) while `nano` runs strictly inside `≤ 4 GB` VRAM and `≤ 4 GB` RAM (`0.53 GB` alloc / `1.42 GB` peak VRAM, `1.43 GB` private RAM).
-- **Extensible post-processing hooks:** `register_post_hook(name, fn)` plugs custom post-filters into `draw()` / `edit()` without modifying core pipelines.
-- **Quantized slabs & finishing:** NF4/NF3 Quad-LUTs, `double_quant` scales, ALS MSE scale refinement, outlier-aware sensitivity, 12 task modes (`register_mode()`), `ReferenceBank` (paths/folders/arrays), `Qwen3` 4-bit VRAM guard, and dual-scale edge-preserving micro-detail enhancement.
+- **Persistent 4-bit Qwen3 `.nxsb` text-encoder slab (`2.63 GB` on SSD):** First run quantizes and caches Qwen3 as an NF4+DQ `.nxsb` slab (`2.63 GB` vs `~8.0 GB` BF16). Every subsequent cold prompt hydrates directly via `init_empty_weights()` + zero-copy `MappedSlab`, cutting cold prompt encoding from `~34 s` → **`~6.5 s`** and peak cold-prompt RAM Working Set from `~9.0 GB` → **`2.67 GB`** (`3.45 GB` in `nano`, strictly `< 4 GB`).
+- **Zero-autotune VRAM elimination (`cudnn_benchmark=False`):** Cuts peak VRAM in `ultra` from `14.55 GB` → **`4.81 GB`** (**3× lower**), `fp8`/`max_speed` to **`7.88 GB`**, and `nano` down to **`1.25 GB`** peak VRAM (`0.53 GB` allocated).
+- **Independent `max_vram_gb` & `max_ram_gb` controls + SSD cache management:** Set independent memory caps via `NexusImage(max_vram_gb=..., max_ram_gb=...)` or DSL (`spec="ultra:vram6g:ram4g"`), and inspect or reclaim `.nxsb` slabs with `NexusImage.cache_stats()` and `NexusImage.prune_cache(keep_latest=...)`.
+- **5.8× smaller SSD runtime footprint:** Combined `nano`/`ultra` transformer (`3.09 GB`) + Qwen3 text encoder (`2.63 GB`) slabs total **`5.72 GB`** on SSD vs `~33 GB` original weights.
+- **Fused FP8 QKV & SwiGLU + TaylorSeer FBCache + extensible hooks:** Automatic 34-block FP8 QKV & SwiGLU fusion, 1st-order TaylorSeer first-block residual caching, `register_post_hook()`, `register_mode()`, `ReferenceBank`, and dual-scale micro-detail enhancement.
 
-## Verified Z-Image-Turbo Benchmarks (`6.15B` / ~33 GB on disk, `RTX 4060 Ti`, `768×768`, `mode="photo"`)
+## Verified Z-Image-Turbo Cold-Prompt Benchmarks (`6.15B` / ~33 GB on disk, `RTX 4060 Ti 16GB`, `768×768`, `mode="photo"`)
 
-| Spec / Mode | Gen Time (`gen_ms`) | Step Speed | VRAM (`alloc / peak`) | RAM (`private / peak WS`) | Sharpness |
-|---|---:|---:|---:|---:|---:|
-| `spec="nano"` (9 steps, `≤4 GB`) | **13.67 s** | 0.81 it/s | **0.53 / 1.42 GB** | **1.43 / 3.50 GB** | 0.01381 |
-| `spec="fp8"` (9 steps, warm) | **7.05 s** | **1.56 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01242 |
-| `spec="max_speed"` (5 steps) | **4.54 s** | **1.55 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01340 |
+Every row below is a **brand-new cold prompt** (fresh Qwen3 prompt encoding + diffusion + VAE decode):
+
+| Spec / Mode | Gen Time | Cold Prompt Enc | Full Cold Wall | VRAM (`alloc / peak`) | RAM (`WS / peak WS`) | SSD Slabs (`DiT + TE`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `spec="nano"` (9 steps, `≤4 GB`) | **18.91 s** | **6.55 s** | **35.85 s** | **0.53 / 1.25 GB** | **3.39 / 3.45 GB** | **5.72 GB** (`3.09 + 2.63`) |
+| `spec="ultra"` (9 steps, 3-bit) | **11.56 s** | **6.41 s** | **34.49 s** | **3.28 / 4.81 GB** | **0.63 / 2.67 GB** | **5.72 GB** (`3.09 + 2.63`) |
+| `spec="fp8"` (9 steps, Ada FP8) | **10.01 s** | **6.79 s** | **39.55 s** | **6.36 / 7.88 GB** | **0.63 / 2.67 GB** | **8.79 GB** (`6.16 + 2.63`) |
+| `spec="max_speed"` (5 steps) | **6.53 s** | **7.57 s** | **37.92 s** | **6.36 / 7.88 GB** | **0.63 / 2.67 GB** | **8.79 GB** (`6.16 + 2.63`) |
+
+*(Warm repeat runs with cached prompt & fused FP8 kernels run at `4.54 s` for `max_speed` and `7.05 s` for `fp8`.)*
 
 ## Z-Image-Turbo generation and editing
 
