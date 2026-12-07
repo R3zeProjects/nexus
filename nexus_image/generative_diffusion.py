@@ -63,26 +63,38 @@ def apply_detail_micro_enhance_np(
     contour_mask=None,
     eye_lock_mask=None,
 ):
-    """Edge-preserving latent-VAE-inspired micro-detail & crispness boost without ringing."""
+    """Dual-scale edge-preserving, highlight/shadow-protected micro-detail & crispness boost without ringing."""
     if _np is None or strength <= 1e-4:
         return rgb
     h, w = rgb.shape[:2]
     if w < 4 or h < 4:
         return rgb
     amt = clamp(float(strength), 0.0, 0.85)
-    blur = (
+    # Fine 1-px Gaussian-like blur for crisp fur/fabric/hair micro-detail
+    blur1 = (
         rgb * 0.40
         + (_np.roll(rgb, -1, axis=0) + _np.roll(rgb, 1, axis=0) + _np.roll(rgb, -1, axis=1) + _np.roll(rgb, 1, axis=1)) * 0.15
     )
-    high = rgb - blur
-    # Softly damp extreme edge halos while crispifying internal textures & fur/plumage strands
-    damp = _np.ones((h, w, 1), dtype=_np.float32)
+    # Medium 2-px local-contrast blur for tactile depth & clarity
+    blur2 = (
+        blur1 * 0.40
+        + (_np.roll(blur1, -2, axis=0) + _np.roll(blur1, 2, axis=0) + _np.roll(blur1, -2, axis=1) + _np.roll(blur1, 2, axis=1)) * 0.15
+    )
+    high_fine = rgb - blur1
+    high_mid = blur1 - blur2
+    # Edge-preserving halo suppression (bilateral-style damping on large jumps) + shadow/highlight protection
+    edge_mag = _np.abs(high_fine).mean(axis=-1, keepdims=True)
+    halo_guard = 1.0 / (1.0 + (edge_mag * 10.0) ** 2)
+    luma = 0.299 * rgb[..., 0:1] + 0.587 * rgb[..., 1:2] + 0.114 * rgb[..., 2:3]
+    tone_guard = _np.clip(4.0 * luma * (1.0 - luma), 0.20, 1.0)
+    damp = halo_guard * tone_guard
     if contour_mask is not None:
-        damp = _np.clip(1.0 - _np.clip(contour_mask, 0.0, 1.0) * 0.45, 0.35, 1.0)[..., None]
+        damp = damp * _np.clip(1.0 - _np.clip(contour_mask, 0.0, 1.0) * 0.45, 0.35, 1.0)[..., None]
     if eye_lock_mask is not None:
         el = _np.clip(eye_lock_mask, 0.0, 1.0)[..., None]
         damp = damp * (1.0 + el * 0.25)
-    return _np.clip(rgb + high * (0.65 * amt) * damp, 0.0, 1.0)
+    detail = high_fine * (0.85 * amt) + high_mid * (0.35 * amt)
+    return _np.clip(rgb + detail * damp, 0.0, 1.0)
 
 
 def _compute_conditional_score_x0_pred(

@@ -226,7 +226,9 @@ class HeavyZImageSession:
     @property
     def transformer_slab_path(self) -> Path:
         scheme = self.resource_profile.quant_scheme
-        if self.quant_mode == "int8" and self.group_size == 64:
+        if self.quant_mode == "fp8" or scheme == "fp8":
+            tag = "fp8"
+        elif self.quant_mode == "int8" and self.group_size == 64:
             tag = "int8"
         elif self.quant_mode == "int4" and self.group_size == 64 and scheme == "minmax":
             tag = "int4"
@@ -413,6 +415,7 @@ class HeavyZImageSession:
                 double_quant=self.resource_profile.double_quant,
                 adaptive_sensitivity=self.resource_profile.adaptive_sensitivity,
                 sensitivity_threshold=self.resource_profile.sensitivity_threshold,
+                fp8_compute=self.resource_profile.fp8_compute,
                 quant_device="cuda",
                 target_device="cuda",
                 keep_dtype="bfloat16",

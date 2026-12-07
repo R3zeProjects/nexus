@@ -333,6 +333,45 @@ class HeavyBridgeTests(unittest.TestCase):
                 restored_out = empty(x).float()
             self.assertTrue(torch.allclose(ref_out, restored_out, atol=1e-4))
 
+    @unittest.skipIf(torch is None, "PyTorch not installed")
+    def test_v017_fp8_slab_roundtrip_and_dual_scale_detail(self) -> None:
+        from nexus_image import apply_detail_micro_enhance_np
+
+        torch.manual_seed(202)
+        mod = nn.Sequential(nn.Linear(128, 128), nn.GELU(), nn.Linear(128, 128)).eval()
+        x = torch.randn(16, 128, dtype=torch.bfloat16)
+        stats = quantize_module_to_device(
+            mod,
+            bits=8,
+            quant_mode="fp8",
+            quant_scheme="fp8",
+            min_numel=1024,
+            quant_device="cpu",
+            target_device="cpu",
+            keep_dtype="bfloat16",
+        )
+        self.assertEqual(stats["quant_mode"], "fp8")
+        self.assertEqual(stats["quantized_8bit"], 2)
+        with torch.no_grad():
+            ref_out = mod(x).float()
+
+        with tempfile.TemporaryDirectory() as td:
+            slab_p = Path(td) / "fp8_model.nxsb"
+            save_packed_module_slab(mod, slab_p)
+            with torch.device("meta"):
+                empty = nn.Sequential(nn.Linear(128, 128), nn.GELU(), nn.Linear(128, 128))
+            load_packed_module_slab(empty, slab_p, target_device="cpu", use_pinned_bus=False)
+            with torch.no_grad():
+                restored_out = empty(x).float()
+            self.assertTrue(torch.allclose(ref_out, restored_out, atol=1e-4))
+
+        # Verify dual-scale edge-preserving micro-detail boost increases texture sharpness cleanly
+        rng = np.random.default_rng(7)
+        img = np.clip(0.5 + rng.normal(0.0, 0.08, size=(64, 64, 3)).astype(np.float32), 0.0, 1.0)
+        enh = apply_detail_micro_enhance_np(img, strength=0.25)
+        self.assertEqual(enh.shape, img.shape)
+        self.assertGreater(float(np.abs(np.diff(enh, axis=1)).mean()), float(np.abs(np.diff(img, axis=1)).mean()))
+
 
 if __name__ == "__main__":
     unittest.main()

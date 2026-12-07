@@ -35,21 +35,22 @@ class ImageModePreset:
     default_steps: int | None = None
     mask_shape: str = "ellipse"
     ref_blend: float = 0.22
+    default_detail_enhance: float = 0.0
 
 
 IMAGE_MODES: dict[str, ImageModePreset] = {
     "default": ImageModePreset("default", ""),
-    "photo": ImageModePreset("photo", "photorealistic, natural lighting, crisp 85mm lens optics, fine micro-detail"),
-    "portrait": ImageModePreset("portrait", "studio portrait photography, shallow depth of field, sharp eyes, natural skin and fur texture"),
-    "cinema": ImageModePreset("cinema", "cinematic 35mm film still, dramatic rim lighting, rich shadows, anamorphic depth"),
-    "anime": ImageModePreset("anime", "high-detail anime illustration, crisp clean linework, vibrant cel shading, expressive lighting"),
-    "concept": ImageModePreset("concept", "masterpiece digital concept art, painterly brushwork, atmospheric perspective, epic composition"),
-    "product": ImageModePreset("product", "commercial studio product photography, clean softbox lighting, crisp reflections, ultra-sharp focus"),
-    "sketch": ImageModePreset("sketch", "clean architectural ink and graphite sketch, crisp line drawing, subtle cross-hatching", default_steps=5),
+    "photo": ImageModePreset("photo", "photorealistic, natural lighting, crisp 85mm lens optics, fine micro-detail", default_detail_enhance=0.18),
+    "portrait": ImageModePreset("portrait", "studio portrait photography, shallow depth of field, sharp eyes, natural skin and fur texture", default_detail_enhance=0.14),
+    "cinema": ImageModePreset("cinema", "cinematic 35mm film still, dramatic rim lighting, rich shadows, anamorphic depth", default_detail_enhance=0.16),
+    "anime": ImageModePreset("anime", "high-detail anime illustration, crisp clean linework, vibrant cel shading, expressive lighting", default_detail_enhance=0.12),
+    "concept": ImageModePreset("concept", "masterpiece digital concept art, painterly brushwork, atmospheric perspective, epic composition", default_detail_enhance=0.12),
+    "product": ImageModePreset("product", "commercial studio product photography, clean softbox lighting, crisp reflections, ultra-sharp focus", default_detail_enhance=0.20),
+    "sketch": ImageModePreset("sketch", "clean architectural ink and graphite sketch, crisp line drawing, subtle cross-hatching", default_steps=5, default_detail_enhance=0.15),
     "detail_swap": ImageModePreset("detail_swap", "seamless natural integration matching original lighting and perspective", default_strength=0.80, mask_shape="ellipse", ref_blend=0.28),
     "relight": ImageModePreset("relight", "consistent subject geometry with transformed atmospheric lighting and color grading", default_strength=0.48, ref_blend=0.35),
     "style_transfer": ImageModePreset("style_transfer", "preserving composition and subject while adopting reference artistic medium and palette", default_strength=0.58, ref_blend=0.35),
-    "upscale_refine": ImageModePreset("upscale_refine", "ultra-crisp high-frequency micro-detail, sharp texture refinement, zero artifacts", default_strength=0.32, default_steps=9, ref_blend=0.15),
+    "upscale_refine": ImageModePreset("upscale_refine", "ultra-crisp high-frequency micro-detail, sharp texture refinement, zero artifacts", default_strength=0.32, default_steps=9, ref_blend=0.15, default_detail_enhance=0.26),
 }
 
 
@@ -167,7 +168,7 @@ class NexusImage:
         size: int | tuple[int, int] = 768,
         steps: int | None = None,
         seed: int = 42,
-        detail_enhance: float = 0.0,
+        detail_enhance: float | None = None,
         grade: str | None = None,
         optics: bool = False,
         guidance_scale: float = 0.0,
@@ -183,6 +184,7 @@ class NexusImage:
         )
         eff_strength = float(strength) if strength is not None else float(preset.default_strength)
         eff_blend = float(ref_blend) if ref_blend is not None else float(preset.ref_blend)
+        eff_detail = float(detail_enhance) if detail_enhance is not None else float(preset.default_detail_enhance)
         return generate_with_z_image_turbo(
             full_prompt,
             model_dir=self.model_dir,
@@ -195,7 +197,7 @@ class NexusImage:
             base_image=base_ref,
             references=refs,
             ref_blend=eff_blend,
-            detail_enhance=detail_enhance,
+            detail_enhance=eff_detail,
             grade=grade,
             optics=optics,
             strength=eff_strength,
@@ -297,7 +299,7 @@ def draw(
     size: int | tuple[int, int] = 768,
     steps: int | None = None,
     seed: int = 42,
-    detail_enhance: float = 0.0,
+    detail_enhance: float | None = None,
     grade: str | None = None,
     optics: bool = False,
     model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,

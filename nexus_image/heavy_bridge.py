@@ -38,6 +38,7 @@ from nexus_simple.runtimes.packed_layers import (
     PackedLinear,
     ResourceProfile,
     _DEFAULT_SENSITIVE_PATTERNS,
+    has_fp8_tensor_cores,
     module_tensor_bytes,
     resolve_resource_profile,
     weight_outlier_ratio,
@@ -119,6 +120,7 @@ def quantize_module_to_device(
     double_quant: bool = False,
     adaptive_sensitivity: bool = True,
     sensitivity_threshold: float = 12.0,
+    fp8_compute: bool = True,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
@@ -166,6 +168,8 @@ def quantize_module_to_device(
                         adaptive_promoted += 1
                     else:
                         layer_bits = bits
+                elif q_mode == "fp8":
+                    layer_bits = 8
                 elif q_mode == "int8":
                     layer_bits = 8
                 elif q_mode == "int4":
@@ -176,7 +180,17 @@ def quantize_module_to_device(
                     layer_bits = bits
                 if child.weight.device != q_dev:
                     child = child.to(q_dev)
-                layer_scheme = "int8" if layer_bits == 8 else ("nf3" if layer_bits == 3 else ("nf4" if quant_scheme == "nf3" else quant_scheme))
+                if layer_bits == 8:
+                    use_fp8_layer = (
+                        q_mode == "fp8"
+                        or quant_scheme == "fp8"
+                        or (q_mode == "mixed" and fp8_compute and t_dev.type == "cuda" and has_fp8_tensor_cores())
+                    )
+                    layer_scheme = "fp8" if use_fp8_layer else "int8"
+                elif layer_bits == 3:
+                    layer_scheme = "nf3"
+                else:
+                    layer_scheme = "nf4" if quant_scheme in ("nf3", "fp8") else quant_scheme
                 packed = PackedLinear.from_linear(
                     child,
                     bits=layer_bits,
@@ -184,6 +198,7 @@ def quantize_module_to_device(
                     scheme=layer_scheme,
                     mse_scale_opt=mse_scale_opt,
                     double_quant=double_quant,
+                    fp8_compute=fp8_compute,
                 )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)
@@ -273,6 +288,7 @@ def save_packed_module_slab(
                 "group_size": int(sub.group_size),
                 "scheme": str(getattr(sub, "scheme", "minmax")),
                 "double_quant": bool(getattr(sub, "double_quant", False)),
+                "fp8_compute": bool(getattr(sub, "fp8_compute", True)),
                 "bias": sub.bias is not None,
             })
 
@@ -359,6 +375,7 @@ def load_packed_module_slab(
                 group_size=int(spec["group_size"]),
                 scheme=str(spec.get("scheme", "minmax")),
                 double_quant=bool(spec.get("double_quant", False)),
+                fp8_compute=bool(spec.get("fp8_compute", True)),
             )
             _set_submodule(empty_module, str(spec["path"]), shell)
 
