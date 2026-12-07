@@ -338,6 +338,19 @@ class HeavyZImageSession:
         if self.transformer is not None and self.vae is not None and self.scheduler is not None:
             return self.load_telemetry
 
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = bool(self.allow_tf32)
+            torch.backends.cudnn.allow_tf32 = bool(self.allow_tf32)
+            torch.backends.cudnn.benchmark = bool(self.resource_profile.cudnn_benchmark)
+            if hasattr(torch.backends.cuda.matmul, "allow_bf16_reduced_precision_reduction"):
+                torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = True
+            if hasattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction"):
+                torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = True
+            if hasattr(torch.backends.cuda, "enable_flash_sdp"):
+                torch.backends.cuda.enable_flash_sdp(True)
+            if hasattr(torch.backends.cuda, "enable_mem_efficient_sdp"):
+                torch.backends.cuda.enable_mem_efficient_sdp(True)
+
         t0 = time.perf_counter()
         self.scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(str(self.model_dir / "scheduler"))
         self.vae = AutoencoderKL.from_pretrained(
@@ -441,8 +454,10 @@ class HeavyZImageSession:
         from diffusers import ZImageImg2ImgPipeline, ZImageInpaintPipeline, ZImagePipeline
 
         self.ensure_loaded()
-        # Keep VAE strictly aligned with bfloat16 prompt_embeds so ZImageInpaintPipeline.vae.encode never mismatches
-        self.vae.to(device="cuda", dtype=torch.bfloat16)
+        # Keep VAE strictly aligned with bfloat16 prompt_embeds without redundant device walks
+        vae_p = next(self.vae.parameters(), None)
+        if vae_p is None or vae_p.device.type != "cuda" or vae_p.dtype != torch.bfloat16:
+            self.vae.to(device="cuda", dtype=torch.bfloat16)
 
         if mode in self._pipes:
             return self._pipes[mode]
