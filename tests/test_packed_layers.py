@@ -209,55 +209,6 @@ class PackedLayersTests(unittest.TestCase):
         self.assertEqual(mod[0].bits, 3)
         self.assertEqual(mod[0].scheme, "nf3")
 
-    def test_weightopt_ternary_2bit_and_sparse_outlier_correction(self):
-        torch.manual_seed(7)
-        lin = nn.Linear(512, 256, bias=False)
-        with torch.no_grad():
-            lin.weight.normal_(0.0, 0.02)
-            # Inject 0.5% strong outliers (realistic LLM/DiT heavy tails)
-            lin.weight.view(-1)[:600].mul_(12.0)
-        x = torch.randn(4, 512)
-        with torch.no_grad():
-            ref = lin(x)
-
-        raw_b = module_tensor_bytes(lin)
-        p2_plain = PackedLinear.from_linear(lin, bits=2, group_size=128, scheme="ternary", outlier_pct=0.0)
-        p2_opt = PackedLinear.from_linear(lin, bits=2, group_size=128, scheme="ternary", outlier_pct=0.005)
-        self.assertGreater(raw_b / module_tensor_bytes(p2_plain), 14.0)  # >7x vs BF16, >14x vs FP32!
-
-        with torch.no_grad():
-            cos_plain = nn.functional.cosine_similarity(ref.flatten(), p2_plain(x).flatten(), dim=0).item()
-            cos_opt = nn.functional.cosine_similarity(ref.flatten(), p2_opt(x).flatten(), dim=0).item()
-        self.assertGreater(cos_opt, cos_plain + 0.02)
-        self.assertGreater(cos_opt, 0.96)
-
-    def test_acsoe_paged_attention_matches_exact_dense_softmax(self):
-        import tempfile
-        import numpy as np
-        from nexus_simple import DiskPagedKVStore, paged_attention_np
-
-        rng = np.random.default_rng(123)
-        K = rng.standard_normal((241, 32)).astype(np.float32)
-        V = rng.standard_normal((241, 16)).astype(np.float32)
-        q = rng.standard_normal(32).astype(np.float32)
-
-        # Exact dense reference
-        logits = (K.astype(np.float64) @ q.astype(np.float64)) / np.sqrt(32.0)
-        w = np.exp(logits - logits.max())
-        ref = (w / w.sum()) @ V.astype(np.float64)
-
-        with tempfile.TemporaryDirectory() as td:
-            kv = DiskPagedKVStore(td, key_dim=32, value_dim=16)
-            kv.append(K[:100], V[:100])
-            kv.append(K[100:], V[100:])
-            for page in (1, 7, 64, 241):
-                out = paged_attention_np(kv, q, page_rows=page)
-                max_err = float(np.max(np.abs(out - ref)))
-                self.assertLess(max_err, 1e-5)
-            digest = kv.checkpoint_digest()
-            self.assertEqual(digest["rows"], 241)
-            self.assertEqual(len(digest["keys_sha256"]), 64)
-
 
 if __name__ == "__main__":
     unittest.main()

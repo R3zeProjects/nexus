@@ -70,7 +70,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.2.0"
+__version__ = "0.1.4"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
@@ -145,8 +145,6 @@ __all__ = [
     "pack",
     "profile",
     "auto_profile",
-    "DiskPagedKVStore",
-    "paged_attention_np",
     "ResourceProfile",
     "RESOURCE_PROFILES",
     "resolve_resource_profile",
@@ -156,8 +154,6 @@ _LAZY_RUNTIME_EXPORTS = frozenset({
     "pack",
     "profile",
     "auto_profile",
-    "DiskPagedKVStore",
-    "paged_attention_np",
     "ResourceProfile",
     "RESOURCE_PROFILES",
     "resolve_resource_profile",
