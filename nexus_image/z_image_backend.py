@@ -278,6 +278,7 @@ def _dit_first_block_cache(
             pm._cached_bias = None
             pm._cached_fp8_sb = None
             pm._cached_fp8_inv = None
+            pm._cached_w_fp8_t = None
             pm._fast_path = -1
         gpu_slots.pop(idx, None)
 
@@ -614,9 +615,12 @@ class HeavyZImageSession:
             self.vae.enable_slicing()
         if self.resource_profile.vae_tiling and hasattr(self.vae, "enable_tiling"):
             self.vae.enable_tiling()
-            if getattr(self.resource_profile, "max_vram_gb", None) is not None:
-                self.vae.tile_sample_min_size = 512
-                self.vae.tile_latent_min_size = 64
+            max_v = getattr(self.resource_profile, "max_vram_gb", None)
+            if max_v is not None:
+                # v0.2.1: 768px single-pass decode (~1.6 GB peak << 4 GB) saves ~1.0s; 1024px+ tiles cleanly
+                tile_px = 768 if float(max_v) >= 4.0 else 512
+                self.vae.tile_sample_min_size = tile_px
+                self.vae.tile_latent_min_size = tile_px // 8
         self.vae.eval()
 
         slab_p = self.transformer_slab_path
@@ -661,6 +665,9 @@ class HeavyZImageSession:
                         child_mod.to("cuda")
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            from .heavy_bridge import _trim_process_ram
+
+            _trim_process_ram()
             self.load_telemetry = {
                 "source": "nexus_mapped_slab",
                 "profile": self.resource_profile.name,

@@ -348,6 +348,21 @@ def _assign_state_tensor(module: Any, full_key: str, tensor: Any) -> None:
         setattr(target, leaf, tensor)
 
 
+def _trim_process_ram() -> None:
+    """Release freed Python heap & cold OS working-set pages immediately (v0.2.1 RAM compression across all modes)."""
+    gc.collect()
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+            k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        except Exception:
+            pass
+
+
 def load_packed_module_slab(
     empty_module: Any,
     slab_path: str | Path,
@@ -393,11 +408,11 @@ def load_packed_module_slab(
     bus_ms_sum = 0.0
     if use_pinned_bus and t_dev.startswith("cuda"):
         streamer = PinnedBusStreamer(device=t_dev, chunk_bytes=int(io_chunk_bytes))
-        with MappedSlab(slab_p, prefetch=True) as slab:
+        with MappedSlab(slab_p, prefetch=False) as slab:
             for name in slab.keys():
                 t_io0 = time.perf_counter()
                 arr = slab.view_numpy(name, copy=False)
-                cpu_t = _stored_tensor_to_torch(arr, tensor_dtypes[name])
+                cpu_t = _stored_tensor_to_torch(arr, tensor_dtypes[name], copy=False)
                 del arr
                 io_ms_sum += (time.perf_counter() - t_io0) * 1000.0
                 t_bus0 = time.perf_counter()
@@ -409,6 +424,8 @@ def load_packed_module_slab(
                 bus_ms_sum += (time.perf_counter() - t_bus0) * 1000.0
                 _assign_state_tensor(empty_module, name, dev_t)
         torch.cuda.synchronize()
+        del streamer
+        _trim_process_ram()
     elif mmap_zero_copy and t_dev == "cpu":
         slab = MappedSlab(slab_p, prefetch=False)
         empty_module._nexus_mapped_slab = slab
