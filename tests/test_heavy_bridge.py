@@ -372,6 +372,41 @@ class HeavyBridgeTests(unittest.TestCase):
         self.assertEqual(enh.shape, img.shape)
         self.assertGreater(float(np.abs(np.diff(enh, axis=1)).mean()), float(np.abs(np.diff(img, axis=1)).mean()))
 
+    @unittest.skipIf(torch is None, "PyTorch not installed")
+    def test_v018_dit_first_block_residual_cache(self) -> None:
+        from nexus_image.z_image_backend import _dit_first_block_cache
+
+        class _ToyBlock(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                self.calls += 1
+                return x + 0.1
+
+        class _ToyDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.layers = nn.ModuleList([_ToyBlock() for _ in range(6)])
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                for layer in self.layers:
+                    x = layer(x)
+                return x
+
+        dit = _ToyDiT()
+        x = torch.ones(2, 16)
+        with _dit_first_block_cache(dit, threshold=0.25, total_steps=6) as stats:
+            for _ in range(6):
+                out = dit(x)
+                self.assertTrue(torch.allclose(out, torch.full_like(x, 1.6), atol=1e-5))
+        self.assertEqual(stats["steps_total"], 6)
+        self.assertGreaterEqual(stats["steps_cached"], 1)
+        # Deep blocks ran fewer times than block 0
+        self.assertLess(dit.layers[3].calls, dit.layers[0].calls)
+        self.assertIsInstance(dit.layers, nn.ModuleList)
+
 
 if __name__ == "__main__":
     unittest.main()

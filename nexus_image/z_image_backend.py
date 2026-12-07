@@ -8,6 +8,7 @@ and deadlock-free masked single-change editing.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import gc
 import json
 import os
@@ -150,6 +151,115 @@ def _compute_quality_metrics(arr_rgb: Any) -> dict[str, Any]:
 
 def _round_dim16(v: int) -> int:
     return max(256, int(round(v / 16.0)) * 16)
+
+
+@contextmanager
+def _dit_first_block_cache(transformer: Any, *, threshold: float = 0.0, total_steps: int = 9):
+    """First-Block Residual Cache (FBCache) for DiT transformers: skips deep blocks on low-delta middle steps."""
+    stats: dict[str, int] = {"steps_cached": 0, "steps_total": 0}
+    if (
+        threshold <= 0.0
+        or transformer is None
+        or not hasattr(transformer, "layers")
+        or len(transformer.layers) < 4
+    ):
+        try:
+            yield stats
+        finally:
+            try:
+                from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
+
+                clear_fp8_activation_cache()
+            except Exception:
+                pass
+        return
+
+    orig_layers = transformer.layers
+    num_layers = len(orig_layers)
+    state: dict[str, Any] = {
+        "step_idx": 0,
+        "consec_skips": 0,
+        "skip": False,
+        "prev_r0": None,
+        "cached_deep": None,
+        "step_h0": None,
+        "step_r0": None,
+    }
+
+    def _identity_layer(unified: Any, *args: Any, **kwargs: Any) -> Any:
+        return unified
+
+    def _layer0_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
+        h0 = orig_layers[0](unified, *args, **kwargs)
+        r0 = h0 - unified
+        step_idx = int(state["step_idx"])
+        stats["steps_total"] += 1
+        state["step_idx"] = step_idx + 1
+        prev_r0 = state["prev_r0"]
+        cached_deep = state["cached_deep"]
+        if (
+            step_idx >= 2
+            and step_idx < max(3, int(total_steps) - 1)
+            and int(state["consec_skips"]) == 0
+            and prev_r0 is not None
+            and cached_deep is not None
+            and r0.shape == prev_r0.shape
+            and h0.shape == cached_deep.shape
+        ):
+            rel = float(((r0 - prev_r0).abs().mean() / prev_r0.abs().mean().clamp_min(1e-6)).item())
+            if rel <= float(threshold):
+                state["skip"] = True
+                state["consec_skips"] = int(state["consec_skips"]) + 1
+                stats["steps_cached"] += 1
+                return h0 + cached_deep
+        state["skip"] = False
+        state["consec_skips"] = 0
+        state["step_h0"] = h0
+        state["step_r0"] = r0
+        return h0
+
+    def _last_layer_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
+        if state["skip"]:
+            return unified
+        h_end = orig_layers[num_layers - 1](unified, *args, **kwargs)
+        if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
+            state["cached_deep"] = (h_end - state["step_h0"]).detach()
+            state["prev_r0"] = state["step_r0"].detach()
+        state["step_h0"] = None
+        state["step_r0"] = None
+        return h_end
+
+    import torch.nn as _nn
+
+    class _CachedLayerSequence(_nn.Module):
+        def __init__(self, wrapped: Any) -> None:
+            super().__init__()
+            self._orig = wrapped
+
+        def __len__(self) -> int:
+            return num_layers
+
+        def __iter__(self):
+            yield _layer0_wrap
+            for idx in range(1, num_layers - 1):
+                if state["skip"]:
+                    yield _identity_layer
+                else:
+                    yield orig_layers[idx]
+            yield _last_layer_wrap
+
+    transformer._modules["layers"] = _CachedLayerSequence(orig_layers)
+    try:
+        yield stats
+    finally:
+        transformer._modules["layers"] = orig_layers
+        state.clear()
+        try:
+            from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
+
+            clear_fp8_activation_cache()
+        except Exception:
+            pass
 
 
 class HeavyZImageSession:
@@ -644,7 +754,11 @@ def run_z_image_inprocess(
     t_gen0 = time.perf_counter()
     gen = torch.Generator("cuda").manual_seed(int(seed))
     infer_ctx = torch.inference_mode() if session.resource_profile.inference_mode else torch.no_grad()
-    with infer_ctx:
+    with infer_ctx, _dit_first_block_cache(
+        session.transformer,
+        threshold=float(getattr(session.resource_profile, "step_cache_threshold", 0.0)),
+        total_steps=max(2, int(steps)),
+    ) as step_cache_stats:
         if base_image is not None and (mask_image is not None or bbox is not None):
             mode = "inpaint"
             init_im = _ensure_rgb_pil(base_image, (w16, h16))
@@ -814,6 +928,7 @@ def run_z_image_inprocess(
         "max_outside_diff": max_out,
         "context_recalled": recalled_context,
         "references_used": int(ref_stats.get("count", 0)),
+        "step_cache": step_cache_stats,
         "quality_metrics": q_metrics,
         "image_path": str(out_p),
         "nexus_bridge": {
