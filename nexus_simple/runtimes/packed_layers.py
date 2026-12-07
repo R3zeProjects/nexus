@@ -200,6 +200,7 @@ class ResourceProfile:
     sensitivity_threshold: float = 12.0
     fp8_compute: bool = True
     step_cache_threshold: float = 0.0
+    stream_blocks: bool = False
     vae_offload: bool = False
     vae_tiling: bool = False
     vae_slicing: bool = False
@@ -236,8 +237,46 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=16 * 1024 * 1024,
         default_steps=9,
         fp8_compute=True,
-        step_cache_threshold=0.22,
+        step_cache_threshold=0.28,
         vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "stream_fp8": ResourceProfile(
+        name="stream_fp8",
+        quant_mode="fp8",
+        quant_scheme="fp8",
+        quant_bits=8,
+        sensitive_bits=8,
+        group_size=64,
+        min_numel=4096,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=9,
+        fp8_compute=True,
+        step_cache_threshold=0.28,
+        stream_blocks=True,
+        vae_offload=False,
+        allow_tf32=True,
+        inference_mode=True,
+    ),
+    "nano": ResourceProfile(
+        name="nano",
+        quant_mode="mixed",
+        quant_scheme="nf3",
+        quant_bits=3,
+        sensitive_bits=4,
+        group_size=128,
+        min_numel=2048,
+        io_chunk_bytes=8 * 1024 * 1024,
+        default_steps=9,
+        double_quant=True,
+        adaptive_sensitivity=True,
+        fp8_compute=True,
+        step_cache_threshold=0.28,
+        stream_blocks=True,
+        vae_offload=True,
+        vae_tiling=True,
+        vae_slicing=True,
         allow_tf32=True,
         inference_mode=True,
     ),
@@ -301,7 +340,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=16 * 1024 * 1024,
         default_steps=5,
         fp8_compute=True,
-        step_cache_threshold=0.32,
+        step_cache_threshold=0.36,
         vae_offload=False,
         allow_tf32=True,
         inference_mode=True,
@@ -359,6 +398,10 @@ def resolve_resource_profile(profile: str = "zero", **overrides) -> ResourceProf
         key = "ultra"
     elif key in ("zero_fp8", "fast_fp8", "fp8_e4m3"):
         key = "fp8"
+    elif key in ("fp8_stream", "stream8"):
+        key = "stream_fp8"
+    elif key in ("o1", "o1_vram", "1gb", "stream_ultra", "stream"):
+        key = "nano"
     elif key in ("maxspeed", "fast", "fastest"):
         key = "max_speed"
     if key not in RESOURCE_PROFILES:
@@ -704,6 +747,7 @@ class PackedLinear(nn.Module):
         self._cached_bias: torch.Tensor | None = None
         self._cached_fp8_sb: torch.Tensor | None = None
         self._cached_fp8_inv: torch.Tensor | None = None
+        self._fp8_hw_ok: bool | None = None
 
     @classmethod
     def from_linear(
@@ -794,11 +838,13 @@ class PackedLinear(nn.Module):
             self._cached_fp8_inv = None
 
         # Fast path 1: Native Ada/Hopper FP8 E4M3 Tensor Core GEMM (2.1x faster than INT8, 1.8x faster than BF16)
+        if x.is_cuda and self._fp8_hw_ok is None:
+            self._fp8_hw_ok = has_fp8_tensor_cores(x.device)
         if (
             self.scheme == "fp8"
             and x.is_cuda
+            and self._fp8_hw_ok
             and dt in (torch.bfloat16, torch.float16)
-            and has_fp8_tensor_cores(x.device)
             and (self.in_features & 15) == 0
             and (self.out_features & 15) == 0
         ):
@@ -826,8 +872,8 @@ class PackedLinear(nn.Module):
             and self.bits in (3, 4)
             and self.zeros is None
             and x.is_cuda
+            and self._fp8_hw_ok
             and dt in (torch.bfloat16, torch.float16)
-            and has_fp8_tensor_cores(x.device)
             and (self.in_features & 15) == 0
             and (self.out_features & 15) == 0
         ):
@@ -1209,6 +1255,21 @@ def fuse_fp8_swiglu(module: nn.Module) -> int:
                 continue
         fused += fuse_fp8_swiglu(child)
     return fused
+
+
+def pin_module_tensors(module: nn.Module) -> nn.Module:
+    """Move all parameters & buffers of ``module`` to pinned CPU RAM for max-speed async PCIe DMA streaming."""
+    module.to("cpu")
+    if not torch.cuda.is_available():
+        return module
+    for mod in module.modules():
+        for pname, p in list(mod._parameters.items()):
+            if p is not None and not p.is_pinned():
+                mod._parameters[pname] = nn.Parameter(p.detach().contiguous().pin_memory(), requires_grad=False)
+        for bname, b in list(mod._buffers.items()):
+            if b is not None and not b.is_pinned():
+                mod._buffers[bname] = b.detach().contiguous().pin_memory()
+    return module
 
 
 def module_tensor_bytes(module: nn.Module) -> int:
