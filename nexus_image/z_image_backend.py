@@ -166,6 +166,8 @@ class HeavyZImageSession:
         io_chunk_bytes: int | None = None,
         min_numel: int | None = None,
         mse_scale_opt: bool | None = None,
+        double_quant: bool | None = None,
+        adaptive_sensitivity: bool | None = None,
         vae_offload: bool | None = None,
         vae_tiling: bool | None = None,
         vae_slicing: bool | None = None,
@@ -189,6 +191,10 @@ class HeavyZImageSession:
             overrides["min_numel"] = int(min_numel)
         if mse_scale_opt is not None:
             overrides["mse_scale_opt"] = bool(mse_scale_opt)
+        if double_quant is not None:
+            overrides["double_quant"] = bool(double_quant)
+        if adaptive_sensitivity is not None:
+            overrides["adaptive_sensitivity"] = bool(adaptive_sensitivity)
         if vae_offload is not None:
             overrides["vae_offload"] = bool(vae_offload)
         if vae_tiling is not None:
@@ -226,6 +232,8 @@ class HeavyZImageSession:
             tag = "int4"
         else:
             tag = f"{self.quant_mode}_{scheme}_g{self.group_size}"
+            if self.resource_profile.double_quant:
+                tag += "_dq"
         return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_{tag}.nxsb"
 
     def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
@@ -273,6 +281,7 @@ class HeavyZImageSession:
                         quant_scheme="nf4",
                         min_numel=4096,
                         group_size=128,
+                        double_quant=True,
                         quant_device="cuda",
                         target_device="cuda",
                         keep_dtype="bfloat16",
@@ -388,6 +397,9 @@ class HeavyZImageSession:
                 min_numel=self.min_numel,
                 group_size=self.group_size,
                 mse_scale_opt=self.resource_profile.mse_scale_opt,
+                double_quant=self.resource_profile.double_quant,
+                adaptive_sensitivity=self.resource_profile.adaptive_sensitivity,
+                sensitivity_threshold=self.resource_profile.sensitivity_threshold,
                 quant_device="cuda",
                 target_device="cuda",
                 keep_dtype="bfloat16",

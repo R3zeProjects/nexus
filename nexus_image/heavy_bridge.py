@@ -40,6 +40,7 @@ from nexus_simple.runtimes.packed_layers import (
     _DEFAULT_SENSITIVE_PATTERNS,
     module_tensor_bytes,
     resolve_resource_profile,
+    weight_outlier_ratio,
 )
 
 DEFAULT_SLAB_CACHE_DIR = Path(
@@ -115,11 +116,14 @@ def quantize_module_to_device(
     min_numel: int = 4096,
     group_size: int = DEFAULT_GROUP_SIZE,
     mse_scale_opt: bool = True,
+    double_quant: bool = False,
+    adaptive_sensitivity: bool = True,
+    sensitivity_threshold: float = 12.0,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
 ) -> dict[str, Any]:
-    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / int4 / mixed) with minimal peak RAM/VRAM."""
+    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / int4 / mixed / int3) with minimal peak RAM/VRAM."""
     if torch is None or nn is None:
         raise RuntimeError("PyTorch is required")
     if bits not in (3, 4, 8):
@@ -145,15 +149,23 @@ def quantize_module_to_device(
     replaced_8 = 0
     replaced_4 = 0
     replaced_3 = 0
+    adaptive_promoted = 0
 
     def _walk(mod: Any, prefix: str = "") -> None:
-        nonlocal replaced, replaced_8, replaced_4, replaced_3
+        nonlocal replaced, replaced_8, replaced_4, replaced_3, adaptive_promoted
         for name, child in list(mod.named_children()):
             full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
                 if q_mode == "mixed":
                     lowered = full_name.lower()
-                    layer_bits = sensitive_bits if any(p in lowered for p in sensitive_patterns) else bits
+                    is_pattern_sensitive = any(p in lowered for p in sensitive_patterns)
+                    if is_pattern_sensitive:
+                        layer_bits = sensitive_bits
+                    elif adaptive_sensitivity and sensitive_bits > bits and weight_outlier_ratio(child.weight) >= sensitivity_threshold:
+                        layer_bits = sensitive_bits
+                        adaptive_promoted += 1
+                    else:
+                        layer_bits = bits
                 elif q_mode == "int8":
                     layer_bits = 8
                 elif q_mode == "int4":
@@ -171,6 +183,7 @@ def quantize_module_to_device(
                     group_size=group_size,
                     scheme=layer_scheme,
                     mse_scale_opt=mse_scale_opt,
+                    double_quant=double_quant,
                 )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)
@@ -222,6 +235,8 @@ def quantize_module_to_device(
         "quantized_8bit": replaced_8,
         "quantized_4bit": replaced_4,
         "quantized_3bit": replaced_3,
+        "adaptive_promoted": adaptive_promoted,
+        "double_quant": bool(double_quant),
         "group_size": int(group_size),
         "raw_bytes": raw_bytes,
         "packed_bytes": packed_bytes,
@@ -257,6 +272,7 @@ def save_packed_module_slab(
                 "bits": int(sub.bits),
                 "group_size": int(sub.group_size),
                 "scheme": str(getattr(sub, "scheme", "minmax")),
+                "double_quant": bool(getattr(sub, "double_quant", False)),
                 "bias": sub.bias is not None,
             })
 
@@ -342,6 +358,7 @@ def load_packed_module_slab(
                 bias=bool(spec["bias"]),
                 group_size=int(spec["group_size"]),
                 scheme=str(spec.get("scheme", "minmax")),
+                double_quant=bool(spec.get("double_quant", False)),
             )
             _set_submodule(empty_module, str(spec["path"]), shell)
 

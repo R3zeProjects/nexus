@@ -280,6 +280,59 @@ class HeavyBridgeTests(unittest.TestCase):
             self.assertTrue(np.array_equal(h_arr[0, 0], np.array([180, 40, 40], dtype=np.uint8)))
             self.assertGreater(int(h_arr[32, 32, 1]), 40)
 
+    @unittest.skipIf(torch is None, "PyTorch not installed")
+    def test_v015_double_quant_slab_roundtrip_and_adaptive_sensitivity(self) -> None:
+        torch.manual_seed(101)
+
+        class _SpikeDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.mlp_smooth = nn.Linear(128, 256)
+                self.mlp_spiky = nn.Linear(256, 128)
+                with torch.no_grad():
+                    self.mlp_smooth.weight.normal_(0.0, 0.02)
+                    self.mlp_spiky.weight.normal_(0.0, 0.02)
+                    self.mlp_spiky.weight[0, 0] = 2.0
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                return self.mlp_spiky(torch.nn.functional.gelu(self.mlp_smooth(x)))
+
+        mod = _SpikeDiT().eval()
+        x = torch.randn(2, 128, dtype=torch.bfloat16)
+        stats = quantize_module_to_device(
+            mod,
+            bits=3,
+            quant_mode="mixed",
+            quant_scheme="nf3",
+            sensitive_bits=4,
+            min_numel=1024,
+            group_size=64,
+            double_quant=True,
+            adaptive_sensitivity=True,
+            sensitivity_threshold=12.0,
+            quant_device="cpu",
+            target_device="cpu",
+            keep_dtype="bfloat16",
+        )
+        self.assertTrue(stats["double_quant"])
+        self.assertEqual(stats["adaptive_promoted"], 1)
+        self.assertEqual(stats["quantized_3bit"], 1)
+        self.assertEqual(stats["quantized_4bit"], 1)
+        with torch.no_grad():
+            ref_out = mod(x).float()
+
+        with tempfile.TemporaryDirectory() as td:
+            slab_p = Path(td) / "spiky_dq.nxsb"
+            save_packed_module_slab(mod, slab_p)
+            with torch.device("meta"):
+                empty = _SpikeDiT()
+            load_packed_module_slab(empty, slab_p, target_device="cpu", use_pinned_bus=False)
+            self.assertTrue(empty.mlp_smooth.double_quant)
+            self.assertTrue(empty.mlp_spiky.double_quant)
+            with torch.no_grad():
+                restored_out = empty(x).float()
+            self.assertTrue(torch.allclose(ref_out, restored_out, atol=1e-4))
+
 
 if __name__ == "__main__":
     unittest.main()
