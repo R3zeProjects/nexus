@@ -201,6 +201,8 @@ class ResourceProfile:
     fp8_compute: bool = True
     step_cache_threshold: float = 0.0
     stream_blocks: bool = False
+    max_vram_gb: float | None = None
+    max_ram_gb: float | None = None
     vae_offload: bool = False
     vae_tiling: bool = False
     vae_slicing: bool = False
@@ -255,8 +257,13 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         fp8_compute=True,
         step_cache_threshold=0.28,
         stream_blocks=True,
+        max_vram_gb=4.0,
+        max_ram_gb=4.0,
         vae_offload=False,
+        vae_tiling=True,
+        vae_slicing=True,
         allow_tf32=True,
+        cudnn_benchmark=False,
         inference_mode=True,
     ),
     "nano": ResourceProfile(
@@ -274,10 +281,13 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         fp8_compute=True,
         step_cache_threshold=0.28,
         stream_blocks=True,
+        max_vram_gb=4.0,
+        max_ram_gb=4.0,
         vae_offload=True,
         vae_tiling=True,
         vae_slicing=True,
         allow_tf32=True,
+        cudnn_benchmark=False,
         inference_mode=True,
     ),
     "mixed": ResourceProfile(
@@ -400,7 +410,7 @@ def resolve_resource_profile(profile: str = "zero", **overrides) -> ResourceProf
         key = "fp8"
     elif key in ("fp8_stream", "stream8"):
         key = "stream_fp8"
-    elif key in ("o1", "o1_vram", "1gb", "stream_ultra", "stream"):
+    elif key in ("o1", "o1_vram", "1gb", "4gb", "lowmem", "stream_ultra", "stream"):
         key = "nano"
     elif key in ("maxspeed", "fast", "fastest"):
         key = "max_speed"
