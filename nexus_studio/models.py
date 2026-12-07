@@ -70,14 +70,23 @@ CATALOG: List[CatalogModel] = [
     CatalogModel("z-image-turbo", "image", "Z-Image-Turbo 6B (Tongyi-MAI)", "Apache-2.0", True, 33.0, 1.5, 4.0,
                  hf_repo="Tongyi-MAI/Z-Image-Turbo", backend="nexus-image",
                  note="nexus-image streams it in 1.3 GB VRAM (`nano`) up to 7.9 GB (`fp8`)."),
-    # Video
+    # Video — Native Neural Text/Image-to-Video models
+    CatalogModel("wan2.1-t2v-1.3b", "video", "Wan2.1 T2V 1.3B (Diffusers)", "Apache-2.0", True, 5.2, 8.0, 16.0,
+                 hf_repo="Wan-AI/Wan2.1-T2V-1.3B-Diffusers", backend="diffusers-video",
+                 note="Real native neural video model that fits comfortably on 16 GB VRAM with CPU offload."),
+    CatalogModel("ltx-video-2b", "video", "LTX-Video 2B (Lightricks)", "Apache-2.0", True, 9.5, 10.0, 16.0,
+                 hf_repo="Lightricks/LTX-Video", backend="diffusers-video",
+                 note="Fast DiT native text/image-to-video model (diffusers LTXPipeline)."),
     CatalogModel("ltx-2.5", "video", "LTX-2.5 22B distilled", "LTX Open Weights (commercial < $10M revenue)", True, 70.0, 16.0, 32.0,
                  backend="detected-only", downloadable=False,
-                 note="Detected for future native text-to-video; 0.1.1 builds clips from nexus-image keyframes."),
-    # Depth (Image → 3D)
+                 note="Single-file checkpoint detected; requires LTX-2.5 custom runner or diffusers-format Wan2.1/LTX-Video."),
+    # Depth (Image -> 3D)
     CatalogModel("dpt-hybrid-midas", "depth", "Intel DPT-Hybrid MiDaS", "Apache-2.0", True, 0.47, 0.0, 2.0,
                  hf_repo="Intel/dpt-hybrid-midas", backend="transformers-dpt"),
-    # Neural TTS
+    # Neural TTS (Expressive & Multilingual)
+    CatalogModel("bark-small", "tts", "Suno Bark Small (Expressive Neural TTS)", "MIT", True, 1.5, 4.0, 8.0,
+                 hf_repo="suno/bark-small", backend="transformers-bark",
+                 note="Expressive neural speech with emotion, laughs, sighs, pauses (EN/RU), runs on bundled transformers."),
     CatalogModel("piper-ru-irina", "tts", "Piper ru_RU irina (medium)", "Voice: MIT · Engine: GPL-3 (separate)", True, 0.06, 0.0, 1.0,
                  hf_repo="rhasspy/piper-voices",
                  hf_files=["ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx", "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx.json"],
@@ -111,7 +120,8 @@ TOOL_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
     "copilot": {"kind": "llm", "label": "Code Copilot", "mode": "code"},
     "image.generate": {"kind": "image", "label": "Image Generation", "mode": "image"},
     "image.inpaint": {"kind": "image", "label": "Inpaint / Region Edit", "mode": "image"},
-    "video.keyframes": {"kind": "image", "label": "AI Keyframes → Video", "mode": "video"},
+    "video.native": {"kind": "video", "label": "Native Neural Video", "mode": "video"},
+    "video.keyframes": {"kind": "image", "label": "Storyboard Preview (Image)", "mode": "video"},
     "voice.neural_tts": {"kind": "tts", "label": "Neural Voiceover", "mode": "voice"},
     "voice.stt": {"kind": "stt", "label": "Speech-to-Text & Subtitles", "mode": "voice"},
     "3d.from_image": {"kind": "depth", "label": "Image → 3D Relief", "mode": "3d"},
@@ -323,11 +333,23 @@ class ModelRegistry:
             self._apply_catalog(m, "z-image-turbo")
             found.append(m)
             return
+        if (d / "model_index.json").exists() and any(k in label_l for k in ("wan", "ltx-video", "cogvideo", "svd", "video")):
+            m = LocalModel(id=f"dir:{d}", kind="video", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="diffusers-video", license="Apache-2.0", commercial_ok=True, min_vram_gb=8.0, min_ram_gb=16.0)
+            found.append(m)
+            return
         if "ltx" in label_l and any(d.glob("*transformer*.safetensors")):
             m = LocalModel(id=f"dir:{d}", kind="video", name=label, path=str(d), size_gb=_dir_size_gb(d), backend="detected-only")
             self._apply_catalog(m, "ltx-2.5")
             found.append(m)
             return
+        if mtype == "bark" or "bark" in label_l:
+            if cfgj:
+                m = LocalModel(id=f"dir:{d}", kind="tts", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                               backend="transformers-bark")
+                self._apply_catalog(m, "bark-small")
+                found.append(m)
+                return
         if mtype == "dpt" or "midas" in label_l or "dpt" in label_l:
             if cfgj:
                 m = LocalModel(id=f"dir:{d}", kind="depth", name=label, path=str(d), size_gb=_dir_size_gb(d),
@@ -482,7 +504,14 @@ class ModelRegistry:
             raise ModelRequiredError(tool, kind, msg)
         if m.backend == "piper" and not self.piper_available():
             raise ModelRequiredError(tool, kind, "Piper voice found but the Piper engine is missing: run `pip install piper-tts` "
-                                                 "or select a transformers-VITS voice in Models.")
+                                                 "or select a Bark/VITS neural voice in Models.")
+        if kind == "video" and m.backend == "detected-only":
+            raise ModelRequiredError(
+                tool, kind,
+                f"Found '{m.name}', which is a single-file checkpoint without a diffusers pipeline. "
+                "Download 'Wan2.1 T2V 1.3B (Diffusers)' or 'LTX-Video 2B' in Models for native neural video, "
+                "or switch Video Mode to Storyboard Preview.",
+            )
         return m
 
     def tool_status(self) -> Dict[str, Any]:

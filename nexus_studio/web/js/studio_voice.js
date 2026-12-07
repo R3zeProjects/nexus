@@ -73,10 +73,21 @@ window.StudioVoice = (() => {
           <button class="btn-secondary btn-sm" id="vo-open-models" style="margin-top:6px">📦 Open Models</button>
         </div>` : ""}
 
-        <label class="field-label">Voice Model</label>
+        <label class="field-label">Voice Model (Neural Required)</label>
         <select id="vo-voice">
           ${voices.map((v) => `<option value="${app.escapeHtml(v.id)}">${v.neural ? "🧠 " : "🖥 "}${app.escapeHtml(v.name)}</option>`).join("")}
         </select>
+        <label class="field-label">Bark Speaker Preset (for Suno Bark)</label>
+        <select id="vo-preset">
+          <option value="">Default</option>
+          <option value="v2/ru_speaker_6">RU Expressive Male (v2/ru_speaker_6)</option>
+          <option value="v2/ru_speaker_5">RU Expressive Female (v2/ru_speaker_5)</option>
+          <option value="v2/en_speaker_6">EN Narrator (v2/en_speaker_6)</option>
+          <option value="v2/en_speaker_9">EN Expressive Female (v2/en_speaker_9)</option>
+        </select>
+        <label class="row" style="margin-top:6px;font-size:11px;cursor:pointer;color:var(--amber)">
+          <input type="checkbox" id="vo-allow-sapi" style="width:auto" /> Allow Mechanical OS Draft (not neural)
+        </label>
 
         <div class="grid-2">
           <div><label class="field-label">Speed</label><input type="number" id="vo-speed" value="1.0" step="0.05" min="0.5" max="2.0" /></div>
@@ -184,6 +195,8 @@ window.StudioVoice = (() => {
             body: JSON.stringify({
               script: ta.value,
               voice_id: document.getElementById("vo-voice").value,
+              voice_preset: document.getElementById("vo-preset").value,
+              allow_system_fallback: document.getElementById("vo-allow-sapi").checked,
               speed: Number(document.getElementById("vo-speed").value),
               pitch: Number(document.getElementById("vo-pitch").value),
               auto_pauses: document.getElementById("vo-autopauses").checked,

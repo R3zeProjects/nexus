@@ -115,9 +115,19 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertTrue(ed["ok"])
 
     def test_06_video_generate(self) -> None:
+        import urllib.error
+
+        # Default native_video mode must strictly require a diffusers neural video model (HTTP 409 if missing)
+        _, summary = self._get("/api/models")
+        if not summary["tools"]["video.native"]["ready"]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                self._post("/api/video/generate", {"prompt": "sunset clouds", "generation_mode": "native_video"})
+            self.assertEqual(ctx_err.exception.code, 409)
+
+        # Explicit storyboard_preview mode renders keyframe sequence
         _, res = self._post(
             "/api/video/generate",
-            {"prompt": "sunset clouds", "motion": "zoom_in", "fps": 8, "duration_s": 1.0, "width": 256, "height": 256, "use_ai_keyframe": False},
+            {"prompt": "sunset clouds", "generation_mode": "storyboard_preview", "motion": "zoom_in", "fps": 8, "duration_s": 1.0, "width": 256, "height": 256, "use_ai_keyframe": False},
         )
         self.assertTrue(res["ok"])
         self.assertGreaterEqual(res["asset"]["meta"]["frames"], 8)
@@ -165,7 +175,16 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(prev["speech_segments"], 2)
         self.assertGreaterEqual(prev["pause_ms_total"], 500)
 
-        _, vo = self._post("/api/voice/voiceover", {"script": script, "voice_id": "system:sapi"})
+        # Without a neural TTS model, voiceover must strictly return HTTP 409 unless allow_system_fallback=True
+        import urllib.error
+
+        _, summary = self._get("/api/models")
+        if not summary["tools"]["voice.neural_tts"]["ready"]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                self._post("/api/voice/voiceover", {"script": script, "voice_id": "system:sapi"})
+            self.assertEqual(ctx_err.exception.code, 409)
+
+        _, vo = self._post("/api/voice/voiceover", {"script": script, "voice_id": "system:sapi", "allow_system_fallback": True})
         self.assertTrue(vo["ok"])
         self.assertIn("srt_url", vo["asset"]["meta"])
 

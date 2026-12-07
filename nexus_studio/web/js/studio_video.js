@@ -22,13 +22,36 @@ window.StudioVideo = (() => {
       window.StudioVideo.prefillKeyframeId = "";
     }
 
+    const tools = sys.models_summary?.tools || {};
+    const nativeVidReady = tools["video.native"]?.ready;
+
     sbContent.innerHTML = `
-      <label class="field-label">Scene / Storyboard Prompt</label>
-      <textarea id="vid-prompt" rows="3" placeholder="Describe cinematic scene or camera move...">Cinematic neon skyline flythrough at dusk</textarea>
+      ${!nativeVidReady ? `<div class="asset-card" style="border-color:var(--amber);margin-bottom:8px;font-size:11px">
+        <b>⚠ Native Neural Video model required.</b>
+        <div style="margin-top:4px">Download <b>Wan2.1 T2V 1.3B</b> or <b>LTX-Video 2B</b> in <b>📦 Models</b> for true neural video, or switch Mode below to Storyboard Preview.</div>
+        <button class="btn-secondary btn-sm" id="vid-open-models" style="margin-top:6px">📦 Open Models</button>
+      </div>` : ""}
+
+      <label class="field-label">Video Generation Mode</label>
+      <select id="vid-gen-mode">
+        <option value="native_video">🧠 Native Neural Video (Model Required)</option>
+        <option value="storyboard_preview">🖼 Storyboard Preview (Image Keyframes)</option>
+      </select>
+
+      <label class="field-label">Video Prompt</label>
+      <textarea id="vid-prompt" rows="3" placeholder="Describe real motion, actions, camera, and lighting...">A cheerful tomato shaking hands with a cucumber and jumping high with joy in a sunny kitchen, 3D animation</textarea>
+
+      <label class="field-label">Negative Prompt (Native Video)</label>
+      <input type="text" id="vid-neg" value="blurry, distorted, static, low quality" />
+
+      <div class="grid-2">
+        <div><label class="field-label">Steps (Native)</label><input type="number" id="vid-steps" value="20" min="8" max="50" /></div>
+        <div><label class="field-label">Guidance (CFG)</label><input type="number" id="vid-cfg" value="5.0" step="0.5" min="1" max="12" /></div>
+      </div>
 
       <div class="grid-2">
         <div>
-          <label class="field-label">Camera Motion</label>
+          <label class="field-label">Camera (Storyboard)</label>
           <select id="vid-motion">${(sys.video_motions || ["zoom_in","zoom_out","pan_left","pan_right","dolly_tilt","orbit_pulse"]).map((m) => `<option value="${m}">${m}</option>`).join("")}</select>
         </div>
         <div>
@@ -119,6 +142,9 @@ window.StudioVideo = (() => {
       render({ sbTitle, sbActions, sbContent, stage });
     };
 
+    const om = document.getElementById("vid-open-models");
+    if (om) om.onclick = () => app.switchMode("models");
+
     document.getElementById("vid-gen-btn").onclick = async () => {
       const btn = document.getElementById("vid-gen-btn");
       btn.disabled = true;
@@ -127,7 +153,11 @@ window.StudioVideo = (() => {
         const res = await app.api("/api/video/generate", {
           method: "POST",
           body: JSON.stringify({
+            generation_mode: document.getElementById("vid-gen-mode").value,
             prompt: document.getElementById("vid-prompt").value,
+            negative_prompt: document.getElementById("vid-neg").value,
+            num_inference_steps: Number(document.getElementById("vid-steps").value),
+            guidance_scale: Number(document.getElementById("vid-cfg").value),
             motion: document.getElementById("vid-motion").value,
             format: document.getElementById("vid-fmt").value,
             duration_s: Number(document.getElementById("vid-dur").value),

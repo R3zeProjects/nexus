@@ -360,8 +360,17 @@ class VoiceStudioEngine:
                            "license": "OS", "commercial_ok": True, "neural": False, "usable": True})
         return {"voices": voices}
 
-    def _resolve_voice(self, voice_id: str):
+    def _resolve_voice(self, voice_id: str, allow_system_fallback: bool = False):
         if voice_id == "system:sapi":
+            if not allow_system_fallback:
+                from ..models import ModelRequiredError
+
+                raise ModelRequiredError(
+                    "voice.neural_tts",
+                    "tts",
+                    "Neural Voiceover requires a dedicated local neural TTS model (Suno Bark Small, Meta MMS-TTS, or Piper) "
+                    "to avoid mechanical OS speech. Open Models to download one, or explicitly enable 'Allow Mechanical OS Draft'.",
+                )
             return None
         if self.registry is None:
             raise RuntimeError("Model registry unavailable")
@@ -370,6 +379,26 @@ class VoiceStudioEngine:
             if m is not None:
                 return m
         return self.registry.require("voice.neural_tts")
+
+    def _synth_bark(self, path: str, text: str, voice_preset: str = "") -> Tuple[np.ndarray, int]:
+        import torch
+        from transformers import AutoProcessor, BarkModel
+
+        if path not in self._tts_cache:
+            proc = AutoProcessor.from_pretrained(path)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            dtype = torch.float16 if device == "cuda" else torch.float32
+            model = BarkModel.from_pretrained(path, torch_dtype=dtype).to(device).eval()
+            self._tts_cache[path] = (proc, model, device)
+        proc, model, device = self._tts_cache[path]
+        kwargs: Dict[str, Any] = {"return_tensors": "pt"}
+        if voice_preset:
+            kwargs["voice_preset"] = voice_preset
+        inputs = proc(text, **kwargs).to(device)
+        with torch.inference_mode():
+            audio = model.generate(**inputs, do_sample=True)
+        wav = audio[0].float().cpu().numpy()
+        return wav.astype(np.float32), int(model.generation_config.sample_rate)
 
     def _synth_vits(self, path: str, text: str, speed: float) -> Tuple[np.ndarray, int]:
         import torch
@@ -458,11 +487,15 @@ class VoiceStudioEngine:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _synth(self, voice, text: str, speed: float) -> np.ndarray:
+    def _synth(self, voice, text: str, speed: float, voice_preset: str = "") -> np.ndarray:
         if voice is None:
             wav, sr = self._synth_sapi(text, speed)
         elif voice.backend == "cloud-openai-api":
             wav, sr = self._synth_cloud_tts(text, speed)
+        elif voice.backend == "transformers-bark":
+            wav, sr = self._synth_bark(voice.path, text, voice_preset=voice_preset)
+            if abs(speed - 1.0) > 0.03:
+                wav = time_stretch(wav, speed, sr)
         elif voice.backend == "transformers-vits":
             wav, sr = self._synth_vits(voice.path, text, speed)
         elif voice.backend == "piper":
@@ -498,6 +531,8 @@ class VoiceStudioEngine:
             paragraph_ms=int(params.get("paragraph_ms", 900)),
         )
         default_voice_id = params.get("voice_id", "")
+        allow_system = bool(params.get("allow_system_fallback", False))
+        voice_preset = str(params.get("voice_preset", "") or "")
         global_speed = float(params.get("speed", 1.0))
         global_pitch = float(params.get("pitch", 0.0))
         speaker_map: Dict[str, Dict[str, Any]] = params.get("speakers") or {}
@@ -508,7 +543,7 @@ class VoiceStudioEngine:
             cfg_s = speaker_map.get(spk, {})
             vid = cfg_s.get("voice_id") or default_voice_id
             if vid not in voice_objs:
-                voice_objs[vid] = self._resolve_voice(vid)
+                voice_objs[vid] = self._resolve_voice(vid, allow_system_fallback=allow_system)
             return voice_objs[vid], cfg_s
 
         rng = np.random.default_rng(11)
@@ -531,7 +566,7 @@ class VoiceStudioEngine:
                 continue
             voice, spk_cfg = voice_for(s.speaker)
             spd = global_speed * s.speed * float(spk_cfg.get("speed", 1.0))
-            wav = self._synth(voice, s.text, spd)
+            wav = self._synth(voice, s.text, spd, voice_preset=voice_preset)
             neural_used.add(voice.name if voice else "system")
             pt = global_pitch + s.pitch + float(spk_cfg.get("pitch", 0.0))
             if abs(pt) > 0.01:

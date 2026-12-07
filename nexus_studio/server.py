@@ -49,7 +49,7 @@ class StudioContext:
         self.chat = ChatEngine(cfg, self.registry)
         self.code = CodeEngine(cfg)
         self.image = ImageStudioEngine(cfg, self.assets, self.registry)
-        self.video = VideoStudioEngine(cfg, self.assets, self.image)
+        self.video = VideoStudioEngine(cfg, self.assets, self.image, self.registry)
         self.audio = AudioStudioEngine(cfg, self.assets)
         self.voice = VoiceStudioEngine(cfg, self.assets, self.registry)
         self.model3d = Model3DStudioEngine(cfg, self.assets, self.registry)

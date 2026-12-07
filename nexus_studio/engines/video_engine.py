@@ -27,17 +27,20 @@ class VideoStudioEngine:
     ]
 
     def __init__(
-        self, cfg: StudioConfig, assets: AssetStore, image_engine: ImageStudioEngine
+        self, cfg: StudioConfig, assets: AssetStore, image_engine: ImageStudioEngine, registry=None
     ) -> None:
         self.cfg = cfg
         self.assets = assets
         self.image_engine = image_engine
+        self.registry = registry
+        self._video_pipe_cache: Dict[str, Any] = {}
 
     def generate(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from PIL import Image, ImageDraw, ImageEnhance
 
         t0 = time.perf_counter()
         prompt = (params.get("prompt") or "Cinematic neon flythrough").strip()
+        generation_mode = (params.get("generation_mode") or "native_video").lower()
         motion = params.get("motion") or "zoom_in"
         fps = max(6, min(24, int(params.get("fps", 12))))
         duration_s = max(1.0, min(10.0, float(params.get("duration_s", 3.0))))
@@ -46,6 +49,13 @@ class VideoStudioEngine:
         caption = (params.get("caption") or "").strip()
         fmt = (params.get("format") or "webp").lower()
         keyframe_ids: List[str] = list(params.get("keyframe_ids") or [])
+
+        # Native Neural Video mode (DEFAULT): strictly requires a dedicated local/cloud video model!
+        if generation_mode == "native_video":
+            model = self.registry.require("video.native") if self.registry else None
+            if model is None:
+                raise RuntimeError("A native neural video model (Wan2.1 T2V 1.3B or LTX-Video 2B) is required.")
+            return self._generate_native_video(model, params, prompt, width, height, fps, duration_s, caption, fmt, t0)
 
         # Collect or synthesize keyframe images
         keyframes: List[Image.Image] = []
@@ -168,10 +178,11 @@ class VideoStudioEngine:
         asset = self.assets.register(
             kind="video",
             path=out_path,
-            title=prompt[:44],
+            title=f"[Storyboard] {prompt[:34]}",
             prompt=prompt,
             parent_ids=keyframe_ids,
             meta={
+                "generation_mode": "storyboard_preview",
                 "width": width,
                 "height": height,
                 "fps": fps,
@@ -180,6 +191,85 @@ class VideoStudioEngine:
                 "motion": motion,
                 "format": ext,
                 "keyframes": len(keyframes),
+                "audio_asset_id": params.get("audio_asset_id") or "",
+                "audio_url": (self.assets.get(params.get("audio_asset_id") or "") or {}).get("url", ""),
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        return {"ok": True, "asset": asset}
+
+    def _generate_native_video(
+        self, model, params: Dict[str, Any], prompt: str, width: int, height: int,
+        fps: int, duration_s: float, caption: str, fmt: str, t0: float,
+    ) -> Dict[str, Any]:
+        """Run a real native neural text/image-to-video diffusers pipeline (Wan2.1 / LTX-Video / CogVideoX)."""
+        import torch
+        from diffusers import DiffusionPipeline
+        from PIL import Image
+
+        steps = max(8, min(50, int(params.get("num_inference_steps", 20))))
+        guidance = float(params.get("guidance_scale", 5.0))
+        neg_prompt = str(params.get("negative_prompt", "blurry, distorted, low quality, static"))
+        seed = int(params.get("seed", int(time.time()) % 100000))
+        num_frames = max(9, min(81, int(params.get("num_frames") or round(fps * duration_s))))
+        # Round dims to multiple of 32 for DiT video models
+        vw = max(256, (width // 32) * 32)
+        vh = max(256, (height // 32) * 32)
+
+        if model.path not in self._video_pipe_cache:
+            pipe = DiffusionPipeline.from_pretrained(model.path, torch_dtype=torch.bfloat16)
+            if torch.cuda.is_available():
+                if hasattr(pipe, "enable_model_cpu_offload"):
+                    pipe.enable_model_cpu_offload()
+                else:
+                    pipe.to("cuda")
+            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
+                pipe.vae.enable_tiling()
+            self._video_pipe_cache[model.path] = pipe
+        pipe = self._video_pipe_cache[model.path]
+
+        gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
+        out = pipe(
+            prompt=prompt,
+            negative_prompt=neg_prompt,
+            width=vw,
+            height=vh,
+            num_frames=num_frames,
+            num_inference_steps=steps,
+            guidance_scale=guidance,
+            generator=gen,
+        )
+        raw_frames = out.frames[0] if hasattr(out, "frames") else out[0]
+        pil_frames = [
+            (f if isinstance(f, Image.Image) else Image.fromarray(f)).convert("RGB")
+            for f in raw_frames
+        ]
+        if caption:
+            pil_frames = [self._draw_caption(fr, caption) for fr in pil_frames]
+
+        ext = "webp" if fmt not in ("gif", "mp4") else fmt
+        if ext == "mp4" and shutil.which("ffmpeg") is None:
+            ext = "webp"
+        out_path = self.assets.new_path("video", ext, prefix="native_vid")
+        frame_ms = int(round(1000 / fps))
+        pil_frames[0].save(
+            out_path,
+            format="WEBP" if ext == "webp" else "GIF",
+            save_all=True,
+            append_images=pil_frames[1:],
+            duration=frame_ms,
+            loop=0,
+            **({"quality": 85} if ext == "webp" else {}),
+        )
+
+        asset = self.assets.register(
+            "video", out_path, title=prompt[:44], prompt=prompt,
+            meta={
+                "generation_mode": "native_video",
+                "model": model.name,
+                "width": vw, "height": vh, "fps": fps,
+                "frames": len(pil_frames), "steps": steps, "guidance_scale": guidance, "seed": seed,
+                "format": ext,
                 "audio_asset_id": params.get("audio_asset_id") or "",
                 "audio_url": (self.assets.get(params.get("audio_asset_id") or "") or {}).get("url", ""),
                 "elapsed_s": round(time.perf_counter() - t0, 2),
