@@ -434,9 +434,14 @@ def format_spec(cfg: ResourceProfile) -> str:
         parts.append("dq" if cfg.double_quant else "nodq")
     if base is None or cfg.stream_blocks != base.stream_blocks:
         parts.append("stream" if cfg.stream_blocks else "nostream")
-    if base is None or cfg.max_vram_gb != base.max_vram_gb:
-        if cfg.max_vram_gb is not None:
+    if base is None or cfg.max_vram_gb != base.max_vram_gb or cfg.max_ram_gb != base.max_ram_gb:
+        if cfg.max_vram_gb is not None and cfg.max_ram_gb == cfg.max_vram_gb:
             parts.append(f"{cfg.max_vram_gb:g}g")
+        else:
+            if cfg.max_vram_gb is not None:
+                parts.append(f"vram{cfg.max_vram_gb:g}g")
+            if cfg.max_ram_gb is not None:
+                parts.append(f"ram{cfg.max_ram_gb:g}g")
     if base is None or abs(cfg.step_cache_threshold - base.step_cache_threshold) > 1e-6:
         parts.append(f"fb{cfg.step_cache_threshold:g}")
     return ":".join(parts)
@@ -481,6 +486,24 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
             patch["group_size"] = int(tok[1:])
         elif tok.endswith("s") and tok[:-1].isdigit():
             patch["default_steps"] = int(tok[:-1])
+        elif tok.startswith(("vram", "v")) and tok.endswith("g"):
+            num = tok[4:-1] if tok.startswith("vram") else tok[1:-1]
+            try:
+                cap = float(num)
+                patch["max_vram_gb"] = cap
+                patch["cudnn_benchmark"] = False
+                patch["vae_tiling"] = True
+                patch["vae_slicing"] = True
+                if cap <= 4.5:
+                    patch["stream_blocks"] = True
+            except ValueError:
+                raise ValueError(f"Invalid VRAM cap token {tok!r} in {spec!r}")
+        elif tok.startswith(("ram", "r")) and tok.endswith("g"):
+            num = tok[3:-1] if tok.startswith("ram") else tok[1:-1]
+            try:
+                patch["max_ram_gb"] = float(num)
+            except ValueError:
+                raise ValueError(f"Invalid RAM cap token {tok!r} in {spec!r}")
         elif tok.endswith("g"):
             try:
                 cap = float(tok[:-1])
@@ -489,6 +512,8 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
                 patch["cudnn_benchmark"] = False
                 patch["vae_tiling"] = True
                 patch["vae_slicing"] = True
+                if cap <= 4.5:
+                    patch["stream_blocks"] = True
             except ValueError:
                 pass
         elif tok.startswith("fb"):
@@ -554,6 +579,14 @@ def resolve_resource_profile(profile: str | ResourceProfile = "zero", **override
         raise ValueError(f"Unknown resource profile {profile!r}; expected one of {sorted(RESOURCE_PROFILES)}")
     base = RESOURCE_PROFILES[key]
     clean = {k: v for k, v in overrides.items() if v is not None and hasattr(base, k)}
+    # v0.2.3: auto-enforce low-VRAM safeguards whenever caller passes explicit max_vram_gb
+    mv = clean.get("max_vram_gb")
+    if mv is not None and float(mv) > 0.0:
+        clean.setdefault("cudnn_benchmark", False)
+        clean.setdefault("vae_tiling", True)
+        clean.setdefault("vae_slicing", True)
+        if float(mv) <= 4.5 and "stream_blocks" not in clean and base.quant_bits >= 4:
+            clean["stream_blocks"] = True
     return replace(base, **clean) if clean else base
 
 
