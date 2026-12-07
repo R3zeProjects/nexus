@@ -295,6 +295,37 @@ class PackedLayersTests(unittest.TestCase):
         cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
         self.assertGreater(cos, 0.995)
 
+    def test_v020_compact_spec_bitpack_codec_and_fp16_bias(self):
+        from nexus_simple import format_spec, list_codecs, pack_profile_bits, parse_spec, register_codec
+
+        # 1. Compact spec DSL replaces verbose 14-kwarg JSON configs (~15-25 bytes vs ~450 bytes JSON)
+        cfg = parse_spec("fp8:5s:fb0.3:4g")
+        self.assertEqual(cfg.quant_mode, "fp8")
+        self.assertEqual(cfg.default_steps, 5)
+        self.assertAlmostEqual(cfg.step_cache_threshold, 0.3, places=4)
+        self.assertEqual(cfg.max_vram_gb, 4.0)
+        self.assertEqual(cfg.max_ram_gb, 4.0)
+        self.assertFalse(cfg.cudnn_benchmark)
+        compact = format_spec(cfg)
+        self.assertLess(len(compact), 40)
+        self.assertEqual(parse_spec(compact), cfg)
+
+        # 2. 32-bit bit-packed flags (4 bytes)
+        b_nano = pack_profile_bits(parse_spec("nano"))
+        b_fp8 = pack_profile_bits(parse_spec("fp8"))
+        self.assertIsInstance(b_nano, int)
+        self.assertNotEqual(b_nano, b_fp8)
+        self.assertLess(b_nano, 1 << 32)
+
+        # 3. Compact bf16/fp16 bias storage (50% smaller than fp32)
+        lin = nn.Linear(128, 64, bias=True, dtype=torch.bfloat16)
+        pl = PackedLinear.from_linear(lin, bits=4, group_size=64, scheme="nf4")
+        self.assertEqual(pl.bias.dtype, torch.bfloat16)
+
+        # 4. Extensible codec registry
+        register_codec("demo_q", lambda w: w, lambda w: w)
+        self.assertIn("demo_q", list_codecs())
+
         mod = nn.Sequential(nn.Linear(128, 128))
         pack(mod, "fp8", min_numel=128)
         self.assertIsInstance(mod[0], PackedLinear)
@@ -334,6 +365,37 @@ class PackedLayersTests(unittest.TestCase):
             out = m(x)
         cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
         self.assertGreater(cos, 0.995)
+
+    def test_v020_compact_spec_bitpack_codec_and_fp16_bias(self):
+        from nexus_simple import format_spec, list_codecs, pack_profile_bits, parse_spec, register_codec
+
+        # 1. Compact spec DSL replaces verbose 14-kwarg JSON configs (~15-25 bytes vs ~450 bytes JSON)
+        cfg = parse_spec("fp8:5s:fb0.3:4g")
+        self.assertEqual(cfg.quant_mode, "fp8")
+        self.assertEqual(cfg.default_steps, 5)
+        self.assertAlmostEqual(cfg.step_cache_threshold, 0.3, places=4)
+        self.assertEqual(cfg.max_vram_gb, 4.0)
+        self.assertEqual(cfg.max_ram_gb, 4.0)
+        self.assertFalse(cfg.cudnn_benchmark)
+        compact = format_spec(cfg)
+        self.assertLess(len(compact), 40)
+        self.assertEqual(parse_spec(compact), cfg)
+
+        # 2. 32-bit bit-packed flags (4 bytes)
+        b_nano = pack_profile_bits(parse_spec("nano"))
+        b_fp8 = pack_profile_bits(parse_spec("fp8"))
+        self.assertIsInstance(b_nano, int)
+        self.assertNotEqual(b_nano, b_fp8)
+        self.assertLess(b_nano, 1 << 32)
+
+        # 3. Compact bf16/fp16 bias storage (50% smaller than fp32)
+        lin = nn.Linear(128, 64, bias=True, dtype=torch.bfloat16)
+        pl = PackedLinear.from_linear(lin, bits=4, group_size=64, scheme="nf4")
+        self.assertEqual(pl.bias.dtype, torch.bfloat16)
+
+        # 4. Extensible codec registry
+        register_codec("demo_q", lambda w: w, lambda w: w)
+        self.assertIn("demo_q", list_codecs())
 
 
 if __name__ == "__main__":

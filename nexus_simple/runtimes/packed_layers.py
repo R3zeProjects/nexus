@@ -393,8 +393,141 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
 }
 
 
-def resolve_resource_profile(profile: str = "zero", **overrides) -> ResourceProfile:
-    """Resolve a named ``ResourceProfile`` (default ``zero`` / ``zero-regym``) with optional field overrides."""
+def pack_profile_bits(cfg: ResourceProfile) -> int:
+    """Bit-pack all boolean & discrete ResourceProfile flags into a single 32-bit integer (4 bytes)."""
+    mode_map = {"int8": 0, "fp8": 1, "mixed": 2, "int4": 3, "int3": 4}
+    scheme_map = {"int8": 0, "fp8": 1, "nf4": 2, "nf3": 3, "minmax": 4}
+    bits = 0
+    bits |= (mode_map.get(cfg.quant_mode, 0) & 0x07) << 0
+    bits |= (scheme_map.get(cfg.quant_scheme, 2) & 0x07) << 3
+    bits |= (cfg.quant_bits & 0x0F) << 6
+    bits |= (cfg.sensitive_bits & 0x0F) << 10
+    bits |= (1 if cfg.mse_scale_opt else 0) << 14
+    bits |= (1 if cfg.double_quant else 0) << 15
+    bits |= (1 if cfg.adaptive_sensitivity else 0) << 16
+    bits |= (1 if cfg.fp8_compute else 0) << 17
+    bits |= (1 if cfg.stream_blocks else 0) << 18
+    bits |= (1 if cfg.vae_offload else 0) << 19
+    bits |= (1 if cfg.vae_tiling else 0) << 20
+    bits |= (1 if cfg.vae_slicing else 0) << 21
+    bits |= (1 if cfg.allow_tf32 else 0) << 22
+    bits |= (1 if cfg.cudnn_benchmark else 0) << 23
+    bits |= (1 if cfg.inference_mode else 0) << 24
+    bits |= (min(31, max(0, int(cfg.default_steps))) & 0x1F) << 25
+    return bits
+
+
+def format_spec(cfg: ResourceProfile) -> str:
+    """Serialize any ResourceProfile into a ultra-compact DSL string (e.g. 'nano', 'fp8:5s:fb0.3')."""
+    parts = [cfg.name]
+    base = RESOURCE_PROFILES.get(cfg.name)
+    if base is None or cfg.quant_mode != base.quant_mode:
+        parts.append(cfg.quant_mode)
+    if base is None or cfg.group_size != base.group_size:
+        parts.append(f"g{cfg.group_size}")
+    if base is None or cfg.default_steps != base.default_steps:
+        parts.append(f"{cfg.default_steps}s")
+    if base is None or cfg.double_quant != base.double_quant:
+        parts.append("dq" if cfg.double_quant else "nodq")
+    if base is None or cfg.stream_blocks != base.stream_blocks:
+        parts.append("stream" if cfg.stream_blocks else "nostream")
+    if base is None or cfg.max_vram_gb != base.max_vram_gb:
+        if cfg.max_vram_gb is not None:
+            parts.append(f"{cfg.max_vram_gb:g}g")
+    if base is None or abs(cfg.step_cache_threshold - base.step_cache_threshold) > 1e-6:
+        parts.append(f"fb{cfg.step_cache_threshold:g}")
+    return ":".join(parts)
+
+
+def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourceProfile:
+    """Parse a compact Nexus 0.2.0 spec string (e.g. 'nano', 'fp8:5s', 'nf3:g128:dq:stream:4g:fb0.28')."""
+    if isinstance(spec, ResourceProfile):
+        clean = {k: v for k, v in overrides.items() if v is not None and hasattr(spec, k)}
+        return replace(spec, **clean) if clean else spec
+    raw = (spec or "zero").strip()
+    if ":" not in raw:
+        return resolve_resource_profile(raw, **overrides)
+    tokens = [t.strip().lower() for t in raw.split(":") if t.strip()]
+    base_tok = tokens[0]
+    if base_tok == "auto":
+        cfg = auto_profile()
+    elif base_tok in ("3b", "3bit"):
+        cfg = resolve_resource_profile("ultra")
+    elif base_tok in ("4b", "4bit"):
+        cfg = resolve_resource_profile("eco")
+    elif base_tok in ("8b", "8bit"):
+        cfg = resolve_resource_profile("zero")
+    else:
+        cfg = resolve_resource_profile(base_tok)
+    patch: dict[str, object] = {}
+    for tok in tokens[1:]:
+        if tok == "dq":
+            patch["double_quant"] = True
+        elif tok == "nodq":
+            patch["double_quant"] = False
+        elif tok == "stream":
+            patch["stream_blocks"] = True
+        elif tok == "nostream":
+            patch["stream_blocks"] = False
+        elif tok == "tile":
+            patch["vae_tiling"] = True
+            patch["vae_slicing"] = True
+        elif tok == "nofp8":
+            patch["fp8_compute"] = False
+        elif tok.startswith("g") and tok[1:].isdigit():
+            patch["group_size"] = int(tok[1:])
+        elif tok.endswith("s") and tok[:-1].isdigit():
+            patch["default_steps"] = int(tok[:-1])
+        elif tok.endswith("g"):
+            try:
+                cap = float(tok[:-1])
+                patch["max_vram_gb"] = cap
+                patch["max_ram_gb"] = cap
+                patch["cudnn_benchmark"] = False
+                patch["vae_tiling"] = True
+                patch["vae_slicing"] = True
+            except ValueError:
+                pass
+        elif tok.startswith("fb"):
+            try:
+                patch["step_cache_threshold"] = float(tok[2:])
+            except ValueError:
+                pass
+        elif tok in ("int8", "fp8", "mixed", "int4", "int3"):
+            patch["quant_mode"] = tok
+            if tok == "fp8":
+                patch["quant_scheme"] = "fp8"
+                patch["quant_bits"] = 8
+        else:
+            raise ValueError(f"Unknown Nexus spec token {tok!r} in {spec!r}")
+    patch.update({k: v for k, v in overrides.items() if v is not None and hasattr(cfg, k)})
+    return replace(cfg, **patch) if patch else cfg
+
+
+# Thin extensible codec registry for v0.2.0 custom quantization plugins (zero hot-path overhead)
+_CUSTOM_CODECS: dict[str, tuple[object, object]] = {}
+
+
+def register_codec(name: str, quant_fn, dequant_fn) -> None:
+    """Register a custom quantization codec ``(quant_fn, dequant_fn)`` for Nexus 0.2.0 extensions."""
+    key = name.strip().lower()
+    if not key:
+        raise ValueError("codec name must be non-empty")
+    _CUSTOM_CODECS[key] = (quant_fn, dequant_fn)
+
+
+def list_codecs() -> list[str]:
+    """Return built-in + registered custom quantization codec names."""
+    return ["int8", "fp8", "nf4", "nf3", "minmax", *sorted(_CUSTOM_CODECS.keys())]
+
+
+def resolve_resource_profile(profile: str | ResourceProfile = "zero", **overrides) -> ResourceProfile:
+    """Resolve a named ``ResourceProfile`` or compact v0.2.0 spec DSL string with optional overrides."""
+    if isinstance(profile, ResourceProfile):
+        clean = {k: v for k, v in overrides.items() if v is not None and hasattr(profile, k)}
+        return replace(profile, **clean) if clean else profile
+    if ":" in (profile or ""):
+        return parse_spec(profile, **overrides)
     key = (profile or "zero").strip().lower().replace("-", "_").replace(" ", "_")
     if key in ("zero_regym", "zero_regime", "default"):
         key = "zero"
@@ -758,6 +891,7 @@ class PackedLinear(nn.Module):
         self._cached_fp8_sb: torch.Tensor | None = None
         self._cached_fp8_inv: torch.Tensor | None = None
         self._fp8_hw_ok: bool | None = None
+        self._fast_path: int = -1  # -1=uninit, 0=generic, 1=native_fp8_mm, 2=nf_to_fp8_mm
 
     @classmethod
     def from_linear(
@@ -796,7 +930,9 @@ class PackedLinear(nn.Module):
         if zeros is not None and mod.zeros is not None:
             mod.zeros.copy_(zeros.to(dev))
         if linear.bias is not None and mod.bias is not None:
-            mod.bias.copy_(linear.bias.detach().to(torch.float32))
+            # v0.2.0: preserve compact bf16/fp16 bias (50% smaller than fp32) while keeping fp32 modules compatible
+            b_dt = linear.bias.dtype if linear.bias.dtype in (torch.float16, torch.bfloat16) else torch.float32
+            mod.register_buffer("bias", linear.bias.detach().to(device=dev, dtype=b_dt))
         return mod.to(dev)
 
     def _resolve_scale(self, dt: torch.dtype) -> torch.Tensor:
@@ -846,28 +982,37 @@ class PackedLinear(nn.Module):
             )
             self._cached_fp8_sb = None
             self._cached_fp8_inv = None
+            self._fast_path = -1
 
-        # Fast path 1: Native Ada/Hopper FP8 E4M3 Tensor Core GEMM (2.1x faster than INT8, 1.8x faster than BF16)
-        if x.is_cuda and self._fp8_hw_ok is None:
-            self._fp8_hw_ok = has_fp8_tensor_cores(x.device)
-        if (
-            self.scheme == "fp8"
-            and x.is_cuda
-            and self._fp8_hw_ok
-            and dt in (torch.bfloat16, torch.float16)
-            and (self.in_features & 15) == 0
-            and (self.out_features & 15) == 0
-        ):
+        # v0.2.0: 1-check compiled hot-path dispatch (eliminates 4-way branch tree on every layer call)
+        fp = self._fast_path
+        if fp == -1:
+            if x.is_cuda and dt in (torch.bfloat16, torch.float16) and (self.in_features & 15) == 0 and (self.out_features & 15) == 0:
+                if self._fp8_hw_ok is None:
+                    self._fp8_hw_ok = has_fp8_tensor_cores(x.device)
+                if self._fp8_hw_ok:
+                    if self.scheme == "fp8":
+                        fp = 1
+                    elif self.fp8_compute and self.bits in (3, 4) and self.zeros is None:
+                        fp = 2
+                    else:
+                        fp = 0
+                else:
+                    fp = 0
+            else:
+                fp = 0
+            self._fast_path = fp
+
+        if fp == 1:
             orig_shape = x.shape
             x2d = x.reshape(-1, self.in_features)
             if (x2d.shape[0] & 15) == 0:
                 if self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
                     self._cached_fp8_sb = self.scale.reshape(()).to(torch.float32)
                 x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
-                w_fp8_t = self.qweight.view(torch.float8_e4m3fn).t()
                 out2d = torch._scaled_mm(
                     x_fp8,
-                    w_fp8_t,
+                    self.qweight.view(torch.float8_e4m3fn).t(),
                     scale_a=xs,
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,
@@ -875,23 +1020,10 @@ class PackedLinear(nn.Module):
                     use_fast_accum=True,
                 )
                 return out2d.reshape(*orig_shape[:-1], self.out_features)
-
-        # Fast path 2: NF4/NF3 Quad-LUT dequant -> Ada/Hopper FP8 Tensor Core GEMM (+17-22% faster for large M)
-        if (
-            self.fp8_compute
-            and self.bits in (3, 4)
-            and self.zeros is None
-            and x.is_cuda
-            and self._fp8_hw_ok
-            and dt in (torch.bfloat16, torch.float16)
-            and (self.in_features & 15) == 0
-            and (self.out_features & 15) == 0
-        ):
+        elif fp == 2:
             orig_shape = x.shape
             x2d = x.reshape(-1, self.in_features)
             if x2d.shape[0] >= 256 and (x2d.shape[0] & 15) == 0:
-                if not x2d.is_contiguous():
-                    x2d = x2d.contiguous()
                 if self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
                     if self.double_quant and self.scale_factor is not None:
                         w_amax = (self.scale.to(torch.float32) * self.scale_factor.to(torch.float32)).amax().clamp_min(1e-12)
@@ -911,11 +1043,10 @@ class PackedLinear(nn.Module):
                     dt,
                     scheme=self.scheme,
                 )
-                w_fp8_t = w_dt.to(torch.float8_e4m3fn).t()
                 x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 out2d = torch._scaled_mm(
                     x_fp8,
-                    w_fp8_t,
+                    w_dt.to(torch.float8_e4m3fn).t(),
                     scale_a=xs,
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,

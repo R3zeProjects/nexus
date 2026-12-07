@@ -70,7 +70,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.1.11"
+__version__ = "0.2.0"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
@@ -148,6 +148,11 @@ __all__ = [
     "ResourceProfile",
     "RESOURCE_PROFILES",
     "resolve_resource_profile",
+    "parse_spec",
+    "format_spec",
+    "pack_profile_bits",
+    "register_codec",
+    "list_codecs",
 ]
 
 _LAZY_RUNTIME_EXPORTS = frozenset({
@@ -157,6 +162,11 @@ _LAZY_RUNTIME_EXPORTS = frozenset({
     "ResourceProfile",
     "RESOURCE_PROFILES",
     "resolve_resource_profile",
+    "parse_spec",
+    "format_spec",
+    "pack_profile_bits",
+    "register_codec",
+    "list_codecs",
 })
 
 
