@@ -52,7 +52,10 @@ window.StudioImage = (() => {
         <input type="checkbox" id="img-proc-only" style="width:auto" /> Instant Procedural Preview (CPU)
       </label>
 
-      <button class="btn-primary" id="img-gen-btn" style="width:100%;margin-top:10px;">✨ Generate Image</button>
+      <div class="row" style="margin-top:10px">
+        <button class="btn-primary" id="img-gen-btn" style="flex:1">✨ Generate</button>
+        <button class="btn-secondary" id="img-batch-btn" title="Generate 2 seed variations">2x Batch</button>
+      </div>
 
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
         <div class="field-label" style="margin-top:0">🖌 INPAINT / EDIT &amp; FILTERS</div>
@@ -179,6 +182,33 @@ window.StudioImage = (() => {
     document.getElementById("img-to-video").onclick = () => {
       if (currentAsset) window.StudioVideo.prefillKeyframeId = currentAsset.id;
       app.switchMode("video");
+    };
+
+    document.getElementById("img-batch-btn").onclick = async () => {
+      const btn = document.getElementById("img-batch-btn");
+      btn.disabled = true;
+      try {
+        const res = await app.api("/api/image/batch", {
+          method: "POST",
+          body: JSON.stringify({
+            count: 2,
+            prompt: document.getElementById("img-prompt").value,
+            spec: document.getElementById("img-spec").value,
+            mode: document.getElementById("img-mode").value,
+            width: Number(document.getElementById("img-w").value),
+            height: Number(document.getElementById("img-h").value),
+            max_vram_gb: document.getElementById("img-vram").value ? Number(document.getElementById("img-vram").value) : null,
+            max_ram_gb: document.getElementById("img-ram").value ? Number(document.getElementById("img-ram").value) : null,
+            grade: document.getElementById("img-grade").value,
+            seed: Number(document.getElementById("img-seed").value),
+            procedural_only: document.getElementById("img-proc-only").checked,
+          }),
+        });
+        currentAsset = res.asset;
+        app.toast(`Generated ${res.count} batch variations`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) { app.handleError(err); }
+      finally { btn.disabled = false; }
     };
 
     document.getElementById("img-gen-btn").onclick = async () => {

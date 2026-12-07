@@ -322,3 +322,36 @@ class CodeEngine:
         res = self.run_command(cmd, timeout=120)
         res["command"] = cmd
         return res
+
+    # --- AST & Symbol Outline (Python AST + Multi-Language Regex) -------------
+
+    def list_symbols(self, rel_path: str) -> Dict[str, Any]:
+        """Extract classes, functions, and methods with exact line numbers."""
+        import ast
+
+        p = self._safe_path(rel_path)
+        if not p.is_file():
+            raise FileNotFoundError(rel_path)
+        text = p.read_text(encoding="utf-8", errors="replace")
+        symbols: List[Dict[str, Any]] = []
+
+        if p.suffix.lower() == ".py":
+            try:
+                tree = ast.parse(text)
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        kind = "class" if isinstance(node, ast.ClassDef) else "function"
+                        symbols.append({"name": node.name, "kind": kind, "line": int(node.lineno)})
+                symbols.sort(key=lambda x: x["line"])
+                return {"path": rel_path, "symbols": symbols}
+            except SyntaxError:
+                pass
+
+        # Generic regex outline for JS / TS / C++ / Go / Rust
+        pat = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|def|struct|interface|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)")
+        for idx, line in enumerate(text.splitlines(), 1):
+            m = pat.match(line)
+            if m:
+                kind = "class" if "class " in line or "struct " in line else "function"
+                symbols.append({"name": m.group(1), "kind": kind, "line": idx})
+        return {"path": rel_path, "symbols": symbols}

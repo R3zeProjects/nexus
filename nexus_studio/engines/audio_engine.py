@@ -371,3 +371,49 @@ class AudioStudioEngine:
             },
         )
         return {"ok": True, "asset": asset}
+
+    def mix_tracks(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Mix two audio assets (e.g. Voiceover + Music bed, or Music + SFX) with independent gain and optional seamless loop crossfade."""
+        id_a = params.get("asset_a_id") or ""
+        id_b = params.get("asset_b_id") or ""
+        pa = self.assets.resolve_path(id_a)
+        pb = self.assets.resolve_path(id_b)
+        if not pa or not pb:
+            raise FileNotFoundError("Select both Track A and Track B to mix")
+
+        la, ra, sra = _read_wav(pa)
+        lb, rb, srb = _read_wav(pb)
+        if srb != sra and len(lb) > 8:
+            new_n = int(len(lb) * sra / srb)
+            xp = np.linspace(0, 1, len(lb))
+            xn = np.linspace(0, 1, new_n)
+            lb = np.interp(xn, xp, lb).astype(np.float32)
+            rb = np.interp(xn, xp, rb).astype(np.float32)
+
+        n = max(len(la), len(lb))
+        ga = 10.0 ** (float(params.get("gain_a_db", 0.0)) / 20.0)
+        gb = 10.0 ** (float(params.get("gain_b_db", -6.0)) / 20.0)
+        out_l = np.zeros(n, dtype=np.float32)
+        out_r = np.zeros(n, dtype=np.float32)
+        out_l[:len(la)] += la * ga
+        out_r[:len(ra)] += ra * ga
+        out_l[:len(lb)] += lb * gb
+        out_r[:len(rb)] += rb * gb
+
+        loop_xfade = max(0.0, min(2.0, float(params.get("loop_crossfade_s", 0.0))))
+        if loop_xfade > 0.02 and n > int(loop_xfade * sra * 3):
+            xf = int(loop_xfade * sra)
+            ramp = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+            out_l[:xf] = out_l[:xf] * ramp + out_l[-xf:] * (1.0 - ramp)
+            out_r[:xf] = out_r[:xf] * ramp + out_r[-xf:] * (1.0 - ramp)
+            out_l = out_l[:-xf]
+            out_r = out_r[:-xf]
+
+        out_path = self.assets.new_path("audio", "wav", prefix="mix")
+        _write_stereo_wav(out_path, out_l, out_r, sra)
+        asset = self.assets.register(
+            "audio", out_path, title=f"Mix: {pa.stem[:14]} + {pb.stem[:14]}",
+            parent_ids=[id_a, id_b],
+            meta={"subtype": "mix", "duration_s": round(len(out_l) / sra, 2), "sample_rate": sra},
+        )
+        return {"ok": True, "asset": asset}

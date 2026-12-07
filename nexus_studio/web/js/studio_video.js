@@ -12,6 +12,7 @@ window.StudioVideo = (() => {
     const all = await app.refreshAssets();
     const videos = all.filter((a) => a.kind === "video");
     const images = all.filter((a) => a.kind === "image");
+    const audios = all.filter((a) => a.kind === "audio");
     if (!currentAsset && videos.length) currentAsset = videos[0];
 
     if (window.StudioVideo.prefillKeyframeId) {
@@ -48,6 +49,12 @@ window.StudioVideo = (() => {
 
       <label class="field-label">Subtitle / Caption Overlay</label>
       <input type="text" id="vid-caption" placeholder="Optional lower-third caption..." />
+
+      <label class="field-label">Bind Audio / Voiceover Track</label>
+      <select id="vid-audio">
+        <option value="">None (silent)</option>
+        ${audios.map((a) => `<option value="${a.id}">${app.escapeHtml(a.title)}</option>`).join("")}
+      </select>
 
       <label class="field-label">Image Keyframes (${selectedKeyframes.length} selected)</label>
       <div id="vid-kf-picker" style="display:flex;gap:5px;flex-wrap:wrap;max-height:110px;overflow-y:auto;padding:4px;background:#141417;border:1px solid var(--border);border-radius:5px;">
@@ -128,6 +135,7 @@ window.StudioVideo = (() => {
             width: Number(document.getElementById("vid-w").value),
             height: Number(document.getElementById("vid-h").value),
             caption: document.getElementById("vid-caption").value,
+            audio_asset_id: document.getElementById("vid-audio").value,
             keyframe_ids: selectedKeyframes,
             use_ai_keyframe: !document.getElementById("vid-draft-only")?.checked,
           }),

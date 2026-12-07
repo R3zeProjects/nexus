@@ -148,6 +148,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(
                         ctx.code.search(qs.get("q", ""), qs.get("regex") == "1")
                     )
+                if path == "/api/code/symbols":
+                    return self._send_json(ctx.code.list_symbols(qs.get("path", "")))
                 if path == "/api/code/git/status":
                     return self._send_json(ctx.code.git_status())
                 if path == "/api/code/git/diff":
@@ -164,6 +166,9 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return self._send_json(ctx.assets.verify_integrity(qs.get("id", "")))
                 if path == "/api/assets/lineage":
                     return self._send_json({"lineage": ctx.assets.lineage(qs.get("id", ""))})
+                if path == "/api/assets/export_bundle":
+                    zp = ctx.assets.export_bundle_zip()
+                    return self._send_file(zp)
                 if path == "/api/v1/jobs":
                     return self._send_json({"jobs": ctx.jobs.list(), "policy": asdict(PolicySnapshot.compile(ctx.cfg))})
                 if path.startswith("/api/v1/jobs/"):
@@ -289,6 +294,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return _run_governed("image", "edit", lambda: ctx.image.edit_image(body))
                 if path == "/api/image/upscale":
                     return _run_governed("image", "upscale", lambda: ctx.image.upscale_image(body))
+                if path == "/api/image/batch":
+                    return _run_governed("image", "batch", lambda: ctx.image.generate_batch(body))
                 if path == "/api/image/upload":
                     return self._send_json(ctx.image.upload_image(body.get("data_url", ""), body.get("filename", "upload.png")))
                 if path == "/api/image/cache/prune":
@@ -307,6 +314,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return _run_governed("audio", "tts", lambda: ctx.audio.generate_tts(body))
                 if path == "/api/audio/process":
                     return _run_governed("audio", "process", lambda: ctx.audio.process_audio(body))
+                if path == "/api/audio/mix":
+                    return _run_governed("audio", "mix", lambda: ctx.audio.mix_tracks(body))
 
                 # Local Model Registry
                 if path == "/api/models/scan":
@@ -349,6 +358,10 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return _run_governed("3d", "texture", lambda: ctx.model3d.apply_texture(body))
                 if path == "/api/3d/bake":
                     return _run_governed("3d", "bake", lambda: ctx.model3d.bake_maps(body))
+                if path == "/api/3d/validate":
+                    return self._send_json(ctx.model3d.validate_mesh(body))
+                if path == "/api/3d/lod":
+                    return _run_governed("3d", "lod", lambda: ctx.model3d.generate_lods(body))
 
                 # Assets
                 if path == "/api/assets/delete":

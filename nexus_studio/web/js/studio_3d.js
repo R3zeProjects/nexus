@@ -236,6 +236,8 @@ window.Studio3D = (() => {
           <div class="row">
             <button class="btn-secondary btn-sm" id="m3d-wire">Wireframe: ${wireframe ? "ON" : "OFF"}</button>
             <button class="btn-secondary btn-sm" id="m3d-spin">Auto-Spin: ${autoRotate ? "ON" : "OFF"}</button>
+            <button class="btn-secondary btn-sm" id="m3d-val-btn">✓ Validate</button>
+            <button class="btn-secondary btn-sm" id="m3d-lod-btn">📐 Auto-LOD</button>
             ${currentAsset ? `<a class="btn-primary btn-sm" href="${currentAsset.url}" download style="text-decoration:none">⬇ .GLB</a>` : ""}
             ${currentAsset?.meta?.obj_url ? `<a class="btn-secondary btn-sm" href="${currentAsset.meta.obj_url}" download style="text-decoration:none">⬇ .OBJ</a>` : ""}
           </div>
@@ -265,6 +267,17 @@ window.Studio3D = (() => {
 
     document.getElementById("m3d-wire").onclick = (e) => { wireframe = !wireframe; e.target.textContent = `Wireframe: ${wireframe ? "ON" : "OFF"}`; };
     document.getElementById("m3d-spin").onclick = (e) => { autoRotate = !autoRotate; e.target.textContent = `Auto-Spin: ${autoRotate ? "ON" : "OFF"}`; };
+    document.getElementById("m3d-val-btn").onclick = async () => {
+      if (!currentAsset) return app.toast("Create a 3D mesh first", "err");
+      const v = await app.api("/api/3d/validate", { method: "POST", body: JSON.stringify({ asset_id: currentAsset.id }) });
+      app.toast(`Mesh: ${v.triangles} tris | ${v.bounds_m.x}x${v.bounds_m.y}x${v.bounds_m.z}m | watertight=${v.watertight} | non-manifold=${v.non_manifold_edges}`, v.non_manifold_edges === 0 ? "ok" : "err");
+    };
+    document.getElementById("m3d-lod-btn").onclick = async () => {
+      if (!currentAsset) return app.toast("Create a 3D mesh first", "err");
+      const r = await app.api("/api/3d/lod", { method: "POST", body: JSON.stringify({ asset_id: currentAsset.id }) });
+      app.toast(`Generated LOD0 (${r.lods.lod0.meta.triangles}), LOD1 (${r.lods.lod1.meta.triangles}), LOD2 (${r.lods.lod2.meta.triangles})`, "ok");
+      render({ sbTitle, sbActions, sbContent, stage });
+    };
 
     const generate = async () => {
       const btn = document.getElementById("m3d-gen-btn");

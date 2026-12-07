@@ -91,17 +91,32 @@ window.StudioChat = (() => {
     };
 
     // Main Chat Stage
+    const personas = {
+      default: "You are Nexus Code, an expert AI software engineer and multimodal creative director. Be concise, accurate, and practical.",
+      architect: "You are a Principal Systems Architect. Design clean, scalable, zero-bloat architectures with clear trade-offs and milestones.",
+      coder: "You are a Senior Software Engineer. Write clean, bug-free, production-ready code with clear error handling and minimal dependencies.",
+      director: "You are a Visual & Audio Prompt Director. Craft vivid, detailed prompts for Image, Video, Music, and 3D generation.",
+      qa: "You are a QA & Reliability Engineer. Find edge cases, race conditions, and write strict automated unit and integration tests.",
+    };
     const thread = await app.api(`/api/chat/thread?id=${encodeURIComponent(activeThreadId)}`);
     stage.innerHTML = `
       <div class="chat-wrap">
         <div class="studio-toolbar">
           <div class="row">
             <strong>💬 ${app.escapeHtml(thread.title)}</strong>
+            <select id="chat-persona" style="width:155px;padding:3px 6px;font-size:11px">
+              <option value="default">Role: General</option>
+              <option value="architect">Role: Architect</option>
+              <option value="coder">Role: Code Engineer</option>
+              <option value="director">Role: Prompt Director</option>
+              <option value="qa">Role: QA &amp; Tests</option>
+            </select>
             <span class="pill-tag">${app.escapeHtml(app.state.system?.config?.llm_model || "local-model")}</span>
           </div>
           <div class="row">
-            <button class="btn-secondary btn-sm" id="chat-quick-img">🎨 Send prompt → Image</button>
-            <button class="btn-secondary btn-sm" id="chat-quick-3d">🧊 Send prompt → 3D</button>
+            <button class="btn-secondary btn-sm" id="chat-quick-img">🎨 -> Image</button>
+            <button class="btn-secondary btn-sm" id="chat-quick-3d">🧊 -> 3D</button>
+            <button class="btn-secondary btn-sm" id="chat-export-md">⬇ Export .md</button>
             <button class="btn-secondary btn-sm" id="chat-open-settings">⚙ Provider</button>
           </div>
         </div>
@@ -140,6 +155,14 @@ window.StudioChat = (() => {
       }
     });
 
+    document.getElementById("chat-export-md").onclick = () => {
+      const md = (thread.messages || []).map((m) => `### ${m.role.toUpperCase()}\n\n${m.content}\n`).join("\n---\n\n");
+      const blob = new Blob([md], { type: "text/markdown" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(thread.title || "chat").replace(/[^a-z0-9_-]/gi, "_")}.md`;
+      a.click();
+    };
     document.getElementById("chat-open-settings").onclick = () => app.switchMode("settings");
     document.getElementById("chat-quick-img").onclick = () => {
       window.StudioImage.prefillPrompt = inp.value.trim();

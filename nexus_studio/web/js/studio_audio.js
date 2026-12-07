@@ -67,6 +67,17 @@ window.StudioAudio = (() => {
         </div>
         <button class="btn-secondary" id="aud-apply-fx" style="width:100%;margin-top:8px;">Apply Audio FX</button>
       </div>
+      <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
+        <div class="field-label" style="margin-top:0">🎚 2-TRACK MIXER &amp; LOOP SEAM</div>
+        <select id="mix-b">
+          ${tracks.map((t) => `<option value="${t.id}">${app.escapeHtml(t.title)}</option>`).join("") || "<option value=''>Generate 2+ tracks</option>"}
+        </select>
+        <div class="grid-2" style="margin-top:4px">
+          <div><label class="field-label">Track B (dB)</label><input type="number" id="mix-gb" value="-6" min="-30" max="6" /></div>
+          <div><label class="field-label">Loop Xfade (s)</label><input type="number" id="mix-xf" value="0" step="0.1" min="0" max="2" /></div>
+        </div>
+        <button class="btn-secondary" id="aud-mix-btn" style="width:100%;margin-top:6px;">🎚 Mix Current + Track B</button>
+      </div>
     `;
 
     document.getElementById("atab-music").onclick = () => { subMode = "music"; render({ sbTitle, sbActions, sbContent, stage }); };
@@ -183,6 +194,25 @@ window.StudioAudio = (() => {
       } finally {
         btn.disabled = false;
       }
+    };
+
+    document.getElementById("aud-mix-btn").onclick = async () => {
+      const idB = document.getElementById("mix-b").value;
+      if (!currentAsset || !idB) return app.toast("Select two tracks to mix", "err");
+      try {
+        const res = await app.api("/api/audio/mix", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_a_id: currentAsset.id,
+            asset_b_id: idB,
+            gain_b_db: Number(document.getElementById("mix-gb").value),
+            loop_crossfade_s: Number(document.getElementById("mix-xf").value),
+          }),
+        });
+        currentAsset = res.asset;
+        app.toast(`Mixed track ready (${res.asset.meta.duration_s}s)`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) { app.handleError(err); }
     };
 
     document.getElementById("aud-apply-fx").onclick = async () => {

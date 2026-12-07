@@ -931,3 +931,69 @@ class Model3DStudioEngine:
             )
 
         return {"ok": True, "maps": maps_out, "resolution": size, "elapsed_s": round(time.perf_counter() - t0, 2)}
+
+    # --- 3D Mesh Validator & Auto-LOD Generator (Section 23) ------------------
+
+    def validate_mesh(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Inspect geometry bounds (meters), degenerate faces, non-manifold edges, watertightness, and UV coverage."""
+        asset_id = params.get("asset_id") or ""
+        entry = self._load_mesh(asset_id)
+        verts, faces = entry["verts"], entry["faces"]
+
+        vmin = verts.min(axis=0)
+        vmax = verts.max(axis=0)
+        dims = (vmax - vmin).tolist()
+
+        # Degenerate triangles (zero area)
+        v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+        areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+        degen = int(np.sum(areas < 1e-8))
+
+        # Edge incidence for watertight / manifold check
+        edge_counts: Dict[Tuple[int, int], int] = {}
+        for a, b, c in faces.tolist():
+            for u, v in ((a, b), (b, c), (c, a)):
+                k = (u, v) if u < v else (v, u)
+                edge_counts[k] = edge_counts.get(k, 0) + 1
+        boundary_edges = sum(1 for c in edge_counts.values() if c == 1)
+        non_manifold_edges = sum(1 for c in edge_counts.values() if c > 2)
+        watertight = boundary_edges == 0 and non_manifold_edges == 0 and degen == 0
+
+        return {
+            "ok": True,
+            "asset_id": asset_id,
+            "vertices": int(len(verts)),
+            "triangles": int(len(faces)),
+            "bounds_m": {"x": round(dims[0], 3), "y": round(dims[1], 3), "z": round(dims[2], 3)},
+            "surface_area_m2": round(float(areas.sum()), 4),
+            "degenerate_faces": degen,
+            "boundary_edges": boundary_edges,
+            "non_manifold_edges": non_manifold_edges,
+            "watertight": watertight,
+            "has_uvs": entry.get("uvs") is not None,
+        }
+
+    def generate_lods(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate LOD0 (full) + LOD1 (medium) + LOD2 (low-poly) .glb assets for game engines."""
+        t0 = time.perf_counter()
+        asset_id = params.get("asset_id") or ""
+        entry = self._load_mesh(asset_id)
+        verts, faces = entry["verts"], entry["faces"]
+        span = float(np.linalg.norm(verts.max(axis=0) - verts.min(axis=0)))
+
+        lods: Dict[str, Any] = {}
+        for name, frac in (("lod0", 0.0), ("lod1", 0.045), ("lod2", 0.11)):
+            if frac <= 0.0:
+                lv, lf = verts.copy(), faces.copy()
+            else:
+                lv, lf = _voxel_remesh(verts, faces, max(0.03, span * frac))
+            ln = _compute_normals(lv, lf)
+            lu = _compute_uvs(lv, ln, "box")
+            p = self.assets.new_path("model3d", "glb", prefix=f"{name}")
+            _export_glb(p, lv, lf, ln, _hex_to_rgb(entry["color"]), entry["metallic"], entry["roughness"], uvs=lu)
+            lods[name] = self.assets.register(
+                "model3d", p, title=f"3D {name.upper()} ({len(lf)} tris)",
+                parent_ids=[asset_id],
+                meta={"lod": name, "vertices": int(len(lv)), "triangles": int(len(lf)), "color": entry["color"]},
+            )
+        return {"ok": True, "lods": lods, "elapsed_s": round(time.perf_counter() - t0, 2)}

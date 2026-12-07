@@ -298,6 +298,38 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertEqual(ed["asset"]["meta"]["mask_leakage"], 0.0)
         self.assertTrue(ed["quality_report"]["hard_checks"]["zero_mask_drift"])
 
+    def test_17_v020_total_overhaul(self) -> None:
+        # 1. Code AST Symbols
+        self._post("/api/code/file", {"path": "sample_ast.py", "content": "class Engine:\n    def run(self):\n        return 1\n"})
+        _, sym = self._get("/api/code/symbols?path=sample_ast.py")
+        names = [s["name"] for s in sym["symbols"]]
+        self.assertIn("Engine", names)
+        self.assertIn("run", names)
+
+        # 2. Image 2x Batch Variations
+        _, batch = self._post("/api/image/batch", {"prompt": "batch test", "count": 2, "width": 128, "height": 128, "procedural_only": True})
+        self.assertTrue(batch["ok"])
+        self.assertEqual(batch["count"], 2)
+
+        # 3. Audio 2-Track Mixer + Loop Crossfade
+        _, m1 = self._post("/api/audio/music", {"mood": "lofi", "duration_s": 2.0})
+        _, m2 = self._post("/api/audio/sfx", {"sfx_type": "chime", "duration_s": 1.0})
+        _, mixed = self._post("/api/audio/mix", {"asset_a_id": m1["asset"]["id"], "asset_b_id": m2["asset"]["id"], "loop_crossfade_s": 0.2})
+        self.assertTrue(mixed["ok"])
+
+        # 4. 3D Mesh Validator & Auto-LOD (LOD0/LOD1/LOD2)
+        _, mesh = self._post("/api/3d/generate", {"preset": "castle_tower"})
+        _, val = self._post("/api/3d/validate", {"asset_id": mesh["asset"]["id"]})
+        self.assertTrue(val["ok"])
+        self.assertIn("bounds_m", val)
+        _, lods = self._post("/api/3d/lod", {"asset_id": mesh["asset"]["id"]})
+        self.assertTrue(lods["ok"])
+        self.assertEqual(set(lods["lods"].keys()), {"lod0", "lod1", "lod2"})
+
+        # 5. Unified Project ZIP Bundle Export (verify PK zip magic)
+        with urllib.request.urlopen(f"{self.base}/api/assets/export_bundle", timeout=20) as r:
+            self.assertEqual(r.read(2), b"PK")
+
 
 if __name__ == "__main__":
     unittest.main()

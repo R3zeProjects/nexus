@@ -134,6 +134,20 @@ class AssetStore:
                     queue.append(pid)
         return chain
 
+    def export_bundle_zip(self) -> Path:
+        """Package all active assets + manifest.json (SHA-256 hashes & lineage) into a single ZIP."""
+        import zipfile
+
+        out_zip = self.assets_dir / "uploads" / f"nexus_project_bundle_{int(time.time())}.zip"
+        items = self.list(limit=200)
+        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps({"schema_version": "1.0", "assets": items}, indent=2))
+            for it in items:
+                full = self.assets_dir / it["rel_path"]
+                if full.exists() and full != out_zip:
+                    zf.write(full, arcname=f"assets/{it['rel_path']}")
+        return out_zip
+
     def list(self, kind: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         out = []
         for it in self._items:

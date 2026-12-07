@@ -26,7 +26,10 @@ window.StudioAssets = (() => {
     stage.innerHTML = `
       <div class="studio-toolbar">
         <strong>🧩 Unified Project Assets (${items.length})</strong>
-        <button class="btn-secondary btn-sm" id="assets-refresh">↻ Refresh</button>
+        <div class="row">
+          <a class="btn-primary btn-sm" href="/api/assets/export_bundle" download style="text-decoration:none">📦 Export Project ZIP</a>
+          <button class="btn-secondary btn-sm" id="assets-refresh">↻ Refresh</button>
+        </div>
       </div>
       <div class="asset-grid" id="asset-grid"></div>
     `;

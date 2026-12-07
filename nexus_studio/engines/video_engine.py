@@ -170,6 +170,7 @@ class VideoStudioEngine:
             path=out_path,
             title=prompt[:44],
             prompt=prompt,
+            parent_ids=keyframe_ids,
             meta={
                 "width": width,
                 "height": height,
@@ -179,6 +180,8 @@ class VideoStudioEngine:
                 "motion": motion,
                 "format": ext,
                 "keyframes": len(keyframes),
+                "audio_asset_id": params.get("audio_asset_id") or "",
+                "audio_url": (self.assets.get(params.get("audio_asset_id") or "") or {}).get("url", ""),
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             },
         )

@@ -1,12 +1,20 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.1.3** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.2.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, supports seamless **Local + Cloud** model routing per modality, and implements Nexus Architecture v1.0 P0 platform invariants.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.4.0`** and **`nexus-image v0.3.0`** with seamless **Local + Cloud** routing across all 9 studio modes.
 
 ---
 
-## What's new in 0.1.3
+## What's new in 0.2.0 (Total Studio Overhaul)
+
+- **💬 Chat:** 5 built-in expert personas (Architect, Code Engineer, Prompt Director, QA, General) + 1-click `.md` transcript export + cross-modal handoff.
+- **</> Code:** Python AST & multi-language **Symbol Outline** (`ƒ`), jump-to-line, Plan (`PLAN.md`), Test Runner, Lint, Git, and Build/Deploy scaffolding.
+- **🎨 Image:** **2x Batch Seed Variations**, **2x Upscaler**, zero-drift mask compositing, and auto VRAM budgets.
+- **🎬 Video:** **Audio/Voiceover Track Binding** on video clips + multi-keyframe storyboards.
+- **🎵 Audio & 🎙 Voice:** **2-Track Audio Mixer** with seamless **Loop Crossfade** alongside Neural Voiceover (pauses, breath, SRT), 14-preset Voice Changer + mic recorder, and Whisper STT.
+- **🧊 3D:** **Geometry Validator** (bounds, surface area, degenerate/non-manifold/watertight check) + **Auto-LOD Generator** (`LOD0` / `LOD1` / `LOD2` `.glb`) alongside Remesh, UV Texturing, PBR Baking, and DPT Image→3D.
+- **🧩 Assets:** 1-click **Export Project Bundle (`.zip` + SHA-256 `manifest.json` + lineage)** and live `JOBS & QUALITY` drawer.
 
 - **Platform Core (`platform_core.py`):** Immutable `PolicySnapshot` with canonical SHA-256 `policy_hash` and `B_effective = min(...)` cap intersection, `ResourceGovernor` preflight admission control, canonical **Job State Machine** (`/api/v1/jobs`, `/api/v1/jobs/{id}`, cancel), and structured `QualityReport` hard gates.
 - **SHA-256 Content-Addressed Assets & Lineage (`asset_store.py`):** Every artifact stores a verified SHA-256 `content_hash`, MIME type, and `parent_ids` provenance graph (`/api/assets/verify`, `/api/assets/lineage`).

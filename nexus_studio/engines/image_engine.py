@@ -286,6 +286,18 @@ class ImageStudioEngine:
         )
         return {"ok": True, "asset": asset}
 
+    def generate_batch(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Generate 2..4 seed variations in one batch request."""
+        count = max(2, min(4, int(params.get("count", 2))))
+        base_seed = int(params.get("seed", int(time.time()) % 100000))
+        out_assets: List[Dict[str, Any]] = []
+        for i in range(count):
+            p = dict(params)
+            p["seed"] = base_seed + i * 17
+            res = self.generate(p)
+            out_assets.append(res["asset"])
+        return {"ok": True, "assets": out_assets, "asset": out_assets[0], "count": len(out_assets)}
+
     def _generate_cloud_image(self, prompt: str, out_path: Path, width: int, height: int) -> None:
         import json
         import urllib.request

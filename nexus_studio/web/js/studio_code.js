@@ -11,8 +11,9 @@ window.StudioCode = (() => {
 
     [
       ["files", "📁", "Files"],
+      ["symbols", "ƒ", "AST Outline"],
       ["search", "🔍", "Search"],
-      ["git", "⎇", "Git"],
+      ["git", "⎇", "Git & Diff"],
       ["plan", "📋", "Plan"],
       ["test", "🧪", "Test & Lint"],
       ["deploy", "🚀", "Build & Deploy"],
@@ -27,6 +28,8 @@ window.StudioCode = (() => {
 
     if (sidebarTab === "files") {
       await renderExplorer(sbContent, stage);
+    } else if (sidebarTab === "symbols") {
+      await renderSymbols(sbContent);
     } else if (sidebarTab === "search") {
       renderSearch(sbContent, stage);
     } else if (sidebarTab === "git") {
@@ -90,6 +93,32 @@ window.StudioCode = (() => {
     }
     buildNodes(data.tree || [], treeWrap);
     sbContent.appendChild(treeWrap);
+  }
+
+  async function renderSymbols(sbContent) {
+    const app = window.NexusApp;
+    if (!activePath) {
+      sbContent.innerHTML = `<div class="asset-meta">Open a file to inspect its AST classes &amp; functions.</div>`;
+      return;
+    }
+    const res = await app.api(`/api/code/symbols?path=${encodeURIComponent(activePath)}`);
+    const syms = res.symbols || [];
+    sbContent.innerHTML = `<div class="field-label" style="margin-top:0">ƒ SYMBOLS (${syms.length})</div>`;
+    syms.forEach((s) => {
+      const el = document.createElement("div");
+      el.className = "tree-item";
+      el.innerHTML = `<span>${s.kind === "class" ? "🔷" : "🔹"} ${app.escapeHtml(s.name)}</span><span class="pill-tag">:${s.line}</span>`;
+      el.onclick = () => {
+        const ta = document.getElementById("code-textarea");
+        if (!ta) return;
+        const lines = ta.value.split("\n");
+        const pos = lines.slice(0, s.line - 1).join("\n").length;
+        ta.focus();
+        ta.setSelectionRange(pos, pos);
+        ta.scrollTop = Math.max(0, (s.line - 5) * 20);
+      };
+      sbContent.appendChild(el);
+    });
   }
 
   function renderSearch(sbContent, stage) {
