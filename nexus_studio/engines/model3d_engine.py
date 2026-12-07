@@ -239,9 +239,11 @@ class Model3DStudioEngine:
         "torus_knot", "terrain", "vase", "robot_head", "planet",
     ]
 
-    def __init__(self, cfg: StudioConfig, assets: AssetStore) -> None:
+    def __init__(self, cfg: StudioConfig, assets: AssetStore, registry=None) -> None:
         self.cfg = cfg
         self.assets = assets
+        self.registry = registry
+        self._dpt_cache: Dict[str, Any] = {}
 
     def _infer_preset(self, prompt: str, explicit: str) -> str:
         if explicit and explicit != "auto" and explicit in self.PRESETS:
@@ -446,6 +448,103 @@ class Model3DStudioEngine:
             "preview_mesh": {
                 "vertices": np.round(verts, 4).tolist(),
                 "faces": faces.tolist(),
+                "normals": np.round(normals, 3).tolist(),
+                "color": color_hex,
+                "metallic": metallic,
+                "roughness": roughness,
+            },
+        }
+
+    def generate_from_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Convert an image into a 3D depth-relief mesh using a local DPT/MiDaS depth model."""
+        t0 = time.perf_counter()
+        model = self.registry.require("3d.from_image") if self.registry else None
+        asset_id = params.get("asset_id") or ""
+        src_path = self.assets.resolve_path(asset_id)
+        if not src_path:
+            raise FileNotFoundError("Select an image asset first for Image → 3D")
+
+        from PIL import Image
+
+        img = Image.open(src_path).convert("RGB")
+        grid = max(24, min(96, int(params.get("resolution", 56))))
+        depth_scale = float(params.get("depth_scale", 0.55))
+        color_hex = params.get("color") or "#7dd3fc"
+        metallic = float(params.get("metallic", 0.2))
+        roughness = float(params.get("roughness", 0.5))
+
+        if model is None:
+            raise RuntimeError("Local depth model (DPT-Hybrid MiDaS) is required for Image → 3D")
+
+        import torch
+        from transformers import DPTForDepthEstimation, DPTImageProcessor
+
+        if model.path not in self._dpt_cache:
+            proc = DPTImageProcessor.from_pretrained(model.path)
+            net = DPTForDepthEstimation.from_pretrained(model.path).eval()
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            net = net.to(device)
+            self._dpt_cache[model.path] = (proc, net, device)
+        proc, net, device = self._dpt_cache[model.path]
+
+        inputs = proc(images=img, return_tensors="pt").to(device)
+        with torch.inference_mode():
+            pred = net(**inputs).predicted_depth
+            pred = torch.nn.functional.interpolate(
+                pred.unsqueeze(1), size=(grid, grid), mode="bicubic", align_corners=False
+            ).squeeze().float().cpu().numpy()
+
+        dmin, dmax = float(pred.min()), float(pred.max())
+        depth = (pred - dmin) / max(dmax - dmin, 1e-6)
+
+        xs = np.linspace(-1.2, 1.2, grid, dtype=np.float32)
+        ys = np.linspace(1.2, -1.2, grid, dtype=np.float32)
+        verts = []
+        for r in range(grid):
+            for c in range(grid):
+                verts.append([float(xs[c]), float(ys[r]), float((depth[r, c] - 0.5) * depth_scale)])
+        faces = []
+        for r in range(grid - 1):
+            for c in range(grid - 1):
+                a = r * grid + c
+                b = a + 1
+                d = a + grid
+                e = d + 1
+                faces.append([a, d, b])
+                faces.append([b, d, e])
+
+        verts_arr = np.array(verts, dtype=np.float32)
+        faces_arr = np.array(faces, dtype=np.uint32)
+        normals = _compute_normals(verts_arr, faces_arr)
+        rgb = _hex_to_rgb(color_hex)
+
+        glb_path = self.assets.new_path("model3d", "glb", prefix="m3d_relief")
+        _export_glb(glb_path, verts_arr, faces_arr, normals, rgb, metallic, roughness)
+        obj_path = glb_path.with_suffix(".obj")
+        _export_obj(obj_path, verts_arr, faces_arr)
+
+        asset = self.assets.register(
+            kind="model3d",
+            path=glb_path,
+            title=f"3D Relief ({src_path.stem[:20]})",
+            prompt=f"Image→3D via {model.name}",
+            meta={
+                "preset": "depth_relief",
+                "source_id": asset_id,
+                "depth_model": model.name,
+                "vertices": int(len(verts_arr)),
+                "triangles": int(len(faces_arr)),
+                "color": color_hex,
+                "obj_url": f"/assets/models3d/{obj_path.name}",
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        return {
+            "ok": True,
+            "asset": asset,
+            "preview_mesh": {
+                "vertices": np.round(verts_arr, 4).tolist(),
+                "faces": faces_arr.tolist(),
                 "normals": np.round(normals, 3).tolist(),
                 "color": color_hex,
                 "metallic": metallic,

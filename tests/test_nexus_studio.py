@@ -117,7 +117,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
     def test_06_video_generate(self) -> None:
         _, res = self._post(
             "/api/video/generate",
-            {"prompt": "sunset clouds", "motion": "zoom_in", "fps": 8, "duration_s": 1.0, "width": 256, "height": 256},
+            {"prompt": "sunset clouds", "motion": "zoom_in", "fps": 8, "duration_s": 1.0, "width": 256, "height": 256, "use_ai_keyframe": False},
         )
         self.assertTrue(res["ok"])
         self.assertGreaterEqual(res["asset"]["meta"]["frames"], 8)
@@ -148,6 +148,54 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}{res['asset']['url']}", timeout=10) as r:
             magic = r.read(4)
             self.assertEqual(magic, b"glTF")
+
+    def test_09_local_models_registry_and_gating(self) -> None:
+        _, summary = self._get("/api/models")
+        self.assertIn("models", summary)
+        self.assertIn("tools", summary)
+        kinds = {m["kind"] for m in summary["models"]}
+        self.assertIn("image", kinds)
+        self.assertIn("depth", kinds)
+        self.assertTrue(summary["tools"]["image.generate"]["ready"])
+        self.assertTrue(summary["tools"]["3d.from_image"]["ready"])
+
+    def test_10_voice_script_voiceover_changer_and_stt_gating(self) -> None:
+        script = "Narrator: Привет, мир! [pause 500ms]\n[breath] [speed 1.1] Тест пауз."
+        _, prev = self._post("/api/voice/preview_script", {"script": script})
+        self.assertGreaterEqual(prev["speech_segments"], 2)
+        self.assertGreaterEqual(prev["pause_ms_total"], 500)
+
+        _, vo = self._post("/api/voice/voiceover", {"script": script, "voice_id": "system:sapi"})
+        self.assertTrue(vo["ok"])
+        self.assertIn("srt_url", vo["asset"]["meta"])
+
+        _, vc = self._post("/api/voice/change", {"asset_id": vo["asset"]["id"], "preset": "robot"})
+        self.assertTrue(vc["ok"])
+        self.assertEqual(vc["asset"]["meta"]["preset"], "robot")
+
+        # If no local Whisper model is installed, /api/voice/transcribe must return HTTP 409 model_required
+        _, summary = self._get("/api/models")
+        if not summary["tools"]["voice.stt"]["ready"]:
+            import urllib.error
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                self._post("/api/voice/transcribe", {"asset_id": vo["asset"]["id"]})
+            self.assertEqual(ctx_err.exception.code, 409)
+            body = json.loads(ctx_err.exception.read().decode("utf-8"))
+            self.assertTrue(body.get("model_required"))
+
+    def test_11_image_to_3d_real_dpt_midas(self) -> None:
+        _, img = self._post(
+            "/api/image/generate",
+            {"prompt": "mountain relief", "width": 256, "height": 256, "procedural_only": True},
+        )
+        _, m3d = self._post(
+            "/api/3d/from_image",
+            {"asset_id": img["asset"]["id"], "resolution": 32, "depth_scale": 0.5},
+        )
+        self.assertTrue(m3d["ok"])
+        self.assertEqual(m3d["asset"]["meta"]["preset"], "depth_relief")
+        self.assertGreater(m3d["asset"]["meta"]["triangles"], 100)
 
 
 if __name__ == "__main__":

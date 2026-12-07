@@ -129,13 +129,14 @@ window.StudioVideo = (() => {
             height: Number(document.getElementById("vid-h").value),
             caption: document.getElementById("vid-caption").value,
             keyframe_ids: selectedKeyframes,
+            use_ai_keyframe: !document.getElementById("vid-draft-only")?.checked,
           }),
         });
         currentAsset = res.asset;
         app.toast(`Video rendered (${res.asset.meta?.frames} frames in ${res.asset.meta?.elapsed_s}s)`, "ok");
         render({ sbTitle, sbActions, sbContent, stage });
       } catch (err) {
-        app.toast(err.message, "err");
+        app.handleError(err);
       } finally {
         btn.disabled = false;
       }

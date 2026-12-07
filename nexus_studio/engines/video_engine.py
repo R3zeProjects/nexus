@@ -55,19 +55,27 @@ class VideoStudioEngine:
                 keyframes.append(Image.open(p).convert("RGB"))
 
         if not keyframes:
-            # Generate a high-res procedural base frame (or use Z-Image-Turbo if requested)
-            img_res = self.image_engine.generate(
-                {
-                    "prompt": prompt,
-                    "width": max(width + 128, 640),
-                    "height": max(height + 128, 480),
-                    "mode": "cinema",
-                    "procedural_only": not bool(params.get("use_ai_keyframe", False)),
-                }
-            )
-            p = self.assets.resolve_path(img_res["asset"]["id"])
-            if p:
-                keyframes.append(Image.open(p).convert("RGB"))
+            # Storyboard: every non-empty prompt line = one AI keyframe rendered by nexus-image (default)
+            use_ai = bool(params.get("use_ai_keyframe", True))
+            shots = [s.strip() for s in prompt.splitlines() if s.strip()][:6] or [prompt]
+            kw = max(256, int(round((width * 1.35) / 64.0)) * 64)
+            kh = max(256, int(round((height * 1.35) / 64.0)) * 64)
+            seed = int(params.get("seed", 1234))
+            for i, shot in enumerate(shots):
+                img_res = self.image_engine.generate(
+                    {
+                        "prompt": shot,
+                        "width": kw,
+                        "height": kh,
+                        "mode": "cinema",
+                        "seed": seed + i,
+                        "spec": params.get("spec"),
+                        "procedural_only": not use_ai,
+                    }
+                )
+                p = self.assets.resolve_path(img_res["asset"]["id"])
+                if p:
+                    keyframes.append(Image.open(p).convert("RGB"))
 
         total_frames = max(8, int(round(fps * duration_s)))
         frames: List[Image.Image] = []

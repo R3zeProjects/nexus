@@ -1,0 +1,544 @@
+"""Local Model Registry for Nexus Code.
+
+Every studio tool declares which *kind* of local model it needs. The registry scans
+local model roots (LM Studio, ``G:\\mdels``, HuggingFace cache, Nexus download dir),
+checks that a detected model fits the machine (VRAM / RAM), and blocks tools whose
+requirements are missing with a precise, actionable message.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+class ModelRequiredError(RuntimeError):
+    """Raised when a tool is used without a suitable local model."""
+
+    def __init__(self, tool: str, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.tool = tool
+        self.kind = kind
+        self.message = message
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "error": self.message,
+            "model_required": True,
+            "tool": self.tool,
+            "kind": self.kind,
+        }
+
+
+# --------------------------------------------------------------------------------------
+# Catalog of supported / recommended local models (with licenses and hardware needs)
+# --------------------------------------------------------------------------------------
+
+
+@dataclass
+class CatalogModel:
+    id: str
+    kind: str  # llm | image | video | depth | tts | stt
+    name: str
+    license: str
+    commercial_ok: bool
+    size_gb: float
+    min_vram_gb: float
+    min_ram_gb: float
+    hf_repo: str = ""
+    hf_files: List[str] = field(default_factory=list)  # empty = full snapshot
+    backend: str = ""  # nexus-image | nexus-simple+lmstudio | transformers-vits | piper | transformers-whisper | transformers-dpt
+    note: str = ""
+    downloadable: bool = True
+
+
+CATALOG: List[CatalogModel] = [
+    # LLM (chat / copilot) — served locally by LM Studio, driven by nexus-simple LocalLLMClient + NexusMemory
+    CatalogModel("qwen3-8b", "llm", "Qwen3 8B Q4_K_M (GGUF)", "Apache-2.0", True, 5.0, 6.0, 8.0,
+                 backend="nexus-simple+lmstudio", note="Recommended chat/coding model for 8–16 GB GPUs.", downloadable=False),
+    CatalogModel("qwen3.5-9b", "llm", "Qwen3.5 9B Q4_K_M (GGUF)", "Apache-2.0", True, 5.4, 7.0, 8.0,
+                 backend="nexus-simple+lmstudio", downloadable=False),
+    # Image — nexus-image v0.3.0
+    CatalogModel("z-image-turbo", "image", "Z-Image-Turbo 6B (Tongyi-MAI)", "Apache-2.0", True, 33.0, 1.5, 4.0,
+                 hf_repo="Tongyi-MAI/Z-Image-Turbo", backend="nexus-image",
+                 note="nexus-image streams it in 1.3 GB VRAM (`nano`) up to 7.9 GB (`fp8`)."),
+    # Video
+    CatalogModel("ltx-2.5", "video", "LTX-2.5 22B distilled", "LTX Open Weights (commercial < $10M revenue)", True, 70.0, 16.0, 32.0,
+                 backend="detected-only", downloadable=False,
+                 note="Detected for future native text-to-video; 0.1.1 builds clips from nexus-image keyframes."),
+    # Depth (Image → 3D)
+    CatalogModel("dpt-hybrid-midas", "depth", "Intel DPT-Hybrid MiDaS", "Apache-2.0", True, 0.47, 0.0, 2.0,
+                 hf_repo="Intel/dpt-hybrid-midas", backend="transformers-dpt"),
+    # Neural TTS
+    CatalogModel("piper-ru-irina", "tts", "Piper ru_RU irina (medium)", "Voice: MIT · Engine: GPL-3 (separate)", True, 0.06, 0.0, 1.0,
+                 hf_repo="rhasspy/piper-voices",
+                 hf_files=["ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx", "ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx.json"],
+                 backend="piper", note="Needs `pip install piper-tts` (runs CPU, very fast)."),
+    CatalogModel("piper-en-lessac", "tts", "Piper en_US lessac (medium)", "Voice: Blizzard-lessac (research) · Engine: GPL-3", False, 0.06, 0.0, 1.0,
+                 hf_repo="rhasspy/piper-voices",
+                 hf_files=["en/en_US/lessac/medium/en_US-lessac-medium.onnx", "en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"],
+                 backend="piper"),
+    CatalogModel("mms-tts-rus", "tts", "Meta MMS-TTS Russian (VITS)", "CC-BY-NC-4.0 (non-commercial)", False, 0.15, 0.0, 1.5,
+                 hf_repo="facebook/mms-tts-rus", backend="transformers-vits", note="Runs on bundled transformers, no extra install."),
+    CatalogModel("mms-tts-eng", "tts", "Meta MMS-TTS English (VITS)", "CC-BY-NC-4.0 (non-commercial)", False, 0.15, 0.0, 1.5,
+                 hf_repo="facebook/mms-tts-eng", backend="transformers-vits"),
+    # Speech-to-text (subtitles, dictation)
+    CatalogModel("whisper-small", "stt", "OpenAI Whisper small", "MIT", True, 0.97, 0.0, 2.0,
+                 hf_repo="openai/whisper-small", backend="transformers-whisper",
+                 hf_files=["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json",
+                           "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "normalizer.json",
+                           "added_tokens.json", "special_tokens_map.json"]),
+    CatalogModel("whisper-tiny", "stt", "OpenAI Whisper tiny", "MIT", True, 0.15, 0.0, 1.0,
+                 hf_repo="openai/whisper-tiny", backend="transformers-whisper",
+                 hf_files=["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json",
+                           "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt", "normalizer.json",
+                           "added_tokens.json", "special_tokens_map.json"]),
+]
+
+CATALOG_BY_ID = {m.id: m for m in CATALOG}
+
+# Which tool needs which model kind (empty = no model needed, pure DSP / procedural)
+TOOL_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
+    "chat": {"kind": "llm", "label": "AI Chat", "mode": "chat"},
+    "copilot": {"kind": "llm", "label": "Code Copilot", "mode": "code"},
+    "image.generate": {"kind": "image", "label": "Image Generation", "mode": "image"},
+    "image.inpaint": {"kind": "image", "label": "Inpaint / Region Edit", "mode": "image"},
+    "video.keyframes": {"kind": "image", "label": "AI Keyframes → Video", "mode": "video"},
+    "voice.neural_tts": {"kind": "tts", "label": "Neural Voiceover", "mode": "voice"},
+    "voice.stt": {"kind": "stt", "label": "Speech-to-Text & Subtitles", "mode": "voice"},
+    "3d.from_image": {"kind": "depth", "label": "Image → 3D Relief", "mode": "3d"},
+    "voice.changer": {"kind": "", "label": "Voice Changer (DSP)", "mode": "voice"},
+    "audio.music": {"kind": "", "label": "Music Synth", "mode": "audio"},
+    "audio.sfx": {"kind": "", "label": "SFX Designer", "mode": "audio"},
+    "3d.parametric": {"kind": "", "label": "Parametric 3D", "mode": "3d"},
+}
+
+
+@dataclass
+class LocalModel:
+    id: str
+    kind: str
+    name: str
+    path: str
+    size_gb: float
+    backend: str
+    catalog_id: str = ""
+    license: str = "unknown"
+    commercial_ok: bool = False
+    min_vram_gb: float = 0.0
+    min_ram_gb: float = 0.0
+    fits: bool = True
+    fit_reason: str = ""
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+
+def _dir_size_gb(p: Path, limit_files: int = 4000) -> float:
+    total = 0
+    n = 0
+    try:
+        for f in p.rglob("*"):
+            if f.is_file():
+                total += f.stat().st_size
+                n += 1
+                if n > limit_files:
+                    break
+    except Exception:
+        pass
+    return round(total / (1024 ** 3), 2)
+
+
+def _read_json(p: Path) -> Dict[str, Any]:
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+LMS_EXE = Path.home() / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms")
+
+
+class ModelRegistry:
+    """Discovers local models, validates hardware fit, gates tools, downloads missing models."""
+
+    def __init__(self, cfg) -> None:
+        self.cfg = cfg
+        self._models: List[LocalModel] = []
+        self._scanned_at = 0.0
+        self._lock = threading.Lock()
+        self.downloads: Dict[str, Dict[str, Any]] = {}
+        self.hw = {"vram_total_gb": 0.0, "ram_total_gb": 0.0}
+
+    # ---------------------------------------------------------------- roots
+    @property
+    def download_dir(self) -> Path:
+        p = Path(self.cfg.models_download_dir or (Path(self.cfg.data_dir) / "models"))
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def roots(self) -> List[Path]:
+        cand = [Path(r) for r in (self.cfg.model_roots or [])]
+        cand += [
+            self.download_dir,
+            Path("G:/mdels"),
+            Path.home() / "models",
+            Path("C:/models"),
+            Path.home() / ".cache" / "huggingface" / "hub",
+        ]
+        out: List[Path] = []
+        for c in cand:
+            try:
+                if c.is_dir() and c.resolve() not in [o.resolve() for o in out]:
+                    out.append(c)
+            except Exception:
+                continue
+        return out
+
+    # ---------------------------------------------------------------- scanning
+    def _detect_hw(self) -> None:
+        from .config import get_system_telemetry
+
+        t = get_system_telemetry(self.cfg)
+        self.hw = {"vram_total_gb": t.get("vram_total_gb", 0.0), "ram_total_gb": t.get("ram_total_gb", 0.0)}
+
+    def _fit(self, m: LocalModel) -> None:
+        vram = float(self.hw.get("vram_total_gb") or 0.0)
+        ram = float(self.hw.get("ram_total_gb") or 0.0)
+        reasons = []
+        if m.min_vram_gb > 0 and vram and vram < m.min_vram_gb:
+            reasons.append(f"needs ≥{m.min_vram_gb} GB VRAM (have {vram})")
+        if m.min_vram_gb > 0 and not vram:
+            reasons.append("needs a CUDA GPU")
+        if m.min_ram_gb > 0 and ram and ram < m.min_ram_gb:
+            reasons.append(f"needs ≥{m.min_ram_gb} GB RAM (have {ram})")
+        m.fits = not reasons
+        m.fit_reason = "; ".join(reasons) or "fits this machine"
+
+    def _apply_catalog(self, m: LocalModel, cat_id: str) -> None:
+        c = CATALOG_BY_ID.get(cat_id)
+        if not c:
+            return
+        m.catalog_id = c.id
+        m.license = c.license
+        m.commercial_ok = c.commercial_ok
+        m.min_vram_gb = c.min_vram_gb
+        m.min_ram_gb = c.min_ram_gb
+        if not m.backend:
+            m.backend = c.backend
+
+    def _scan_lmstudio(self, found: List[LocalModel]) -> None:
+        if not LMS_EXE.exists():
+            return
+        try:
+            proc = subprocess.run([str(LMS_EXE), "ls", "--json"], capture_output=True, text=True, timeout=25,
+                                  encoding="utf-8", errors="replace")
+            start = proc.stdout.find("[")
+            items = json.loads(proc.stdout[start:]) if start >= 0 else []
+        except Exception:
+            items = []
+        for it in items:
+            if it.get("type") != "llm":
+                continue
+            key = it.get("modelKey", "")
+            size = round(float(it.get("sizeBytes", 0)) / (1024 ** 3), 2)
+            m = LocalModel(
+                id=f"lms:{key}", kind="llm", name=it.get("displayName", key),
+                path=str(Path.home() / ".lmstudio" / "models" / it.get("path", "")),
+                size_gb=size, backend="nexus-simple+lmstudio",
+                min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0,
+                extra={"model_key": key, "params": it.get("paramsString", ""), "ctx": it.get("maxContextLength", 0),
+                       "vision": it.get("vision", False)},
+            )
+            low = key.lower()
+            if "qwen3-8b" in low:
+                self._apply_catalog(m, "qwen3-8b")
+                m.min_vram_gb = 6.0
+            elif "qwen" in low or "llama" in low or "gemma" in low or "mistral" in low:
+                m.license = "see model card"
+                m.commercial_ok = True
+            found.append(m)
+
+    def _scan_dir(self, root: Path, found: List[LocalModel]) -> None:
+        try:
+            entries = list(root.iterdir())
+        except Exception:
+            return
+        for d in entries:
+            if d.name.startswith("."):
+                continue
+            name_l = d.name.lower()
+            try:
+                if d.is_dir():
+                    # HF cache layout: models--org--name/snapshots/<hash>
+                    target = d
+                    if name_l.startswith("models--"):
+                        snaps = d / "snapshots"
+                        subs = sorted(snaps.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True) if snaps.is_dir() else []
+                        if not subs:
+                            continue
+                        target = subs[0]
+                    self._classify_dir(target, d.name, found)
+                elif d.suffix.lower() == ".gguf" and "mmproj" not in name_l:
+                    size = round(d.stat().st_size / (1024 ** 3), 2)
+                    found.append(LocalModel(id=f"gguf:{d}", kind="llm", name=d.stem, path=str(d), size_gb=size,
+                                            backend="gguf-file (import into LM Studio)", license="see model card",
+                                            commercial_ok=True, min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0))
+            except Exception:
+                continue
+
+    def _classify_dir(self, d: Path, label: str, found: List[LocalModel]) -> None:
+        cfgj = _read_json(d / "config.json")
+        mtype = str(cfgj.get("model_type", "")).lower()
+        label_l = label.lower()
+
+        if (d / "model_index.json").exists() and "z-image" in label_l.replace("_", "-"):
+            m = LocalModel(id=f"dir:{d}", kind="image", name="Z-Image-Turbo", path=str(d), size_gb=_dir_size_gb(d),
+                           backend="nexus-image")
+            self._apply_catalog(m, "z-image-turbo")
+            found.append(m)
+            return
+        if "ltx" in label_l and any(d.glob("*transformer*.safetensors")):
+            m = LocalModel(id=f"dir:{d}", kind="video", name=label, path=str(d), size_gb=_dir_size_gb(d), backend="detected-only")
+            self._apply_catalog(m, "ltx-2.5")
+            found.append(m)
+            return
+        if mtype == "dpt" or "midas" in label_l or "dpt" in label_l:
+            if cfgj:
+                m = LocalModel(id=f"dir:{d}", kind="depth", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                               backend="transformers-dpt")
+                self._apply_catalog(m, "dpt-hybrid-midas")
+                found.append(m)
+                return
+        if mtype == "vits":
+            m = LocalModel(id=f"dir:{d}", kind="tts", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="transformers-vits")
+            cat = "mms-tts-rus" if "rus" in label_l else ("mms-tts-eng" if "eng" in label_l else "")
+            if cat:
+                self._apply_catalog(m, cat)
+            else:
+                m.license = "see model card"
+            found.append(m)
+            return
+        if mtype == "whisper":
+            m = LocalModel(id=f"dir:{d}", kind="stt", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="transformers-whisper")
+            self._apply_catalog(m, "whisper-tiny" if "tiny" in label_l else "whisper-small")
+            found.append(m)
+            return
+        # Piper voices (*.onnx + *.onnx.json), possibly nested
+        onnx = [p for p in d.rglob("*.onnx") if (p.parent / (p.name + ".json")).exists()][:20]
+        for v in onnx:
+            m = LocalModel(id=f"piper:{v}", kind="tts", name=f"Piper {v.stem}", path=str(v),
+                           size_gb=round(v.stat().st_size / (1024 ** 3), 3), backend="piper")
+            cat = "piper-ru-irina" if "irina" in v.stem else ("piper-en-lessac" if "lessac" in v.stem else "")
+            if cat:
+                self._apply_catalog(m, cat)
+            else:
+                m.license = "see voice MODEL_CARD"
+            found.append(m)
+        if onnx:
+            return
+        # Nested GGUF folders (e.g. G:\mdels\assistant)
+        for g in list(d.glob("*.gguf"))[:6]:
+            if "mmproj" in g.name.lower():
+                continue
+            size = round(g.stat().st_size / (1024 ** 3), 2)
+            m = LocalModel(id=f"gguf:{g}", kind="llm", name=g.stem, path=str(g), size_gb=size,
+                           backend="gguf-file (import into LM Studio)", license="see model card", commercial_ok=True,
+                           min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0)
+            if "qwen3.5-9b" in g.name.lower():
+                self._apply_catalog(m, "qwen3.5-9b")
+                m.backend = "gguf-file (import into LM Studio)"
+            found.append(m)
+        # Sub-folders one more level (G:\mdels\<group>\<model>)
+        if not cfgj and not (d / "model_index.json").exists():
+            for sub in [s for s in d.iterdir() if s.is_dir() and not s.name.startswith(".")][:30]:
+                sub_cfg = _read_json(sub / "config.json")
+                if sub_cfg.get("model_type") in ("vits", "whisper", "dpt"):
+                    self._classify_dir(sub, sub.name, found)
+
+    def scan(self, force: bool = False) -> List[LocalModel]:
+        with self._lock:
+            if self._models and not force and time.time() - self._scanned_at < 120:
+                return self._models
+            self._detect_hw()
+            found: List[LocalModel] = []
+            self._scan_lmstudio(found)
+            for r in self.roots():
+                self._scan_dir(r, found)
+            # Explicit configured image model dir
+            if self.cfg.image_model_dir and Path(self.cfg.image_model_dir).is_dir():
+                if not any(m.kind == "image" and Path(m.path) == Path(self.cfg.image_model_dir) for m in found):
+                    self._classify_dir(Path(self.cfg.image_model_dir), "Z-Image-Turbo", found)
+            # De-dup by path
+            uniq: Dict[str, LocalModel] = {}
+            for m in found:
+                key = str(Path(m.path)).lower()
+                if key not in uniq:
+                    uniq[key] = m
+            self._models = list(uniq.values())
+            for m in self._models:
+                self._fit(m)
+            self._scanned_at = time.time()
+            return self._models
+
+    # ---------------------------------------------------------------- selection / gating
+    def by_kind(self, kind: str) -> List[LocalModel]:
+        return [m for m in self.scan() if m.kind == kind]
+
+    def selected(self, kind: str) -> Optional[LocalModel]:
+        """Return the user-selected (or best auto-picked) suitable model for a kind."""
+        pref = (self.cfg.selected_models or {}).get(kind, "")
+        models = self.by_kind(kind)
+        if pref:
+            for m in models:
+                if m.id == pref and m.fits:
+                    return m
+        fits = [m for m in models if m.fits]
+        if not fits:
+            return None
+        if kind == "llm":
+            # prefer LM Studio-indexed (loadable) models, then commercial-ok, then smallest that fits
+            fits.sort(key=lambda m: (not m.id.startswith("lms:"), not m.commercial_ok, m.size_gb))
+        elif kind == "tts":
+            fits.sort(key=lambda m: (m.backend != "transformers-vits" and not self.piper_available(), not m.commercial_ok))
+        else:
+            fits.sort(key=lambda m: (not m.commercial_ok, m.size_gb))
+        return fits[0]
+
+    def require(self, tool: str) -> Optional[LocalModel]:
+        req = TOOL_REQUIREMENTS.get(tool, {})
+        kind = req.get("kind", "")
+        if not kind:
+            return None
+        m = self.selected(kind)
+        if m is None:
+            all_k = self.by_kind(kind)
+            recs = [c.name for c in CATALOG if c.kind == kind]
+            if all_k:
+                why = "; ".join(f"{x.name}: {x.fit_reason}" for x in all_k[:3])
+                msg = f"«{req.get('label', tool)}» requires a suitable local {kind.upper()} model. Found but unsuitable → {why}."
+            else:
+                msg = (f"«{req.get('label', tool)}» requires a local {kind.upper()} model. None found. "
+                       f"Recommended: {', '.join(recs)}. Open 📦 Models to download or point to a folder.")
+            raise ModelRequiredError(tool, kind, msg)
+        if m.backend == "piper" and not self.piper_available():
+            raise ModelRequiredError(tool, kind, "Piper voice found but the Piper engine is missing: run `pip install piper-tts` "
+                                                 "or select a transformers-VITS voice in 📦 Models.")
+        return m
+
+    def tool_status(self) -> Dict[str, Any]:
+        out = {}
+        for tool, req in TOOL_REQUIREMENTS.items():
+            kind = req["kind"]
+            if not kind:
+                out[tool] = {**req, "ready": True, "model": None, "detail": "No model needed"}
+                continue
+            try:
+                m = self.require(tool)
+                out[tool] = {**req, "ready": True, "model": asdict(m) if m else None, "detail": f"Using {m.name}" if m else ""}
+            except ModelRequiredError as exc:
+                out[tool] = {**req, "ready": False, "model": None, "detail": exc.message}
+        return out
+
+    # ---------------------------------------------------------------- engines availability
+    @staticmethod
+    def piper_available() -> bool:
+        import importlib.util
+
+        return importlib.util.find_spec("piper") is not None or shutil.which("piper") is not None
+
+    # ---------------------------------------------------------------- LM Studio control (local LLM server)
+    def llm_server_status(self) -> Dict[str, Any]:
+        import urllib.request
+
+        base = self.cfg.llm_base_url.rstrip("/")
+        try:
+            with urllib.request.urlopen(f"{base}/models", timeout=2) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            return {"online": True, "base_url": base, "loaded": [m.get("id") for m in data.get("data", [])]}
+        except Exception as exc:
+            return {"online": False, "base_url": base, "loaded": [], "error": str(exc)}
+
+    def start_llm(self, model_id: str = "") -> Dict[str, Any]:
+        """Start LM Studio's local server and load the chosen (or best) LLM via the official `lms` CLI."""
+        if not LMS_EXE.exists():
+            return {"ok": False, "error": "LM Studio CLI (lms) not found. Install LM Studio or start any OpenAI-compatible server."}
+        m = None
+        if model_id:
+            m = next((x for x in self.by_kind("llm") if x.id == model_id), None)
+        m = m or self.selected("llm")
+        if m is None or not m.id.startswith("lms:"):
+            return {"ok": False, "error": "No LM Studio-indexed LLM that fits this GPU. Import a GGUF into LM Studio first."}
+        key = m.extra.get("model_key", "")
+        logs = []
+        r1 = subprocess.run([str(LMS_EXE), "server", "start"], capture_output=True, text=True, timeout=60,
+                            encoding="utf-8", errors="replace")
+        logs.append((r1.stdout + r1.stderr).strip())
+        r2 = subprocess.run([str(LMS_EXE), "load", key, "--gpu", "max", "-y", "--identifier", key],
+                            capture_output=True, text=True, timeout=240, encoding="utf-8", errors="replace")
+        logs.append((r2.stdout + r2.stderr).strip()[-1500:])
+        self.cfg.llm_model = key
+        self.cfg.llm_base_url = "http://127.0.0.1:1234/v1"
+        self.cfg.save()
+        st = self.llm_server_status()
+        return {"ok": st["online"], "model": key, "status": st, "log": "\n".join(logs)}
+
+    # ---------------------------------------------------------------- downloads (HuggingFace Hub)
+    def download(self, catalog_id: str) -> Dict[str, Any]:
+        c = CATALOG_BY_ID.get(catalog_id)
+        if not c or not c.downloadable or not c.hf_repo:
+            return {"ok": False, "error": f"{catalog_id} is not downloadable from the app"}
+        cur = self.downloads.get(catalog_id)
+        if cur and cur.get("state") == "running":
+            return {"ok": True, "state": "running"}
+        self.downloads[catalog_id] = {"state": "running", "started": time.time(), "error": ""}
+
+        def _job() -> None:
+            try:
+                from huggingface_hub import hf_hub_download, snapshot_download
+
+                target = self.download_dir / c.id
+                target.mkdir(parents=True, exist_ok=True)
+                if c.backend == "piper":
+                    for f in c.hf_files:
+                        p = hf_hub_download(c.hf_repo, f, local_dir=str(target))
+                        # flatten
+                        src = Path(p)
+                        dst = target / src.name
+                        if src != dst:
+                            shutil.copy2(src, dst)
+                elif c.hf_files:
+                    snapshot_download(c.hf_repo, local_dir=str(target), allow_patterns=c.hf_files)
+                else:
+                    snapshot_download(c.hf_repo, local_dir=str(target))
+                self.downloads[catalog_id] = {"state": "done", "path": str(target)}
+                self.scan(force=True)
+            except Exception as exc:
+                self.downloads[catalog_id] = {"state": "error", "error": str(exc)}
+
+        threading.Thread(target=_job, daemon=True).start()
+        return {"ok": True, "state": "running"}
+
+    # ---------------------------------------------------------------- public summary
+    def summary(self, force: bool = False) -> Dict[str, Any]:
+        models = self.scan(force=force)
+        return {
+            "hardware": self.hw,
+            "roots": [str(r) for r in self.roots()],
+            "download_dir": str(self.download_dir),
+            "models": [asdict(m) for m in models],
+            "catalog": [asdict(c) for c in CATALOG],
+            "tools": self.tool_status(),
+            "selected": {k: (self.selected(k).id if self.selected(k) else "") for k in ("llm", "image", "video", "depth", "tts", "stt")},
+            "downloads": self.downloads,
+            "llm_server": self.llm_server_status(),
+            "engines": {"piper": self.piper_available(), "lms": LMS_EXE.exists()},
+        }

@@ -118,7 +118,9 @@ window.Studio3D = (() => {
     const sys = app.state.system || {};
     sbTitle.textContent = "3D MODEL STUDIO";
 
-    const models = (await app.refreshAssets()).filter((a) => a.kind === "model3d");
+    const allAssets = await app.refreshAssets();
+    const models = allAssets.filter((a) => a.kind === "model3d");
+    const images = allAssets.filter((a) => a.kind === "image");
 
     sbContent.innerHTML = `
       <label class="field-label">3D Prompt</label>
@@ -146,6 +148,18 @@ window.Studio3D = (() => {
       </div>
 
       <button class="btn-primary" id="m3d-gen-btn" style="width:100%;margin-top:10px;">🧊 Generate 3D Mesh (GLB + OBJ)</button>
+
+      <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
+        <div class="field-label" style="margin-top:0">🖼 IMAGE → 3D DEPTH RELIEF (DPT MiDaS)</div>
+        <select id="m3d-img-src">
+          ${images.map((im) => `<option value="${im.id}">${app.escapeHtml(im.title)}</option>`).join("") || "<option value=''>Generate/Upload an image first</option>"}
+        </select>
+        <div class="grid-2" style="margin-top:6px">
+          <div><label class="field-label">Grid Res</label><input type="number" id="m3d-img-res" value="56" min="24" max="96" step="8" /></div>
+          <div><label class="field-label">Depth Scale</label><input type="number" id="m3d-img-depth" value="0.55" min="0.1" max="1.5" step="0.05" /></div>
+        </div>
+        <button class="btn-secondary" id="m3d-from-img-btn" style="width:100%;margin-top:8px;">🖼 Build 3D Relief from Image</button>
+      </div>
     `;
     window.Studio3D.prefillPrompt = "";
 
@@ -224,6 +238,32 @@ window.Studio3D = (() => {
     };
 
     document.getElementById("m3d-gen-btn").onclick = generate;
+    document.getElementById("m3d-from-img-btn").onclick = async () => {
+      const aid = document.getElementById("m3d-img-src").value;
+      if (!aid) return app.toast("Generate or upload an image first", "err");
+      const btn = document.getElementById("m3d-from-img-btn");
+      btn.disabled = true;
+      btn.textContent = "⏳ Estimating depth...";
+      try {
+        const res = await app.api("/api/3d/from_image", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_id: aid,
+            resolution: Number(document.getElementById("m3d-img-res").value),
+            depth_scale: Number(document.getElementById("m3d-img-depth").value),
+            color: document.getElementById("m3d-color").value,
+          }),
+        });
+        currentAsset = res.asset;
+        currentMesh = res.preview_mesh;
+        app.toast(`3D Depth Relief ready (${res.asset.meta.triangles} tris · ${res.asset.meta.depth_model})`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) {
+        app.handleError(err);
+      } finally {
+        btn.disabled = false;
+      }
+    };
     if (!currentMesh) generate();
   }
 

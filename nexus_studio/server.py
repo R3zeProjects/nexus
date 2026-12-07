@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __app_name__, __version__
 from .config import PROVIDER_PRESETS, StudioConfig, get_system_telemetry
+from .models import ModelRegistry, ModelRequiredError
 from .engines import (
     AssetStore,
     AudioStudioEngine,
@@ -22,7 +23,9 @@ from .engines import (
     ImageStudioEngine,
     Model3DStudioEngine,
     VideoStudioEngine,
+    VoiceStudioEngine,
 )
+from .engines.voice_engine import VOICE_PRESETS
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -34,17 +37,19 @@ mimetypes.add_type("audio/wav", ".wav")
 
 
 class StudioContext:
-    """Holds shared config and all 6 studio engines."""
+    """Holds shared config, local model registry, and all 7 studio engines."""
 
     def __init__(self, cfg: StudioConfig) -> None:
         self.cfg = cfg
+        self.registry = ModelRegistry(cfg)
         self.assets = AssetStore(cfg.assets_dir)
-        self.chat = ChatEngine(cfg)
+        self.chat = ChatEngine(cfg, self.registry)
         self.code = CodeEngine(cfg)
-        self.image = ImageStudioEngine(cfg, self.assets)
+        self.image = ImageStudioEngine(cfg, self.assets, self.registry)
         self.video = VideoStudioEngine(cfg, self.assets, self.image)
         self.audio = AudioStudioEngine(cfg, self.assets)
-        self.model3d = Model3DStudioEngine(cfg, self.assets)
+        self.voice = VoiceStudioEngine(cfg, self.assets, self.registry)
+        self.model3d = Model3DStudioEngine(cfg, self.assets, self.registry)
 
 
 def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
@@ -112,9 +117,17 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                             "video_motions": ctx.video.MOTIONS,
                             "audio_moods": ctx.audio.MOODS,
                             "audio_sfx": ctx.audio.SFX_TYPES,
+                            "voice_presets": {k: v["label"] for k, v in VOICE_PRESETS.items()},
                             "model3d_presets": ctx.model3d.PRESETS,
+                            "models_summary": ctx.registry.summary(force=False),
                         }
                     )
+                if path == "/api/models":
+                    return self._send_json(ctx.registry.summary(force=qs.get("force") == "1"))
+                if path == "/api/voice/voices":
+                    return self._send_json(ctx.voice.list_voices())
+                if path == "/api/voice/presets":
+                    return self._send_json({"presets": VOICE_PRESETS})
                 if path == "/api/chat/threads":
                     return self._send_json({"threads": ctx.chat.list_threads()})
                 if path == "/api/chat/thread":
@@ -239,15 +252,49 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                 if path == "/api/audio/process":
                     return self._send_json(ctx.audio.process_audio(body))
 
+                # Local Model Registry
+                if path == "/api/models/scan":
+                    return self._send_json(ctx.registry.summary(force=True))
+                if path == "/api/models/select":
+                    kind = body.get("kind", "")
+                    mid = body.get("model_id", "")
+                    if kind:
+                        ctx.cfg.update({"selected_models": {kind: mid}})
+                        if kind == "image":
+                            m = ctx.registry.selected("image")
+                            if m:
+                                ctx.cfg.update({"image_model_dir": m.path})
+                    return self._send_json({"ok": True, "summary": ctx.registry.summary(force=False)})
+                if path == "/api/models/download":
+                    return self._send_json(ctx.registry.download(body.get("catalog_id", "")))
+                if path == "/api/models/llm/start":
+                    return self._send_json(ctx.registry.start_llm(body.get("model_id", "")))
+
+                # Voice Studio (Neural Voiceover, Voice Changer, STT)
+                if path == "/api/voice/upload":
+                    return self._send_json(ctx.voice.upload_audio(body.get("data_url", ""), body.get("filename", "recording.wav")))
+                if path == "/api/voice/preview_script":
+                    return self._send_json(ctx.voice.preview_script(body))
+                if path == "/api/voice/voiceover":
+                    return self._send_json(ctx.voice.voiceover(body))
+                if path == "/api/voice/change":
+                    return self._send_json(ctx.voice.change_voice(body))
+                if path == "/api/voice/transcribe":
+                    return self._send_json(ctx.voice.transcribe(body))
+
                 # 3D Model Studio
                 if path == "/api/3d/generate":
                     return self._send_json(ctx.model3d.generate(body))
+                if path == "/api/3d/from_image":
+                    return self._send_json(ctx.model3d.generate_from_image(body))
 
                 # Assets
                 if path == "/api/assets/delete":
                     return self._send_json({"ok": ctx.assets.delete(body.get("id", ""))})
 
                 self._send_json({"ok": False, "error": f"Unknown endpoint: {path}"}, 404)
+            except ModelRequiredError as exc:
+                self._send_json(exc.to_dict(), 409)
             except Exception as exc:
                 self._send_json(
                     {"ok": False, "error": str(exc), "trace": traceback.format_exc()[-1000:]},

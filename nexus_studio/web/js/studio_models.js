@@ -1,0 +1,132 @@
+/* Nexus Code — Local Model Manager, Tool Readiness Matrix & HuggingFace Downloader */
+
+window.StudioModels = (() => {
+  async function render({ sbTitle, sbActions, sbContent, stage }) {
+    const app = window.NexusApp;
+    sbTitle.textContent = "LOCAL MODEL STATUS";
+
+    const btnScan = document.createElement("button");
+    btnScan.className = "mini-btn";
+    btnScan.textContent = "↻ Scan";
+    btnScan.onclick = async () => {
+      await app.api("/api/models/scan", { method: "POST", body: "{}" });
+      await app.refreshSystem();
+      app.toast("Local model folders rescanned", "ok");
+      render({ sbTitle, sbActions, sbContent, stage });
+    };
+    sbActions.appendChild(btnScan);
+
+    const summary = await app.api("/api/models");
+    const tools = summary.tools || {};
+    const models = summary.models || [];
+    const catalog = summary.catalog || [];
+    const llm = summary.llm_server || {};
+    const downloads = summary.downloads || {};
+
+    // Sidebar: Tool Readiness Matrix
+    sbContent.innerHTML = `<div class="field-label" style="margin-top:0">TOOL REQUIREMENTS</div>`;
+    Object.entries(tools).forEach(([k, info]) => {
+      const el = document.createElement("div");
+      el.className = "list-item";
+      el.style.flexDirection = "column";
+      el.style.alignItems = "flex-start";
+      el.innerHTML = `
+        <div class="row-between" style="width:100%">
+          <span style="font-size:12px;font-weight:600">${app.escapeHtml(info.label)}</span>
+          <span class="pill-tag" style="color:${info.ready ? "var(--green)" : "var(--amber)"}">${info.ready ? "READY" : "NEEDS " + (info.kind || "").toUpperCase()}</span>
+        </div>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:2px">${app.escapeHtml(info.detail || "")}</div>
+      `;
+      sbContent.appendChild(el);
+    });
+
+    // Main Stage: LLM Server Control + Detected Models + Download Catalog
+    stage.innerHTML = `
+      <div class="studio-toolbar">
+        <div class="row">
+          <strong>📦 Local Models &amp; Hardware Fit</strong>
+          <span class="pill-tag">GPU: ${summary.hardware?.vram_total_gb || 0} GB VRAM · RAM: ${summary.hardware?.ram_total_gb || 0} GB</span>
+        </div>
+        <div class="row">
+          <span class="pill-tag" style="color:${llm.online ? "var(--green)" : "var(--amber)"}">LLM Server: ${llm.online ? "ONLINE" : "OFFLINE"}</span>
+          <button class="btn-primary btn-sm" id="mod-start-llm">▶ Start Local LLM (LM Studio)</button>
+        </div>
+      </div>
+      <div style="padding:16px 20px;overflow-y:auto;display:flex;flex-direction:column;gap:16px;">
+        <div class="asset-card">
+          <strong>✅ Detected Local Models (${models.length})</strong>
+          <div class="asset-meta">Scanned: ${(summary.roots || []).join(" · ")}</div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;" id="mod-detected-list"></div>
+        </div>
+
+        <div class="asset-card">
+          <strong>⬇ Recommended Local Models Catalog (HuggingFace Hub)</strong>
+          <div class="asset-meta">Download target: ${app.escapeHtml(summary.download_dir || "")}</div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;" id="mod-catalog-list"></div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("mod-start-llm").onclick = async () => {
+      const btn = document.getElementById("mod-start-llm");
+      btn.disabled = true;
+      btn.textContent = "⏳ Starting LM Studio + loading model...";
+      try {
+        const res = await app.api("/api/models/llm/start", { method: "POST", body: "{}" });
+        app.toast(res.ok ? `Local LLM ready: ${res.model}` : (res.error || "Failed to start LLM"), res.ok ? "ok" : "err");
+        await app.refreshSystem();
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) {
+        app.toast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    const detList = document.getElementById("mod-detected-list");
+    models.forEach((m) => {
+      const active = summary.selected?.[m.kind] === m.id;
+      const row = document.createElement("div");
+      row.className = "row-between";
+      row.style.cssText = "padding:8px;background:#16161b;border:1px solid var(--border);border-radius:6px;";
+      row.innerHTML = `
+        <div>
+          <div><b>[${m.kind.toUpperCase()}]</b> ${app.escapeHtml(m.name)} <span class="pill-tag">${m.size_gb} GB</span> <span class="pill-tag" style="color:${m.fits ? "var(--green)" : "var(--red)"}">${m.fits ? "FITS" : "TOO BIG"}</span></div>
+          <div class="asset-meta">${app.escapeHtml(m.backend)} · License: ${app.escapeHtml(m.license)} · ${app.escapeHtml(m.fit_reason)}</div>
+        </div>
+        <button class="btn-secondary btn-sm" ${active || !m.fits ? "disabled" : ""} data-sel-kind="${m.kind}" data-sel-id="${app.escapeHtml(m.id)}">${active ? "✓ Active" : "Use"}</button>
+      `;
+      row.querySelector("button").onclick = async () => {
+        await app.api("/api/models/select", { method: "POST", body: JSON.stringify({ kind: m.kind, model_id: m.id }) });
+        await app.refreshSystem();
+        app.toast(`Selected ${m.name} for ${m.kind}`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      };
+      detList.appendChild(row);
+    });
+
+    const catList = document.getElementById("mod-catalog-list");
+    catalog.filter((c) => c.downloadable).forEach((c) => {
+      const dl = downloads[c.id];
+      const installed = models.some((m) => m.catalog_id === c.id);
+      const row = document.createElement("div");
+      row.className = "row-between";
+      row.style.cssText = "padding:8px;background:#16161b;border:1px solid var(--border);border-radius:6px;";
+      row.innerHTML = `
+        <div>
+          <div><b>[${c.kind.toUpperCase()}]</b> ${app.escapeHtml(c.name)} <span class="pill-tag">${c.size_gb} GB</span> <span class="pill-tag" style="color:${c.commercial_ok ? "var(--green)" : "var(--amber)"}">${app.escapeHtml(c.license)}</span></div>
+          <div class="asset-meta">${app.escapeHtml(c.hf_repo)} ${c.note ? "· " + app.escapeHtml(c.note) : ""} ${dl ? "· Status: " + dl.state + (dl.error ? " (" + dl.error + ")" : "") : ""}</div>
+        </div>
+        <button class="btn-primary btn-sm" ${installed || dl?.state === "running" ? "disabled" : ""} data-dl="${c.id}">${installed ? "✓ Installed" : (dl?.state === "running" ? "⏳ Downloading..." : "⬇ Download")}</button>
+      `;
+      row.querySelector("button").onclick = async () => {
+        await app.api("/api/models/download", { method: "POST", body: JSON.stringify({ catalog_id: c.id }) });
+        app.toast(`Started download: ${c.name}`, "info");
+        render({ sbTitle, sbActions, sbContent, stage });
+      };
+      catList.appendChild(row);
+    });
+  }
+
+  return { render };
+})();

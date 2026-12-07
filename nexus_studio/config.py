@@ -46,6 +46,15 @@ class StudioConfig:
         "Be concise, accurate, and practical."
     )
     use_nexus_memory: bool = True
+    # Default engines: nexus-simple drives chat (LocalLLMClient + NexusMemory), nexus-image drives images
+    chat_backend: str = "nexus-simple"
+    image_backend: str = "nexus-image"
+    llm_disable_thinking: bool = True
+
+    # Local model management
+    model_roots: List[str] = field(default_factory=lambda: ["G:/mdels"])
+    models_download_dir: str = ""
+    selected_models: Dict[str, str] = field(default_factory=dict)
 
     # Image Engine (nexus-image v0.3.0 / Z-Image-Turbo)
     image_model_dir: str = ""
@@ -102,9 +111,10 @@ class StudioConfig:
                 pass
         if workspace_dir:
             cfg.workspace_dir = str(Path(workspace_dir).resolve())
-        # Auto-discover local Z-Image-Turbo if not configured
+        # Auto-discover local Z-Image-Turbo if not configured (nexus-image default dir first)
         if not cfg.image_model_dir:
             for cand in (
+                Path("G:/mdels/Z-Image-Turbo"),
                 Path.home() / "Downloads" / "Z-Image-Turbo",
                 Path.home() / "models" / "Z-Image-Turbo",
                 Path("C:/models/Z-Image-Turbo"),
@@ -121,8 +131,14 @@ class StudioConfig:
                     v = int(v)
                 elif k in ("llm_temperature", "max_vram_gb", "max_ram_gb"):
                     v = float(v)
-                elif k in ("use_nexus_memory",):
+                elif k in ("use_nexus_memory", "llm_disable_thinking"):
                     v = bool(v)
+                elif k == "model_roots" and isinstance(v, str):
+                    v = [s.strip() for s in v.split(";") if s.strip()]
+                elif k == "selected_models" and isinstance(v, dict):
+                    merged = dict(self.selected_models)
+                    merged.update({kk: str(vv) for kk, vv in v.items()})
+                    v = merged
                 setattr(self, k, v)
         self.save()
         return asdict(self)

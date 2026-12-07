@@ -5,6 +5,7 @@ from .code_engine import CodeEngine
 from .image_engine import ImageStudioEngine
 from .video_engine import VideoStudioEngine
 from .audio_engine import AudioStudioEngine
+from .voice_engine import VoiceStudioEngine
 from .model3d_engine import Model3DStudioEngine
 from .asset_store import AssetStore
 
@@ -14,6 +15,7 @@ __all__ = [
     "ImageStudioEngine",
     "VideoStudioEngine",
     "AudioStudioEngine",
+    "VoiceStudioEngine",
     "Model3DStudioEngine",
     "AssetStore",
 ]

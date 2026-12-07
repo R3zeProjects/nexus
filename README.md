@@ -1,8 +1,20 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.1.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+
+**Version 0.1.1** · **MIT License (100% Free for Commercial Use)** · Python 3.10+
 
-**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that unifies local/cloud LLM chat, coding, image generation & inpainting, video storyboarding, audio/music/voice synthesis, and 3D model creation in a single desktop-ready application.
+**Nexus Code** (`nexus-studio`) is a standalone, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** that uses **`nexus-simple`** and **`nexus-image`** by default, automatically discovers and validates local models (`LM Studio`, `G:\mdels`, HuggingFace Hub), and gates each tool on suitable local models.
+
+---
+
+## What's new in 0.1.1
+
+- **`nexus-simple` + `nexus-image` default backends:** Chat streams via `nexus_simple.runtimes.local_llm.LocalLLMClient` + `NexusMemory`; Image generation, inpaint, and multi-shot video keyframes default directly to `nexus-image` (`Z-Image-Turbo`).
+- **Local Model Registry & Tool Gating (`📦 Models`):** Scans local model roots (`LM Studio`, `G:\mdels`, HuggingFace cache), checks VRAM/RAM hardware fit, blocks tools when a required model is missing (`HTTP 409 model_required`), includes 1-click **▶ Start Local LLM** (`lms` CLI), and downloads missing open models directly from HuggingFace Hub.
+- **🎙 Voice Studio (`Ctrl+5`):**
+  - **Neural Voiceover:** script markup (`[pause 500ms]`, `[pause 1.2s]`, `[breath]`, `[speed 1.15]`, `[pitch +2]`, `[volume -3]`, multi-speaker `Speaker: text`), automatic punctuation pauses, background music bed with sidechain ducking, local VITS/Piper neural voices, and timed `.srt` subtitles.
+  - **Voice Changer DSP:** in-browser microphone WAV recorder + upload + 14 DSP presets (*Robot, Radio, Telephone, Monster, Chipmunk, Female-ish, Male-ish, Child, Giant, Whisper, Cave Echo, Megaphone, Alien, Demon*) + custom pitch/formant/reverb/drive/echo/dry-wet sliders.
+  - **Speech-to-Text (Whisper):** local Whisper transcription + `.srt` export.
+- **🖼 Image → 3D Depth Relief:** Uses local `Intel DPT-Hybrid MiDaS` depth estimation to convert any image into an interactive 3D relief mesh exported to `.glb` + `.obj`.
 
 ---
 

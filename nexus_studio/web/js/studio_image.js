@@ -194,7 +194,7 @@ window.StudioImage = (() => {
         app.toast(`Image generated (${res.asset.meta?.elapsed_s}s · ${res.asset.meta?.engine})`, "ok");
         render({ sbTitle, sbActions, sbContent, stage });
       } catch (err) {
-        app.toast(err.message, "err");
+        app.handleError(err);
       } finally {
         btn.disabled = false;
       }
@@ -224,7 +224,7 @@ window.StudioImage = (() => {
         app.toast("Image edit applied", "ok");
         render({ sbTitle, sbActions, sbContent, stage });
       } catch (err) {
-        app.toast(err.message, "err");
+        app.handleError(err);
       } finally {
         btn.disabled = false;
       }

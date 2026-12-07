@@ -16,10 +16,72 @@ from ..config import StudioConfig
 class ChatEngine:
     """Multi-session AI Chat engine with persistent threads, SSE streaming, and NexusMemory."""
 
-    def __init__(self, cfg: StudioConfig) -> None:
+    def __init__(self, cfg: StudioConfig, registry=None) -> None:
         self.cfg = cfg
+        self.registry = registry
         self._memory = None
         self._memory_ready = False
+
+    # --- nexus-simple LocalLLMClient streaming (default backend) -------------
+
+    def _stream_nexus_simple(self, sys_text, history, user_message, temperature, max_tokens):
+        """Stream tokens via nexus_simple.runtimes.local_llm.LocalLLMClient (think/answer split)."""
+        import queue
+        import threading
+
+        from nexus_simple.runtimes.local_llm import LocalLLMClient, LocalLLMConfig
+
+        base = self.cfg.llm_base_url.rstrip("/")
+        client = LocalLLMClient(
+            LocalLLMConfig(
+                endpoint_url=f"{base}/chat/completions",
+                model=self.cfg.llm_model,
+                max_tokens=int(max_tokens or self.cfg.llm_max_tokens),
+                temperature=float(self.cfg.llm_temperature if temperature is None else temperature),
+                disable_thinking=bool(self.cfg.llm_disable_thinking),
+                timeout_s=180.0,
+            )
+        )
+        transcript = ""
+        for m in history:
+            who = "User" if m["role"] == "user" else "Assistant"
+            transcript += f"{who}: {m['content'][:1500]}\n"
+        user_prompt = (f"[Conversation so far]\n{transcript}\n[New message]\n" if transcript else "") + user_message
+
+        q: "queue.Queue" = queue.Queue()
+        result: Dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                reply = client.stream_chat(
+                    sys_text,
+                    user_prompt,
+                    on_token=lambda d: q.put({"type": "delta", "content": d}),
+                    on_think=lambda d: q.put({"type": "think", "content": d}),
+                )
+                result["stats"] = {
+                    "prompt_tokens": reply.prompt_tokens,
+                    "completion_tokens": reply.completion_tokens,
+                    "tok_per_sec": reply.tok_per_sec,
+                    "ttft_ms": reply.ttft_ms,
+                }
+            except Exception as exc:  # surfaced to caller
+                result["error"] = exc
+            finally:
+                q.put(None)
+
+        threading.Thread(target=run, daemon=True).start()
+        got_any = False
+        while True:
+            ev = q.get()
+            if ev is None:
+                break
+            got_any = got_any or ev["type"] == "delta"
+            yield ev
+        if "error" in result and not got_any:
+            raise result["error"]
+        if "stats" in result:
+            yield {"type": "stats", **result["stats"]}
 
     def close(self) -> None:
         if self._memory is not None and hasattr(self._memory, "close"):
@@ -192,65 +254,34 @@ class ChatEngine:
                 f"{code_context['content'][:8000]}\n```"
             )
 
-        messages = [{"role": "system", "content": sys_text}]
-        for m in thread["messages"][-16:]:
-            messages.append({"role": m["role"], "content": m["content"]})
-        messages.append({"role": "user", "content": user_message})
-
+        history = thread["messages"][-12:]
         thread["messages"].append(
             {"role": "user", "content": user_message, "ts": time.time()}
         )
 
-        # Call OpenAI-compatible /chat/completions with stream=True
-        base = self.cfg.llm_base_url.rstrip("/")
-        url = f"{base}/chat/completions"
-        payload = {
-            "model": self.cfg.llm_model,
-            "messages": messages,
-            "temperature": temperature if temperature is not None else self.cfg.llm_temperature,
-            "max_tokens": max_tokens if max_tokens is not None else self.cfg.llm_max_tokens,
-            "stream": True,
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-            },
-        )
-        if self.cfg.llm_api_key:
-            req.add_header("Authorization", f"Bearer {self.cfg.llm_api_key}")
-
-        full_reply = []
+        full_reply: list = []
         used_fallback = False
-        try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="ignore").strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    chunk_str = line[5:].strip()
-                    if chunk_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(chunk_str)
-                        delta = (
-                            chunk.get("choices", [{}])[0]
-                            .get("delta", {})
-                            .get("content")
-                        )
-                        if delta:
-                            full_reply.append(delta)
-                            yield {"type": "delta", "content": delta}
-                    except Exception:
-                        continue
-        except Exception as exc:
+        backend_used = "nexus-simple"
+
+        # Model requirement: a suitable local LLM must be served
+        status = self.registry.llm_server_status() if self.registry else {"online": True}
+        if not status.get("online"):
             used_fallback = True
-            fallback_msg = self._offline_helper(user_message, mem_ctx, str(exc))
-            full_reply.append(fallback_msg)
-            yield {"type": "delta", "content": fallback_msg}
+            backend_used = "none"
+            msg = self._offline_helper(user_message, mem_ctx, status.get("error", "offline"))
+            full_reply.append(msg)
+            yield {"type": "model_required", "kind": "llm", "content": msg}
+        else:
+            try:
+                for ev in self._stream_nexus_simple(sys_text, history, user_message, temperature, max_tokens):
+                    if ev["type"] == "delta":
+                        full_reply.append(ev["content"])
+                    yield ev
+            except Exception as exc:
+                used_fallback = True
+                fallback_msg = self._offline_helper(user_message, mem_ctx, str(exc))
+                full_reply.append(fallback_msg)
+                yield {"type": "delta", "content": fallback_msg}
 
         assistant_text = "".join(full_reply)
         thread["messages"].append(
@@ -272,6 +303,8 @@ class ChatEngine:
 
         yield {
             "type": "done",
+            "backend": backend_used,
+            "model": self.cfg.llm_model,
             "thread_id": thread["id"],
             "title": thread["title"],
             "offline_fallback": used_fallback,
@@ -281,7 +314,8 @@ class ChatEngine:
         lines = [
             f"⚠️ **LLM-сервер не отвечает** (`{self.cfg.llm_base_url}` — `{err}`).",
             "",
-            "Запустите любой бесплатный OpenAI-совместимый сервер и выберите его в **⚙ Settings**:",
+            "Чату нужна **локальная LLM**. Откройте **📦 Models → ▶ Start local LLM** — Nexus Code сам запустит LM Studio-сервер "
+            "и загрузит подходящую под вашу видеокарту модель (например `qwen3-8b`). Либо укажите другой сервер в **⚙ Settings**:",
             "- **LM Studio** → `http://127.0.0.1:1234/v1`",
             "- **Ollama** → `http://127.0.0.1:11434/v1` (`ollama serve`)",
             "- **llama.cpp** → `http://127.0.0.1:8080/v1`",

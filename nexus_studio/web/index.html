@@ -17,12 +17,14 @@
       </div>
 
       <nav class="mode-switcher" id="mode-switcher" aria-label="Studio Modes">
-        <button class="mode-pill active" data-mode="chat" title="AI Chat & Memory (Ctrl+1)">💬 Chat</button>
+        <button class="mode-pill active" data-mode="chat" title="AI Chat & NexusMemory (Ctrl+1)">💬 Chat</button>
         <button class="mode-pill" data-mode="code" title="VS Code IDE & Terminal (Ctrl+2)">&lt;/&gt; Code</button>
-        <button class="mode-pill" data-mode="image" title="Image & Inpaint Studio (Ctrl+3)">🎨 Image</button>
-        <button class="mode-pill" data-mode="video" title="Video & Timeline Studio (Ctrl+4)">🎬 Video</button>
-        <button class="mode-pill" data-mode="audio" title="Music, SFX & Voice Studio (Ctrl+5)">🎵 Audio</button>
-        <button class="mode-pill" data-mode="3d" title="3D Mesh & PBR Studio (Ctrl+6)">🧊 3D</button>
+        <button class="mode-pill" data-mode="image" title="nexus-image Studio (Ctrl+3)">🎨 Image</button>
+        <button class="mode-pill" data-mode="video" title="Video & Storyboard (Ctrl+4)">🎬 Video</button>
+        <button class="mode-pill" data-mode="voice" title="Neural Voiceover, Voice Changer & STT (Ctrl+5)">🎙 Voice</button>
+        <button class="mode-pill" data-mode="audio" title="Music & SFX Synth (Ctrl+6)">🎵 Audio</button>
+        <button class="mode-pill" data-mode="3d" title="3D Mesh & Depth Relief (Ctrl+7)">🧊 3D</button>
+        <button class="mode-pill" data-mode="models" title="Local Models & Requirements">📦 Models</button>
       </nav>
 
       <div class="titlebar-right">
@@ -43,8 +45,10 @@
           <button class="act-btn" data-mode="code" title="Code Explorer & IDE">&lt;/&gt;</button>
           <button class="act-btn" data-mode="image" title="Image Studio">🎨</button>
           <button class="act-btn" data-mode="video" title="Video Studio">🎬</button>
+          <button class="act-btn" data-mode="voice" title="Voiceover, Voice Changer & STT">🎙</button>
           <button class="act-btn" data-mode="audio" title="Audio & Music Studio">🎵</button>
           <button class="act-btn" data-mode="3d" title="3D Model Studio">🧊</button>
+          <button class="act-btn" data-mode="models" title="Local Models & Requirements">📦</button>
           <button class="act-btn" data-mode="assets" title="Unified Asset Library">🧩</button>
         </div>
         <div class="activity-bottom">
@@ -119,7 +123,7 @@
         <span class="status-item" id="st-ram">RAM: --</span>
         <span class="status-item" id="st-ssd">SSD: --</span>
         <span class="status-item" id="st-spec">Spec: nano</span>
-        <span class="status-item">MIT · v0.1.0</span>
+        <span class="status-item">MIT · v0.1.1</span>
       </div>
     </footer>
   </div>
@@ -140,8 +144,10 @@
   <script src="/js/studio_code.js"></script>
   <script src="/js/studio_image.js"></script>
   <script src="/js/studio_video.js"></script>
+  <script src="/js/studio_voice.js"></script>
   <script src="/js/studio_audio.js"></script>
   <script src="/js/studio_3d.js"></script>
+  <script src="/js/studio_models.js"></script>
   <script src="/js/studio_assets_settings.js"></script>
   <script src="/js/app.js"></script>
 </body>

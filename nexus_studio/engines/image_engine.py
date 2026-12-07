@@ -25,33 +25,38 @@ class ImageStudioEngine:
     SPECS = ["nano", "ultra", "fp8", "max_speed", "eco", "zero", "auto"]
     GRADES = ["none", "photoreal_film", "cinematic_teal_orange", "noir_bw", "warm_golden", "cyberpunk_neon"]
 
-    def __init__(self, cfg: StudioConfig, assets: AssetStore) -> None:
+    def __init__(self, cfg: StudioConfig, assets: AssetStore, registry=None) -> None:
         self.cfg = cfg
         self.assets = assets
+        self.registry = registry
         self._nexus_instances: Dict[Tuple[str, str, float, float], Any] = {}
 
+    def _model_dir(self, tool: str) -> str:
+        if self.registry is not None:
+            m = self.registry.require(tool)  # raises ModelRequiredError when missing/unsuitable
+            return m.path if m else self.cfg.image_model_dir
+        return self.cfg.image_model_dir
+
     def _get_nexus_image(
-        self, spec: str, mode: str, max_vram_gb: float, max_ram_gb: float
+        self, spec: str, mode: str, max_vram_gb: float, max_ram_gb: float, model_dir: str = ""
     ):
-        if not self.cfg.image_model_dir or not Path(self.cfg.image_model_dir).is_dir():
+        model_dir = model_dir or self.cfg.image_model_dir
+        if not model_dir or not Path(model_dir).is_dir():
             return None
         key = (spec, mode, float(max_vram_gb), float(max_ram_gb))
         if key in self._nexus_instances:
             return self._nexus_instances[key]
-        try:
-            from nexus_image import NexusImage
+        from nexus_image import NexusImage
 
-            inst = NexusImage(
-                spec=spec,
-                mode=mode,
-                model_dir=self.cfg.image_model_dir,
-                max_vram_gb=float(max_vram_gb),
-                max_ram_gb=float(max_ram_gb),
-            )
-            self._nexus_instances[key] = inst
-            return inst
-        except Exception:
-            return None
+        inst = NexusImage(
+            spec=spec,
+            mode=mode,
+            model_dir=model_dir,
+            max_vram_gb=float(max_vram_gb),
+            max_ram_gb=float(max_ram_gb),
+        )
+        self._nexus_instances[key] = inst
+        return inst
 
     def cache_stats(self) -> Dict[str, Any]:
         try:
@@ -94,33 +99,37 @@ class ImageStudioEngine:
         engine_used = "procedural"
         extra_meta: Dict[str, Any] = {}
 
-        nx = None if use_procedural else self._get_nexus_image(spec, mode, max_vram, max_ram)
+        nx = None
+        if not use_procedural:
+            model_dir = self._model_dir("image.generate")
+            nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
+            if nx is None:
+                raise RuntimeError(f"nexus-image could not open Z-Image-Turbo at {model_dir}")
         if nx is not None:
-            try:
-                kwargs: Dict[str, Any] = {
-                    "size": (width, height),
-                    "seed": seed,
-                    "detail_enhance": detail_enhance,
+            kwargs: Dict[str, Any] = {
+                "size": (width, height),
+                "seed": seed,
+                "detail_enhance": detail_enhance,
+            }
+            if steps:
+                kwargs["steps"] = int(steps)
+            if grade and grade != "none":
+                kwargs["grade"] = grade
+            if ref_paths:
+                kwargs["refs"] = ref_paths
+            res = nx.draw(prompt, str(out_path), **kwargs)
+            engine_used = f"nexus-image:{spec}"
+            if isinstance(res, dict):
+                extra_meta = {
+                    k: v for k, v in res.items()
+                    if isinstance(v, (int, float, str, bool))
                 }
-                if steps:
-                    kwargs["steps"] = int(steps)
-                if grade and grade != "none":
-                    kwargs["grade"] = grade
-                if ref_paths:
-                    kwargs["refs"] = ref_paths
-                res = nx.draw(prompt, str(out_path), **kwargs)
-                engine_used = f"nexus-image:{spec}"
-                if isinstance(res, dict):
-                    extra_meta = {
-                        k: v for k, v in res.items()
-                        if isinstance(v, (int, float, str, bool))
-                    }
-            except Exception as exc:
-                extra_meta["fallback_reason"] = str(exc)
 
         if not out_path.exists():
+            if not use_procedural:
+                raise RuntimeError("nexus-image finished without writing an image")
             self._render_procedural(out_path, prompt, width, height, seed, mode, grade)
-            engine_used = "nexus-procedural-canvas"
+            engine_used = "draft-procedural (no model)"
 
         elapsed = round(time.perf_counter() - t0, 2)
         asset = self.assets.register(
@@ -164,24 +173,29 @@ class ImageStudioEngine:
         out_path = self.assets.new_path("image", "png", prefix="edit")
         engine_used = "pil-editor"
 
-        # If prompt given and nexus-image available, run real Z-Image-Turbo edit
-        nx = self._get_nexus_image(spec, mode, max_vram, max_ram) if prompt else None
+        # A text prompt means a neural edit -> requires Z-Image-Turbo via nexus-image
+        nx = None
+        if prompt:
+            model_dir = self._model_dir("image.inpaint")
+            nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
         if nx is not None and prompt:
-            try:
-                kwargs: Dict[str, Any] = {"mode": mode}
-                if area and len(area) == 4:
-                    kwargs["area"] = tuple(float(x) for x in area)
-                if mask_b64 and "," in mask_b64:
-                    mask_path = self.assets.new_path("upload", "png", prefix="mask")
-                    mask_path.write_bytes(base64.b64decode(mask_b64.split(",", 1)[1]))
-                    kwargs["mask"] = str(mask_path)
-                nx.edit(str(src_path), prompt, str(out_path), **kwargs)
-                engine_used = f"nexus-image-edit:{spec}"
-            except Exception:
-                pass
+            kwargs: Dict[str, Any] = {"mode": mode}
+            if area and len(area) == 4:
+                kwargs["area"] = tuple(float(x) for x in area)
+            if mask_b64 and "," in mask_b64:
+                mask_path = self.assets.new_path("upload", "png", prefix="mask")
+                from PIL import Image
+
+                painted = Image.open(io.BytesIO(base64.b64decode(mask_b64.split(",", 1)[1]))).convert("RGBA")
+                painted.getchannel("A").point(lambda a: 255 if a > 20 else 0).save(mask_path)  # white = edit
+                kwargs["mask"] = str(mask_path)
+            nx.edit(str(src_path), prompt, str(out_path), **kwargs)
+            engine_used = f"nexus-image-edit:{spec}"
+            if filters and out_path.exists():
+                self._apply_pil_edits(out_path, out_path, filters, "", "")
 
         if not out_path.exists():
-            self._apply_pil_edits(src_path, out_path, filters, mask_b64, prompt)
+            self._apply_pil_edits(src_path, out_path, filters, "", prompt)
 
         asset = self.assets.register(
             kind="image",

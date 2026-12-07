@@ -15,8 +15,22 @@ window.NexusApp = (() => {
       ...opts,
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.payload = data;
+      throw err;
+    }
     return data;
+  }
+
+  function handleError(err) {
+    if (err?.payload?.model_required) {
+      toast(`${err.message} — Opening 📦 Models...`, "err");
+      setTimeout(() => switchMode("models"), 900);
+    } else {
+      toast(err?.message || String(err), "err");
+    }
   }
 
   function toast(msg, kind = "info") {
@@ -88,8 +102,10 @@ window.NexusApp = (() => {
       code: window.StudioCode?.render,
       image: window.StudioImage?.render,
       video: window.StudioVideo?.render,
+      voice: window.StudioVoice?.render,
       audio: window.StudioAudio?.render,
       "3d": window.Studio3D?.render,
+      models: window.StudioModels?.render,
       assets: window.StudioAssets?.render,
       settings: window.StudioSettings?.render,
     };
@@ -213,7 +229,7 @@ window.NexusApp = (() => {
         if (!p.startsWith("data:")) continue;
         try {
           const ev = JSON.parse(p.slice(5).trim());
-          if (ev.type === "delta") {
+          if (ev.type === "delta" || ev.type === "model_required") {
             acc += ev.content;
             targetEl.textContent = acc;
           }
@@ -234,8 +250,10 @@ window.NexusApp = (() => {
       { label: "Mode: Code IDE & Explorer", kbd: "Ctrl+2", run: () => switchMode("code") },
       { label: "Mode: Image & Inpaint Studio", kbd: "Ctrl+3", run: () => switchMode("image") },
       { label: "Mode: Video & Storyboard Studio", kbd: "Ctrl+4", run: () => switchMode("video") },
-      { label: "Mode: Audio, Music & TTS Studio", kbd: "Ctrl+5", run: () => switchMode("audio") },
-      { label: "Mode: 3D Mesh & PBR Studio", kbd: "Ctrl+6", run: () => switchMode("3d") },
+      { label: "Mode: Voiceover, Voice Changer & STT", kbd: "Ctrl+5", run: () => switchMode("voice") },
+      { label: "Mode: Audio & Music Synth Studio", kbd: "Ctrl+6", run: () => switchMode("audio") },
+      { label: "Mode: 3D Mesh & Depth Relief Studio", kbd: "Ctrl+7", run: () => switchMode("3d") },
+      { label: "View: Local Models & Requirements", kbd: "", run: () => switchMode("models") },
       { label: "View: Unified Asset Library", kbd: "", run: () => switchMode("assets") },
       { label: "Settings: Providers, VRAM/RAM & SSD Cache", kbd: "Ctrl+,", run: () => switchMode("settings") },
       { label: "View: Toggle Integrated Terminal", kbd: "Ctrl+J", run: () => document.getElementById("bottom-panel").classList.toggle("collapsed") },
@@ -274,9 +292,9 @@ window.NexusApp = (() => {
       else if (e.ctrlKey && e.key.toLowerCase() === "j") { e.preventDefault(); document.getElementById("bottom-panel").classList.toggle("collapsed"); }
       else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "b") { e.preventDefault(); document.getElementById("copilot-panel").classList.toggle("collapsed"); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); switchMode("settings"); }
-      else if (e.ctrlKey && ["1","2","3","4","5","6"].includes(e.key)) {
+      else if (e.ctrlKey && ["1","2","3","4","5","6","7"].includes(e.key)) {
         e.preventDefault();
-        switchMode(["chat","code","image","video","audio","3d"][Number(e.key) - 1]);
+        switchMode(["chat","code","image","video","voice","audio","3d"][Number(e.key) - 1]);
       }
     });
   }
@@ -299,6 +317,7 @@ window.NexusApp = (() => {
   return {
     state,
     api,
+    handleError,
     toast,
     logOutput,
     escapeHtml,
