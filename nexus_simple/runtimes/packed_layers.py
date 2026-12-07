@@ -54,6 +54,27 @@ _NF3_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_QUAD_LUT_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_MID_CACHE: dict[str, torch.Tensor] = {}
 _FP8_CAP_CACHE: dict[int, bool] = {}
+# 1-entry shared activation FP8 cache: eliminates 60% of input quantizations across Q/K/V and SwiGLU Gate/Up
+_FP8_ACT_CACHE: dict[int, tuple[torch.Tensor, torch.dtype, torch.Tensor, torch.Tensor]] = {}
+
+
+def _quantize_act_fp8_cached(x_orig: torch.Tensor, x2d: torch.Tensor, dt: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+    """Quantize 2D activation tensor to FP8 E4M3 with 1-entry object-identity cache for shared QKV/MLP inputs."""
+    dev_idx = 0 if x2d.device.index is None else int(x2d.device.index)
+    entry = _FP8_ACT_CACHE.get(dev_idx)
+    if entry is not None and entry[0] is x_orig and entry[1] == dt:
+        return entry[2], entry[3]
+    if not x2d.is_contiguous():
+        x2d = x2d.contiguous()
+    xs = (x2d.abs().amax().clamp_min(1e-12) / 448.0).to(torch.float32)
+    x_fp8 = torch.clamp(x2d / xs.to(dt), -448.0, 448.0).to(torch.float8_e4m3fn)
+    _FP8_ACT_CACHE[dev_idx] = (x_orig, dt, x_fp8, xs)
+    return x_fp8, xs
+
+
+def clear_fp8_activation_cache() -> None:
+    """Release any cached FP8 activation tensor references."""
+    _FP8_ACT_CACHE.clear()
 
 
 def has_fp8_tensor_cores(device: torch.device | None = None) -> bool:
@@ -215,6 +236,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=16 * 1024 * 1024,
         default_steps=9,
         fp8_compute=True,
+        step_cache_threshold=0.22,
         vae_offload=False,
         allow_tf32=True,
         inference_mode=True,
@@ -229,6 +251,8 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         min_numel=4096,
         io_chunk_bytes=8 * 1024 * 1024,
         default_steps=9,
+        fp8_compute=True,
+        step_cache_threshold=0.26,
         vae_offload=False,
         allow_tf32=True,
         inference_mode=True,
@@ -244,6 +268,8 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=4 * 1024 * 1024,
         default_steps=9,
         double_quant=True,
+        fp8_compute=True,
+        step_cache_threshold=0.26,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -259,7 +285,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=16 * 1024 * 1024,
         default_steps=6,
         fp8_compute=True,
-        step_cache_threshold=0.08,
+        step_cache_threshold=0.30,
         vae_offload=False,
         allow_tf32=True,
         inference_mode=True,
@@ -275,7 +301,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=16 * 1024 * 1024,
         default_steps=5,
         fp8_compute=True,
-        step_cache_threshold=0.08,
+        step_cache_threshold=0.32,
         vae_offload=False,
         allow_tf32=True,
         inference_mode=True,
@@ -292,6 +318,8 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         default_steps=9,
         double_quant=True,
         adaptive_sensitivity=True,
+        fp8_compute=True,
+        step_cache_threshold=0.26,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -307,6 +335,8 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         io_chunk_bytes=4 * 1024 * 1024,
         default_steps=9,
         double_quant=True,
+        fp8_compute=True,
+        step_cache_threshold=0.26,
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
@@ -775,12 +805,9 @@ class PackedLinear(nn.Module):
             orig_shape = x.shape
             x2d = x.reshape(-1, self.in_features)
             if (x2d.shape[0] & 15) == 0:
-                if not x2d.is_contiguous():
-                    x2d = x2d.contiguous()
                 if self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
                     self._cached_fp8_sb = self.scale.reshape(()).to(torch.float32)
-                xs = (x2d.abs().amax().clamp_min(1e-12) / 448.0).to(torch.float32)
-                x_fp8 = torch.clamp(x2d / xs.to(dt), -448.0, 448.0).to(torch.float8_e4m3fn)
+                x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 w_fp8_t = self.qweight.view(torch.float8_e4m3fn).t()
                 out2d = torch._scaled_mm(
                     x_fp8,
@@ -789,6 +816,7 @@ class PackedLinear(nn.Module):
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,
                     out_dtype=dt,
+                    use_fast_accum=True,
                 )
                 return out2d.reshape(*orig_shape[:-1], self.out_features)
 
@@ -828,8 +856,7 @@ class PackedLinear(nn.Module):
                     scheme=self.scheme,
                 )
                 w_fp8_t = w_dt.to(torch.float8_e4m3fn).t()
-                xs = (x2d.abs().amax().clamp_min(1e-12) / 448.0).to(torch.float32)
-                x_fp8 = torch.clamp(x2d / xs.to(dt), -448.0, 448.0).to(torch.float8_e4m3fn)
+                x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 out2d = torch._scaled_mm(
                     x_fp8,
                     w_fp8_t,
@@ -837,6 +864,7 @@ class PackedLinear(nn.Module):
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,
                     out_dtype=dt,
+                    use_fast_accum=True,
                 )
                 return out2d.reshape(*orig_shape[:-1], self.out_features)
 
