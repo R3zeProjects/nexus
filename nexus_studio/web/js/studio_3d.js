@@ -138,11 +138,32 @@ window.Studio3D = (() => {
 
     const sb = document.getElementById("m3d-sb-body");
 
+    const tools = sys.models_summary?.tools || {};
+    const neural3dReady = tools["3d.neural"]?.ready;
+
     if (subTab === "create") {
       sb.innerHTML = `
+        ${!neural3dReady ? `<div class="asset-card" style="border-color:var(--amber);margin-bottom:8px;font-size:11px">
+          <b>⚠ Native Neural 3D model required.</b>
+          <div style="margin-top:4px">Download <b>OpenAI Shap-E</b> or <b>TripoSR</b> (MIT) in <b>📦 Models</b> for true text/image-to-3D meshes, or switch Mode below to Parametric Primitive.</div>
+          <button class="btn-secondary btn-sm" id="m3d-open-models" style="margin-top:6px">📦 Open Models</button>
+        </div>` : ""}
+
+        <label class="field-label">3D Generation Mode</label>
+        <select id="m3d-gen-mode">
+          <option value="neural_3d">🧠 Native Neural 3D (Model Required)</option>
+          <option value="parametric">📐 Parametric Primitive (Procedural)</option>
+        </select>
+
         <label class="field-label">3D Prompt</label>
-        <textarea id="m3d-prompt" rows="2" placeholder="e.g. Sci-fi spaceship fighter, crystal spire, castle tower...">${app.escapeHtml(window.Studio3D.prefillPrompt || "Sleek sci-fi spaceship fighter")}</textarea>
-        <label class="field-label">Geometry Preset</label>
+        <textarea id="m3d-prompt" rows="2" placeholder="e.g. A drinking glass cup, sci-fi spaceship, ceramic mug...">${app.escapeHtml(window.Studio3D.prefillPrompt || "A clear glass drinking cup")}</textarea>
+
+        <div class="grid-2">
+          <div><label class="field-label">Steps (Neural)</label><input type="number" id="m3d-steps" value="32" min="16" max="64" /></div>
+          <div><label class="field-label">Guidance (CFG)</label><input type="number" id="m3d-cfg" value="15.0" step="0.5" min="1" max="25" /></div>
+        </div>
+
+        <label class="field-label">Parametric Preset (Procedural Mode)</label>
         <select id="m3d-preset">
           <option value="auto">Auto (from prompt)</option>
           ${(sys.model3d_presets || ["spaceship","crystal","castle_tower","tree","torus_knot","terrain","vase","robot_head","planet"]).map((p) => `<option value="${p}">${p}</option>`).join("")}
@@ -286,7 +307,10 @@ window.Studio3D = (() => {
         const res = await app.api("/api/3d/generate", {
           method: "POST",
           body: JSON.stringify({
-            prompt: document.getElementById("m3d-prompt")?.value || "Sleek sci-fi spaceship fighter",
+            generation_mode: document.getElementById("m3d-gen-mode")?.value || "neural_3d",
+            num_inference_steps: Number(document.getElementById("m3d-steps")?.value || 32),
+            guidance_scale: Number(document.getElementById("m3d-cfg")?.value || 15.0),
+            prompt: document.getElementById("m3d-prompt")?.value || "A clear glass drinking cup",
             preset: document.getElementById("m3d-preset")?.value || "auto",
             color: document.getElementById("m3d-color")?.value || "#38bdf8",
             scale: Number(document.getElementById("m3d-scale")?.value || 1.0),
@@ -309,6 +333,8 @@ window.Studio3D = (() => {
     };
 
     if (subTab === "create") {
+      const om3 = document.getElementById("m3d-open-models");
+      if (om3) om3.onclick = () => app.switchMode("models");
       document.getElementById("m3d-gen-btn").onclick = generate;
       document.getElementById("m3d-from-img-btn").onclick = async () => {
         const aid = document.getElementById("m3d-img-src").value;
@@ -389,7 +415,8 @@ window.Studio3D = (() => {
       };
     }
 
-    if (!currentMesh && subTab === "create") generate();
+    // Do not auto-trigger neural 3D on tab open when model is not installed (avoid surprise 409)
+    if (!currentMesh && subTab === "create" && neural3dReady) generate();
   }
 
   return { render, prefillPrompt: "" };

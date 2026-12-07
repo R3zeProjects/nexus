@@ -147,9 +147,19 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertTrue(fx["ok"])
 
     def test_08_model3d_glb_and_obj(self) -> None:
+        import urllib.error
+
+        # Default neural_3d mode must strictly require a local/cloud neural 3D model (HTTP 409 if missing)
+        _, summary = self._get("/api/models")
+        if not summary["tools"]["3d.neural"]["ready"]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                self._post("/api/3d/generate", {"prompt": "glass cup", "generation_mode": "neural_3d"})
+            self.assertEqual(ctx_err.exception.code, 409)
+
+        # Explicit parametric mode generates procedural GLB + OBJ
         _, res = self._post(
             "/api/3d/generate",
-            {"prompt": "sci-fi spaceship", "preset": "spaceship", "color": "#38bdf8", "twist": 0.2},
+            {"generation_mode": "parametric", "prompt": "sci-fi spaceship", "preset": "spaceship", "color": "#38bdf8", "twist": 0.2},
         )
         self.assertTrue(res["ok"])
         self.assertGreater(res["asset"]["meta"]["triangles"], 10)
@@ -217,7 +227,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertGreater(m3d["asset"]["meta"]["triangles"], 100)
 
     def test_12_3d_remesh_texture_and_bake(self) -> None:
-        _, base = self._post("/api/3d/generate", {"preset": "crystal", "color": "#38bdf8"})
+        _, base = self._post("/api/3d/generate", {"generation_mode": "parametric", "preset": "crystal", "color": "#38bdf8"})
         base_id = base["asset"]["id"]
         base_tris = base["asset"]["meta"]["triangles"]
 
@@ -337,7 +347,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertTrue(mixed["ok"])
 
         # 4. 3D Mesh Validator & Auto-LOD (LOD0/LOD1/LOD2)
-        _, mesh = self._post("/api/3d/generate", {"preset": "castle_tower"})
+        _, mesh = self._post("/api/3d/generate", {"generation_mode": "parametric", "preset": "castle_tower"})
         _, val = self._post("/api/3d/validate", {"asset_id": mesh["asset"]["id"]})
         self.assertTrue(val["ok"])
         self.assertIn("bounds_m", val)

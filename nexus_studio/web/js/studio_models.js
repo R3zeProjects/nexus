@@ -57,7 +57,7 @@ window.StudioModels = (() => {
           <strong>🌐 Local vs Cloud Execution Routing (per Modality)</strong>
           <div class="asset-meta">Choose Local (nexus-simple / nexus-image / offline models), Cloud (OpenAI-compatible API), or Auto fallback.</div>
           <div class="grid-2" style="margin-top:8px;">
-            ${["llm","image","tts","stt","depth"].map((k) => {
+            ${["llm","image","video","model3d","tts","stt","depth"].map((k) => {
               const cur = summary.execution_modes?.[k] || "local";
               return `<div class="row-between" style="padding:6px 8px;background:#16161b;border:1px solid var(--border);border-radius:5px">
                 <span style="font-size:12px;font-weight:600">${k.toUpperCase()}</span>

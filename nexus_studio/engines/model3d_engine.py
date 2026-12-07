@@ -341,6 +341,7 @@ class Model3DStudioEngine:
         self.assets = assets
         self.registry = registry
         self._dpt_cache: Dict[str, Any] = {}
+        self._neural3d_cache: Dict[str, Any] = {}
         self._mesh_cache: Dict[str, Dict[str, Any]] = {}
 
     def _infer_preset(self, prompt: str, explicit: str) -> str:
@@ -489,10 +490,19 @@ class Model3DStudioEngine:
     def generate(self, params: Dict[str, Any]) -> Dict[str, Any]:
         t0 = time.perf_counter()
         prompt = (params.get("prompt") or "Sci-fi crystal sculpture").strip()
-        preset = self._infer_preset(prompt, params.get("preset") or "auto")
+        generation_mode = (params.get("generation_mode") or "neural_3d").lower()
         color_hex = params.get("color") or "#4f8cff"
         metallic = float(params.get("metallic", 0.35))
         roughness = float(params.get("roughness", 0.35))
+
+        # Native Neural 3D mode (DEFAULT): strictly requires a local/cloud neural 3D model!
+        if generation_mode == "neural_3d":
+            model = self.registry.require("3d.neural") if self.registry else None
+            if model is None:
+                raise RuntimeError("A native neural 3D model (OpenAI Shap-E or TripoSR) is required.")
+            return self._generate_neural_3d(model, params, prompt, color_hex, metallic, roughness, t0)
+
+        preset = self._infer_preset(prompt, params.get("preset") or "auto")
         twist = float(params.get("twist", 0.0))
         noise = float(params.get("noise", 0.0))
         scale = max(0.25, min(3.0, float(params.get("scale", 1.0))))
@@ -997,3 +1007,71 @@ class Model3DStudioEngine:
                 meta={"lod": name, "vertices": int(len(lv)), "triangles": int(len(lf)), "color": entry["color"]},
             )
         return {"ok": True, "lods": lods, "elapsed_s": round(time.perf_counter() - t0, 2)}
+
+    def _generate_neural_3d(
+        self, model, params: Dict[str, Any], prompt: str, color_hex: str,
+        metallic: float, roughness: float, t0: float,
+    ) -> Dict[str, Any]:
+        """Run a real native neural Text-to-3D mesh pipeline (OpenAI Shap-E via diffusers)."""
+        import torch
+        from diffusers import ShapEPipeline
+
+        steps = max(16, min(64, int(params.get("num_inference_steps", 32))))
+        guidance = float(params.get("guidance_scale", 15.0))
+        frame_size = max(64, min(256, int(params.get("frame_size", 128))))
+        seed = int(params.get("seed", int(time.time()) % 100000))
+
+        if model.path not in self._neural3d_cache:
+            dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+            pipe = ShapEPipeline.from_pretrained(model.path, torch_dtype=dtype)
+            if torch.cuda.is_available():
+                pipe = pipe.to("cuda")
+            self._neural3d_cache[model.path] = pipe
+        pipe = self._neural3d_cache[model.path]
+
+        gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
+        mesh_out = pipe(
+            prompt,
+            guidance_scale=guidance,
+            num_inference_steps=steps,
+            frame_size=frame_size,
+            output_type="mesh",
+            generator=gen,
+        ).images[0]
+
+        verts = np.asarray(mesh_out.verts.detach().cpu(), dtype=np.float32)
+        faces = np.asarray(mesh_out.faces.detach().cpu(), dtype=np.uint32)
+        verts = verts - verts.mean(axis=0, keepdims=True)
+        span = max(float(np.abs(verts).max()), 1e-6)
+        verts = verts / span
+        normals = _compute_normals(verts, faces)
+        uvs = _compute_uvs(verts, normals, "box")
+        rgb = _hex_to_rgb(color_hex)
+
+        glb_path = self.assets.new_path("model3d", "glb", prefix="neural_3d")
+        _export_glb(glb_path, verts, faces, normals, rgb, metallic, roughness, uvs=uvs)
+        obj_path = glb_path.with_suffix(".obj")
+        _export_obj(obj_path, verts, faces)
+
+        asset = self.assets.register(
+            "model3d", glb_path, title=f"3D Neural: {prompt[:28]}", prompt=prompt,
+            meta={
+                "generation_mode": "neural_3d", "model": model.name,
+                "vertices": int(len(verts)), "triangles": int(len(faces)),
+                "steps": steps, "guidance_scale": guidance, "seed": seed,
+                "color": color_hex, "metallic": metallic, "roughness": roughness,
+                "obj_url": f"/assets/models3d/{obj_path.name}",
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        self._mesh_cache[asset["id"]] = {
+            "verts": verts, "faces": faces, "normals": normals, "uvs": uvs,
+            "color": color_hex, "metallic": metallic, "roughness": roughness,
+        }
+        return {
+            "ok": True, "asset": asset,
+            "preview_mesh": {
+                "vertices": np.round(verts, 4).tolist(), "faces": faces.tolist(),
+                "normals": np.round(normals, 3).tolist(), "color": color_hex,
+            },
+        }

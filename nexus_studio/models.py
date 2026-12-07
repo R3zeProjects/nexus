@@ -83,6 +83,16 @@ CATALOG: List[CatalogModel] = [
     # Depth (Image -> 3D)
     CatalogModel("dpt-hybrid-midas", "depth", "Intel DPT-Hybrid MiDaS", "Apache-2.0", True, 0.47, 0.0, 2.0,
                  hf_repo="Intel/dpt-hybrid-midas", backend="transformers-dpt"),
+    # Native Neural 3D Mesh Models (Text/Image -> Full 3D Mesh)
+    CatalogModel("shap-e", "model3d", "OpenAI Shap-E (Text-to-3D Mesh)", "MIT", True, 2.1, 8.0, 12.0,
+                 hf_repo="openai/shap-e", backend="diffusers-shap-e",
+                 note="Generates real neural 3D meshes from any text prompt via bundled diffusers ShapEPipeline."),
+    CatalogModel("shap-e-img2img", "model3d", "OpenAI Shap-E Img2Mesh (Image-to-3D)", "MIT", True, 2.1, 8.0, 12.0,
+                 hf_repo="openai/shap-e-img2img", backend="diffusers-shap-e-img",
+                 note="Generates full 3D meshes from a single reference image via bundled diffusers."),
+    CatalogModel("triposr", "model3d", "Stability TripoSR (Fast Image-to-3D)", "MIT", True, 1.7, 6.0, 12.0,
+                 hf_repo="stabilityai/TripoSR", backend="triposr",
+                 note="Ultra-fast single-image 3D mesh reconstruction (MIT)."),
     # Neural TTS (Expressive & Multilingual)
     CatalogModel("bark-small", "tts", "Suno Bark Small (Expressive Neural TTS)", "MIT", True, 1.5, 4.0, 8.0,
                  hf_repo="suno/bark-small", backend="transformers-bark",
@@ -124,11 +134,12 @@ TOOL_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
     "video.keyframes": {"kind": "image", "label": "Storyboard Preview (Image)", "mode": "video"},
     "voice.neural_tts": {"kind": "tts", "label": "Neural Voiceover", "mode": "voice"},
     "voice.stt": {"kind": "stt", "label": "Speech-to-Text & Subtitles", "mode": "voice"},
-    "3d.from_image": {"kind": "depth", "label": "Image → 3D Relief", "mode": "3d"},
+    "3d.neural": {"kind": "model3d", "label": "Native Neural 3D Mesh", "mode": "3d"},
+    "3d.from_image": {"kind": "depth", "label": "Image -> 3D Relief (Depth)", "mode": "3d"},
     "voice.changer": {"kind": "", "label": "Voice Changer (DSP)", "mode": "voice"},
     "audio.music": {"kind": "", "label": "Music Synth", "mode": "audio"},
     "audio.sfx": {"kind": "", "label": "SFX Designer", "mode": "audio"},
-    "3d.parametric": {"kind": "", "label": "Parametric 3D", "mode": "3d"},
+    "3d.parametric": {"kind": "", "label": "Parametric 3D Primitives", "mode": "3d"},
 }
 
 
@@ -350,6 +361,19 @@ class ModelRegistry:
                 self._apply_catalog(m, "bark-small")
                 found.append(m)
                 return
+        if (d / "model_index.json").exists() and "shap-e" in label_l:
+            is_img = "img" in label_l
+            m = LocalModel(id=f"dir:{d}", kind="model3d", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="diffusers-shap-e-img" if is_img else "diffusers-shap-e")
+            self._apply_catalog(m, "shap-e-img2img" if is_img else "shap-e")
+            found.append(m)
+            return
+        if "triposr" in label_l and any(d.glob("*.ckpt") or d.glob("*.safetensors")):
+            m = LocalModel(id=f"dir:{d}", kind="model3d", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="triposr")
+            self._apply_catalog(m, "triposr")
+            found.append(m)
+            return
         if mtype == "dpt" or "midas" in label_l or "dpt" in label_l:
             if cfgj:
                 m = LocalModel(id=f"dir:{d}", kind="depth", name=label, path=str(d), size_gb=_dir_size_gb(d),
@@ -617,7 +641,7 @@ class ModelRegistry:
             "models": [asdict(m) for m in models],
             "catalog": [asdict(c) for c in CATALOG],
             "tools": self.tool_status(),
-            "selected": {k: (self.selected(k).id if self.selected(k) else "") for k in ("llm", "image", "video", "depth", "tts", "stt")},
+            "selected": {k: (self.selected(k).id if self.selected(k) else "") for k in ("llm", "image", "video", "model3d", "depth", "tts", "stt")},
             "execution_modes": dict(getattr(self.cfg, "execution_modes", {}) or {}),
             "cloud_ready": {k: self.cloud_ready(k) for k in ("llm", "image", "tts", "stt")},
             "downloads": self.downloads,
