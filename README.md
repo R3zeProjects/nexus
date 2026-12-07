@@ -1,25 +1,24 @@
 # nexus-image
 
-**Version 0.1.11** · MIT · Python 3.10+
+**Version 0.2.2** · MIT · Python 3.10+
 
-`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and configurable resource profiles. The package combines a model bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
+`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and compact resource specs (`spec="nano"`, `spec="fp8:5s"`). The package combines a zero-copy `.nxsb` model bridge with a procedural visual pipeline and optional `nexus-simple` memory integration.
 
-## What's new in 0.1.11
+## What's new in 0.2.2
 
-- **Low-memory model streaming:** asynchronous double-buffered block loading and zero-copy `MappedSlab` memory mapping reduce full-model residency. `nano` and `stream_fp8` presets enforce 4 GB VRAM and RAM budgets.
-- **FP8 E4M3 acceleration:** supported GPUs can use FP8 slabs, fused SwiGLU blocks, and cached block activations.
-- **FBCache and TaylorSeer:** cache first-block residuals to skip repeated deep DiT work and extrapolate cached trajectories between steps.
-- **Quantized slabs:** NF4/NF3, double-quantized scales, MSE scale refinement, and outlier-aware sensitivity remain available alongside FP8.
-- **Attention and VAE memory paths:** TF32/BF16 fast math, memory-efficient attention, and configurable VAE tiling/slicing reduce pressure during inference.
-- **Twelve task modes** for image generation and edits: `default`, `photo`, `portrait`, `cinema`, `anime`, `concept`, `product`, `sketch`, `detail_swap`, `relight`, `style_transfer`, and `upscale_refine`.
-- **ReferenceBank** accepts reference images from paths, folders, arrays, and image objects to guide generation and edits.
-- **Qwen3 VRAM guard:** when CUDA memory is shared with the diffusion model, the bridge can load Qwen3 using 4-bit NF4 quantization.
-- **Automatic hardware profile:** `profile="auto"` selects a resource preset from available hardware; `hardware()` reports detected topology and the active profile.
-- **Image finishing controls:** `detail_enhance`, `grade`, and `optics` add micro-detail, color grading, camera optics, and depth of field. Local edits support feathered masks.
-- **VRAM controls:** configure VAE tiling/slicing and MSE-optimized quantization scales for larger models or constrained devices.
-- **Model and lineage tools:** scan local model folders with `models()` and inspect recent generated/edited outputs with `history()`.
-- **Custom task modes:** register reusable prompt, mask, strength, step, and reference-blend presets with `register_mode()`.
-- **Convenience API:** `NexusImage`, `draw()`, and `edit()` expose generation and localized editing without setting up the larger extension pipeline.
+- **Compact `spec=` API:** `NexusImage`, `draw()`, and `edit()` accept compact DSL specs like `spec="nano"`, `spec="fp8:5s"`, or `spec="3b:dq:stream:4g"` (fully backwards-compatible with `profile=` and overrides).
+- **Fused FP8 QKV & SwiGLU + TaylorSeer FBCache:** automatically fuses all 34 attention QKV projections (`fuse_fp8_qkv`) and 34 SwiGLU blocks (`fuse_fp8_swiglu`) into single Ada/Hopper FP8 Tensor Core GEMMs alongside 1st-order TaylorSeer first-block residual caching.
+- **Zero-copy `.nxsb` v2 slabs & RAM compression across all modes:** compact `.meta.json` v2 metadata, zero-copy slab streaming (`copy=False`, `prefetch=False`), and periodic 512 MB working-set trimming cut private RAM in `fp8`/`max_speed` by **7.8×** (`12.22 GB → 1.56 GB`, peak Working Set `1.70 GB`) while `nano` runs strictly inside `≤ 4 GB` VRAM and `≤ 4 GB` RAM (`0.53 GB` alloc / `2.14 GB` peak VRAM, `1.43 GB` private RAM).
+- **Extensible post-processing hooks:** `register_post_hook(name, fn)` plugs custom post-filters into `draw()` / `edit()` without modifying core pipelines.
+- **Quantized slabs & finishing:** NF4/NF3 Quad-LUTs, `double_quant` scales, ALS MSE scale refinement, outlier-aware sensitivity, 12 task modes (`register_mode()`), `ReferenceBank` (paths/folders/arrays), `Qwen3` 4-bit VRAM guard, and dual-scale edge-preserving micro-detail enhancement.
+
+## Verified Z-Image-Turbo Benchmarks (`6.15B` / ~33 GB on disk, `RTX 4060 Ti`, `768×768`, `mode="photo"`)
+
+| Spec / Mode | Gen Time (`gen_ms`) | Step Speed | VRAM (`alloc / peak`) | RAM (`private / peak WS`) | Sharpness |
+|---|---:|---:|---:|---:|---:|
+| `spec="nano"` (9 steps, `≤4 GB`) | **12.87 s** | 0.81 it/s | **0.53 / 2.14 GB** | **1.43 / 3.49 GB** | 0.01381 |
+| `spec="fp8"` (9 steps, warm) | **7.05 s** | **1.56 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01242 |
+| `spec="max_speed"` (5 steps) | **4.54 s** | **1.55 it/s** | 6.36 / 7.88 GB | **1.56 / 1.70 GB** | 0.01340 |
 
 ## Z-Image-Turbo generation and editing
 
@@ -29,12 +28,9 @@ The lightweight API loads a local Z-Image-Turbo model, uses a named resource pro
 from nexus_image import NexusImage
 
 image = NexusImage(
-    profile="auto",             # hardware-aware profile; use "ultra" to force NF3
+    spec="nano",                # compact v0.2.2 spec: "nano" (<=4GB), "fp8", "fp8:5s", or "auto"
     mode="photo",
     model_dir="./models/Z-Image-Turbo",
-    mse_scale_opt=True,
-    vae_tiling=True,
-    vae_slicing=True,
 )
 
 result = image.draw(
