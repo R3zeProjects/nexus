@@ -54,12 +54,13 @@ _NF3_TABLE_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_QUAD_LUT_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF3_MID_CACHE: dict[str, torch.Tensor] = {}
 
-# 2-bit NF2 (4-level Gaussian optimal) and BitNet 1.58-bit Ternary {-1, 0, +1}
-_NF2_LEVELS: tuple[float, ...] = (-1.0, -0.33333334, 0.33333334, 1.0)
-_NF2_MIDPOINTS: tuple[float, ...] = (-0.66666667, 0.0, 0.66666667)
+# 2-bit NF2 (4-level Lloyd-Max Gaussian optimal) and BitNet 1.58-bit Ternary {-1, 0, +1}
+_NF2_LEVELS: tuple[float, ...] = (-1.0, -0.2998047, 0.2998047, 1.0)
+_NF2_MIDPOINTS: tuple[float, ...] = (-0.64990235, 0.0, 0.64990235)
 _TERNARY_LEVELS: tuple[float, ...] = (-1.0, 0.0, 1.0, 0.0)
 _TERNARY_MIDPOINTS: tuple[float, ...] = (-0.5, 0.5, 1e9)
 _NF2_QUAD_LUT_CACHE: dict[tuple[str, torch.dtype, bool], torch.Tensor] = {}
+_TERNARY5_QUINT_LUT_CACHE: dict[tuple[str, torch.dtype], torch.Tensor] = {}
 _NF2_TABLE_CACHE: dict[tuple[str, torch.dtype, bool], torch.Tensor] = {}
 _NF2_MID_CACHE: dict[tuple[str, bool], torch.Tensor] = {}
 
@@ -96,6 +97,27 @@ def _get_nf2_quad_lut(device: torch.device, dtype: torch.dtype, ternary: bool = 
             dim=-1,
         ).contiguous()
         _NF2_QUAD_LUT_CACHE[key] = lut
+    return lut
+
+
+def _get_ternary5_quint_lut(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Precomputed (256, 5) 2.5 KB L1-cache-resident Base-3 Quint-LUT: unpacks 5 1.58-bit trits per byte (1.60 bpw) in 1 gather."""
+    key = (str(device), dtype)
+    lut = _TERNARY5_QUINT_LUT_CACHE.get(key)
+    if lut is None:
+        t = _get_nf2_table(device, dtype, ternary=True)
+        b = torch.clamp(torch.arange(256, device=device, dtype=torch.int32), max=242)
+        lut = torch.stack(
+            (
+                t[b % 3],
+                t[(b // 3) % 3],
+                t[(b // 9) % 3],
+                t[(b // 27) % 3],
+                t[(b // 81) % 3],
+            ),
+            dim=-1,
+        ).contiguous()
+        _TERNARY5_QUINT_LUT_CACHE[key] = lut
     return lut
 _FP8_CAP_CACHE: dict[int, bool] = {}
 # 1-entry shared activation FP8 cache: eliminates 60% of input quantizations across Q/K/V and SwiGLU Gate/Up
@@ -485,13 +507,35 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         inference_mode=True,
         outlier_cols=32,
     ),
+    "titan_ternary5": ResourceProfile(
+        name="titan_ternary5",
+        quant_mode="int2",
+        quant_scheme="ternary5",
+        quant_bits=2,
+        sensitive_bits=2,
+        group_size=250,
+        min_numel=2048,
+        io_chunk_bytes=16 * 1024 * 1024,
+        default_steps=9,
+        mse_scale_opt=True,
+        double_quant=True,
+        adaptive_sensitivity=False,
+        fp8_compute=True,
+        stream_blocks=True,
+        max_vram_gb=14.0,
+        max_ram_gb=26.0,
+        allow_tf32=True,
+        cudnn_benchmark=False,
+        inference_mode=True,
+        outlier_cols=0,
+    ),
 }
 
 
 def pack_profile_bits(cfg: ResourceProfile) -> int:
     """Bit-pack all boolean & discrete ResourceProfile flags into a single 32-bit integer (4 bytes)."""
     mode_map = {"int8": 0, "fp8": 1, "mixed": 2, "int4": 3, "int3": 4, "int2": 5}
-    scheme_map = {"int8": 0, "fp8": 1, "nf4": 2, "nf3": 3, "minmax": 4, "nf2": 5, "ternary": 6}
+    scheme_map = {"int8": 0, "fp8": 1, "nf4": 2, "nf3": 3, "minmax": 4, "nf2": 5, "ternary": 6, "ternary5": 7}
     bits = 0
     bits |= (mode_map.get(cfg.quant_mode, 0) & 0x07) << 0
     bits |= (scheme_map.get(cfg.quant_scheme, 2) & 0x07) << 3
@@ -519,6 +563,8 @@ def format_spec(cfg: ResourceProfile) -> str:
     base = RESOURCE_PROFILES.get(cfg.name)
     if base is None or cfg.quant_mode != base.quant_mode:
         parts.append(cfg.quant_mode)
+    if base is None or cfg.quant_scheme != base.quant_scheme:
+        parts.append("t5" if cfg.quant_scheme == "ternary5" else cfg.quant_scheme)
     if base is None or cfg.group_size != base.group_size:
         parts.append(f"g{cfg.group_size}")
     if base is None or cfg.default_steps != base.default_steps:
@@ -556,6 +602,8 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
         cfg = auto_profile()
     elif base_tok in ("2b", "2bit", "nf2", "120b"):
         cfg = resolve_resource_profile("titan_120b")
+    elif base_tok in ("ternary5", "1.58b5", "t5", "bitnet5"):
+        cfg = resolve_resource_profile("titan_ternary5")
     elif base_tok in ("ternary", "1.58b", "bitnet"):
         cfg = resolve_resource_profile("titan_ternary")
     elif base_tok in ("3b", "3bit"):
@@ -626,6 +674,21 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
                 patch["step_cache_threshold"] = float(tok[2:])
             except ValueError:
                 pass
+        elif tok in ("t5", "ternary5"):
+            patch["quant_scheme"] = "ternary5"
+            patch["quant_bits"] = 2
+        elif tok == "ternary":
+            patch["quant_scheme"] = "ternary"
+            patch["quant_bits"] = 2
+        elif tok == "nf2":
+            patch["quant_scheme"] = "nf2"
+            patch["quant_bits"] = 2
+        elif tok == "nf3":
+            patch["quant_scheme"] = "nf3"
+            patch["quant_bits"] = 3
+        elif tok == "nf4":
+            patch["quant_scheme"] = "nf4"
+            patch["quant_bits"] = 4
         elif tok in ("int8", "fp8", "mixed", "int4", "int3", "int2"):
             patch["quant_mode"] = tok
             if tok == "fp8":
@@ -651,7 +714,7 @@ def register_codec(name: str, quant_fn, dequant_fn) -> None:
 
 def list_codecs() -> list[str]:
     """Return built-in + registered custom quantization codec names."""
-    return ["int8", "fp8", "nf4", "nf3", "nf2", "ternary", "minmax", *sorted(_CUSTOM_CODECS.keys())]
+    return ["int8", "fp8", "nf4", "nf3", "nf2", "ternary", "ternary5", "minmax", *sorted(_CUSTOM_CODECS.keys())]
 
 
 def resolve_resource_profile(profile: str | ResourceProfile = "zero", **overrides) -> ResourceProfile:
@@ -683,6 +746,8 @@ def resolve_resource_profile(profile: str | ResourceProfile = "zero", **override
         key = "nano"
     elif key in ("2bit", "nf2", "120b"):
         key = "titan_120b"
+    elif key in ("ternary5", "1_58b5", "t5", "bitnet5"):
+        key = "titan_ternary5"
     elif key in ("ternary", "bitnet", "1_58b"):
         key = "titan_ternary"
     elif key in ("maxspeed", "fast", "fastest"):
@@ -841,7 +906,30 @@ def _quantize_rows(
     w = weight.detach().to(torch.float32)
     rows, orig_cols = w.shape
     if bits == 2:
-        ternary = str(scheme).lower() == "ternary"
+        scheme_low = str(scheme).lower()
+        if scheme_low == "ternary5":
+            gs = max(5, min(group_size, orig_cols))
+            gs = ((gs + 4) // 5) * 5
+            pad_cols = (gs - (orig_cols % gs)) % gs
+            if pad_cols:
+                w = F.pad(w, (0, pad_cols), value=0.0)
+            num_groups = w.shape[1] // gs
+            wg = w.view(rows, num_groups, gs)
+            mids = _get_nf2_midpoints(w.device, ternary=True)
+            tbl = _get_nf2_table(w.device, torch.float32, ternary=True)
+            u, scale = _mse_optimal_nf_quantize(
+                wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.88, 0.76, 0.64, 0.54, 0.45)
+            )
+            u_flat = torch.clamp(u.view(rows, -1), 0, 2).to(torch.int32)
+            packed = (
+                u_flat[:, 0::5]
+                + u_flat[:, 1::5] * 3
+                + u_flat[:, 2::5] * 9
+                + u_flat[:, 3::5] * 27
+                + u_flat[:, 4::5] * 81
+            ).to(torch.uint8)
+            return packed, scale.squeeze(-1).to(torch.float16), None, orig_cols, gs
+        ternary = scheme_low == "ternary"
         gs = max(4, min(group_size, orig_cols))
         gs = ((gs + 3) // 4) * 4
         pad_cols = (gs - (orig_cols % gs)) % gs
@@ -852,7 +940,7 @@ def _quantize_rows(
         mids = _get_nf2_midpoints(w.device, ternary=ternary)
         tbl = _get_nf2_table(w.device, torch.float32, ternary=ternary)
         u, scale = _mse_optimal_nf_quantize(
-            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.88, 0.76, 0.64, 0.54)
+            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.88, 0.76, 0.64, 0.54, 0.45)
         )
         u_flat = u.view(rows, -1).to(torch.uint8)
         packed = (
@@ -939,10 +1027,15 @@ def _dequantize_rows(
     num_groups = scale.shape[1]
     padded_cols = num_groups * group_size
     if bits == 2:
-        ternary = str(scheme).lower() == "ternary"
+        scheme_low = str(scheme).lower()
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
-        quad_lut = _get_nf2_quad_lut(packed.device, work_dt, ternary=ternary)
-        unpacked = quad_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+        if scheme_low == "ternary5":
+            quint_lut = _get_ternary5_quint_lut(packed.device, work_dt)
+            unpacked = quint_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+        else:
+            ternary = scheme_low == "ternary"
+            quad_lut = _get_nf2_quad_lut(packed.device, work_dt, ternary=ternary)
+            unpacked = quad_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
         s = scale if scale.dtype == work_dt else scale.to(work_dt)
         unpacked.mul_(s.unsqueeze(-1))
         out = unpacked.view(rows, padded_cols)
@@ -1030,14 +1123,25 @@ class PackedLinear(nn.Module):
             num_groups = 1
             q_dtype = torch.uint8 if self.scheme == "fp8" else torch.int8
         elif bits == 2:
-            self.scheme = "ternary" if str(scheme).lower() == "ternary" else "nf2"
-            gs = max(4, min(group_size, in_features))
-            gs = ((gs + 3) // 4) * 4
-            self.group_size = gs
-            padded_cols = in_features + ((gs - (in_features % gs)) % gs)
-            packed_cols = padded_cols // 4
-            num_groups = padded_cols // gs
-            q_dtype = torch.uint8
+            scheme_low = str(scheme).lower()
+            if scheme_low == "ternary5":
+                self.scheme = "ternary5"
+                gs = max(5, min(group_size, in_features))
+                gs = ((gs + 4) // 5) * 5
+                self.group_size = gs
+                padded_cols = in_features + ((gs - (in_features % gs)) % gs)
+                packed_cols = padded_cols // 5
+                num_groups = padded_cols // gs
+                q_dtype = torch.uint8
+            else:
+                self.scheme = "ternary" if scheme_low == "ternary" else "nf2"
+                gs = max(4, min(group_size, in_features))
+                gs = ((gs + 3) // 4) * 4
+                self.group_size = gs
+                padded_cols = in_features + ((gs - (in_features % gs)) % gs)
+                packed_cols = padded_cols // 4
+                num_groups = padded_cols // gs
+                q_dtype = torch.uint8
         elif bits == 3:
             self.scheme = "nf3"
             gs = max(8, min(group_size, in_features))
@@ -1249,7 +1353,7 @@ class PackedLinear(nn.Module):
                 if self._fp8_hw_ok:
                     if self.scheme == "fp8":
                         fp = 1
-                    elif self.fp8_compute and self.bits in (3, 4) and self.zeros is None:
+                    elif self.fp8_compute and self.bits in (2, 3, 4) and self.zeros is None:
                         fp = 2
                     else:
                         fp = 0
@@ -1492,11 +1596,11 @@ def pack_module_mixed(
             if bits == 8:
                 layer_scheme = "fp8" if (scheme == "fp8" or (use_fp8_8bit and child.weight.is_cuda)) else "int8"
             elif bits == 2:
-                layer_scheme = "ternary" if scheme == "ternary" else "nf2"
+                layer_scheme = "ternary5" if scheme == "ternary5" else ("ternary" if scheme == "ternary" else "nf2")
             elif bits == 3:
                 layer_scheme = "nf3"
             else:
-                layer_scheme = "nf4" if scheme in ("nf2", "ternary", "nf3", "fp8") else scheme
+                layer_scheme = "nf4" if scheme in ("nf2", "ternary", "ternary5", "nf3", "fp8") else scheme
             layer_oc = 0 if bits == 8 else int(outlier_cols)
             setattr(
                 module,

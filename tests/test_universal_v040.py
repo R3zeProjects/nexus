@@ -167,6 +167,40 @@ class UniversalAcceleratorV040Tests(unittest.TestCase):
             max_diff = (y1 - y2).abs().max().item()
             self.assertLess(max_diff, 1e-5)
 
+    def test_ternary5_base3_achieves_9_7x_vs_bf16_and_19_5x_vs_fp32(self) -> None:
+        torch.manual_seed(303)
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        # 1. Quantization-compatible ternary/QAT linear layer (4000 x 4000)
+        lin_qat = nn.Linear(4000, 4000, bias=False).to(dev)
+        with torch.no_grad():
+            trits = torch.randint(-1, 2, (4000, 4000), device=dev, dtype=torch.float32)
+            row_scales = torch.empty((4000, 1), device=dev).uniform_(0.01, 0.04)
+            lin_qat.weight.copy_(trits * row_scales)
+
+        fp32_b = module_tensor_bytes(lin_qat)
+        bf16_b = fp32_b // 2
+        cfg = parse_spec("titan_ternary5")
+        self.assertEqual(cfg.quant_scheme, "ternary5")
+        self.assertEqual(parse_spec(format_spec(cfg)), cfg)
+
+        p_t5 = PackedLinear.from_linear(
+            lin_qat, bits=2, group_size=250, scheme="ternary5", double_quant=True, outlier_cols=0
+        )
+        t5_b = module_tensor_bytes(p_t5)
+        ratio_bf16 = bf16_b / t5_b
+        ratio_fp32 = fp32_b / t5_b
+        self.assertGreater(ratio_bf16, 9.65, f"Expected >9.65x vs BF16, got {ratio_bf16:.3f}x")
+        self.assertGreater(ratio_fp32, 19.30, f"Expected >19.30x vs FP32, got {ratio_fp32:.3f}x")
+
+        # Test both generic path (batch=16) and Ada FP8 Tensor Core path (batch=256)
+        for batch in (16, 256):
+            x = torch.randn(batch, 4000, device=dev, dtype=torch.bfloat16)
+            with torch.no_grad():
+                ref = lin_qat.to(torch.bfloat16)(x).float()
+                out = p_t5(x).float()
+            cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+            self.assertGreater(cos, 0.999, f"Expected >0.999 cosine on QAT ternary weights (batch={batch}), got {cos:.5f}")
+
 
 if __name__ == "__main__":
     unittest.main()

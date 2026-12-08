@@ -251,7 +251,16 @@ class MappedSlab:
     def close(self) -> None:
         mm = getattr(self, "_mm", None)
         if mm is not None:
-            mm.close()
+            try:
+                mm.close()
+            except BufferError:
+                import gc
+
+                gc.collect()
+                try:
+                    mm.close()
+                except BufferError:
+                    pass
             self._mm = None
         f = getattr(self, "_file", None)
         if f is not None:

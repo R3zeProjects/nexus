@@ -189,11 +189,11 @@ def accelerate_neural_model(
                 if bits == 8:
                     l_scheme = "fp8" if (cfg.quant_scheme == "fp8" or use_fp8_hw) else "int8"
                 elif bits == 2:
-                    l_scheme = "ternary" if cfg.quant_scheme == "ternary" else "nf2"
+                    l_scheme = "ternary5" if cfg.quant_scheme == "ternary5" else ("ternary" if cfg.quant_scheme == "ternary" else "nf2")
                 elif bits == 3:
                     l_scheme = "nf3"
                 else:
-                    l_scheme = "nf4" if cfg.quant_scheme in ("nf2", "ternary", "nf3", "fp8") else cfg.quant_scheme
+                    l_scheme = "nf4" if cfg.quant_scheme in ("nf2", "ternary", "ternary5", "nf3", "fp8") else cfg.quant_scheme
 
                 orig_dev = child.weight.device
                 lin_work = child.to(q_dev) if orig_dev != q_dev else child
