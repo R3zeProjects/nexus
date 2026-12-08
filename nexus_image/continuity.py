@@ -138,6 +138,12 @@ def _save_rgb_png(rgb, path: str | Path) -> str:
     return str(out)
 
 
+def raised_cosine_feather_np(t):
+    """Map linear normalized ramp t in [0..1] to C^1-smooth raised-cosine weight 0.5*(1 - cos(pi*t))."""
+    tc = _np.clip(_np.asarray(t, dtype=_np.float32), 0.0, 1.0)
+    return (0.5 * (1.0 - _np.cos(_np.pi * tc))).astype(_np.float32)
+
+
 def _smooth_mask(mask_2d, passes: int = 3):
     m = _np.clip(mask_2d.astype(_np.float32), 0.0, 1.0)
     for _ in range(passes):
@@ -245,8 +251,8 @@ def _resolve_edit_mask(
         if m.shape[:2] != (h, w):
             raise ValueError(f"mask shape {m.shape} does not match image {h}x{w}")
         outer = m > 0.01
-        feather = _smooth_mask(m, passes=4) * outer
-        return _np.where(m > 0.85, 1.0, feather), int(_np.sum(outer))
+        feather = raised_cosine_feather_np(_smooth_mask(m, passes=4)) * outer
+        return _np.where(m > 0.88, 1.0, feather), int(_np.sum(outer))
 
     yy, xx = _np.mgrid[0:h, 0:w].astype(_np.float32)
     if bbox is not None and len(bbox) == 4:
@@ -258,18 +264,18 @@ def _resolve_edit_mask(
         y0_i, y1_i = max(0, min(h - 1, int(round(y0)))), max(0, min(h, int(round(y1))))
         hard = _np.zeros((h, w), dtype=_np.float32)
         hard[y0_i:y1_i, x0_i:x1_i] = 1.0
-        # Feather strictly inside bbox so outside pixels stay mathematically untouched!
-        pad_x = max(2.0, (x1_i - x0_i) * 0.10)
-        pad_y = max(2.0, (y1_i - y0_i) * 0.10)
+        # C^1 raised-cosine feather strictly inside bbox so outside pixels stay mathematically untouched!
+        pad_x = max(2.0, (x1_i - x0_i) * 0.12)
+        pad_y = max(2.0, (y1_i - y0_i) * 0.12)
         ix = _np.clip(_np.minimum(xx - x0_i, x1_i - 1 - xx) / pad_x, 0.0, 1.0)
         iy = _np.clip(_np.minimum(yy - y0_i, y1_i - 1 - yy) / pad_y, 0.0, 1.0)
-        alpha = hard * _np.minimum(ix, iy)
+        alpha = hard * raised_cosine_feather_np(_np.minimum(ix, iy))
         return _np.clip(alpha, 0.0, 1.0), int(_np.sum(hard > 0.0))
 
     if region and detected_regions and region.lower() in detected_regions:
         rm = _np.clip(detected_regions[region.lower()], 0.0, 1.0)
         outer = rm > 0.06
-        alpha = _smooth_mask(rm, passes=2) * outer
+        alpha = raised_cosine_feather_np(_smooth_mask(rm, passes=3)) * outer
         return alpha, int(_np.sum(outer))
 
     # Derive mask from patch_layers coordinates if provided

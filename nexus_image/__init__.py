@@ -18,6 +18,7 @@ from .continuity import (
     generate_variant_frame,
     load_anchor_from_memory,
     load_rgb_image,
+    raised_cosine_feather_np,
     refine_external_image,
     save_anchor_to_memory,
 )
@@ -83,7 +84,7 @@ from .z_image_backend import (
     register_post_hook,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",
@@ -161,6 +162,7 @@ __all__ = [
     "project_external_state_dict",
     "project_point_persp",
     "quantize_module_to_device",
+    "raised_cosine_feather_np",
     "read_safetensors_header",
     "read_safetensors_tensor",
     "recommended_quant_bits",

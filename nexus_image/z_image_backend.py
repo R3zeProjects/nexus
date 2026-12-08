@@ -272,14 +272,17 @@ def _dit_first_block_cache(
             else:
                 m._buffers[name] = orig_t
         for pm in packed_mods_per_layer[idx]:
-            pm._cached_dt = None
-            pm._cached_scale = None
-            pm._cached_scale_factor = None
-            pm._cached_bias = None
-            pm._cached_fp8_sb = None
-            pm._cached_fp8_inv = None
-            pm._cached_w_fp8_t = None
-            pm._fast_path = -1
+            if hasattr(pm, "clear_runtime_cache"):
+                pm.clear_runtime_cache()
+            else:
+                pm._cached_dt = None
+                pm._cached_scale = None
+                pm._cached_scale_factor = None
+                pm._cached_bias = None
+                pm._cached_fp8_sb = None
+                pm._cached_fp8_inv = None
+                pm._cached_w_fp8_t = None
+                pm._fast_path = -1
         gpu_slots.pop(idx, None)
 
     def _identity_layer(unified: Any, *args: Any, **kwargs: Any) -> Any:
@@ -483,6 +486,9 @@ class HeavyZImageSession:
             tag = f"{self.quant_mode}_{scheme}_g{self.group_size}"
             if self.resource_profile.double_quant:
                 tag += "_dq"
+        oc = int(getattr(self.resource_profile, "outlier_cols", 0))
+        if oc > 0 and self.quant_bits < 8:
+            tag += f"_oc{oc}"
         return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_{tag}.nxsb"
 
     @property
@@ -736,6 +742,7 @@ class HeavyZImageSession:
                 adaptive_sensitivity=self.resource_profile.adaptive_sensitivity,
                 sensitivity_threshold=self.resource_profile.sensitivity_threshold,
                 fp8_compute=self.resource_profile.fp8_compute,
+                outlier_cols=int(getattr(self.resource_profile, "outlier_cols", 0)),
                 quant_device="cuda",
                 target_device="cpu" if stream_mode else "cuda",
                 keep_dtype="bfloat16",
@@ -1046,7 +1053,16 @@ def run_z_image_inprocess(
                         _np.where(dist < 1.0, 0.5 * (1.0 + _np.cos(_np.pi * (dist - core_r) / fr)), 0.0),
                     ).astype(_np.float32)
                 else:
-                    m_arr[y0_i:y1_i, x0_i:x1_i] = 1.0
+                    yy, xx = _np.mgrid[0:h16, 0:w16].astype(_np.float32)
+                    hard = _np.zeros((h16, w16), dtype=_np.float32)
+                    hard[y0_i:y1_i, x0_i:x1_i] = 1.0
+                    fr = max(0.02, min(0.50, float(feather_ratio)))
+                    pad_x = max(3.0, (x1_i - x0_i) * fr)
+                    pad_y = max(3.0, (y1_i - y0_i) * fr)
+                    ix = _np.clip(_np.minimum(xx - x0_i, x1_i - 1 - xx) / pad_x, 0.0, 1.0)
+                    iy = _np.clip(_np.minimum(yy - y0_i, y1_i - 1 - yy) / pad_y, 0.0, 1.0)
+                    t_ramp = _np.minimum(ix, iy)
+                    m_arr = (hard * 0.5 * (1.0 - _np.cos(_np.pi * t_ramp))).astype(_np.float32)
                 m_im = _PILImage.fromarray((m_arr * 255.0).clip(0, 255).astype(_np.uint8), mode="L")
 
             pipe = session.get_pipeline("inpaint")

@@ -1,10 +1,16 @@
 # nexus-image
 
-**Version 0.3.0** · MIT · Python 3.10+
+**Version 0.4.0** · MIT · Python 3.10+
 
-`nexus-image` is the visual generation and editing project in the Nexus repository. It connects a local Z-Image-Turbo model to reference images, image-editing context, and compact resource specs (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:vram6g:ram4g"`). The package combines a zero-copy `.nxsb` model bridge (transformer + persistent 4-bit Qwen3 text encoder slab) with a procedural visual pipeline and optional `nexus-simple` memory integration.
+`nexus-image` is the visual generation and editing project in the Nexus ecosystem. It reduces VRAM, RAM, and SSD requirements of heavy diffusion models (such as local Z-Image-Turbo 6.15B) while preserving near-baseline visual quality, natural color/lighting continuity, and $C^1$-smooth raised-cosine region transitions (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:hq"`).
 
-## What's new in 0.3.0
+## What's new in 0.4.0
+
+- **Salient-Channel FP16 Outlier-Protected `.nxsb` Slabs (`outlier_cols` / `:hq`):** Supports `nexus-simple` v0.4.0 `PackedLinear` FP16 outlier residual buffers (`outlier_idx`, `outlier_w`) in `.nxsb` slabs while maintaining 100% backwards compatibility with existing v2 `.nxsb` caches.
+- **2-bit (`nf2` / `ternary`), 3-bit (`nf3`), 4-bit (`nf4`), and 8-bit (`fp8` / `int8`) Bridge Support:** `quantize_module_to_device` now supports the full 2/3/4/8-bit codec spectrum with automatic salient-channel protection.
+- **$C^1$-Smooth Raised-Cosine Region & Inpaint Transitions (`raised_cosine_feather_np`):** Eliminates piecewise-linear Mach-band edges on rectangular, elliptical, and semantic masked edits ($w(t) = \frac{1}{2}(1 - \cos(\pi t))$) while preserving exact `0.0` pixel drift outside the outer mask boundary.
+
+## What was added in 0.3.0
 
 - **Persistent 4-bit Qwen3 `.nxsb` text-encoder slab (`2.63 GB` on SSD):** First run quantizes and caches Qwen3 as an NF4+DQ `.nxsb` slab (`2.63 GB` vs `~8.0 GB` BF16). Every subsequent cold prompt hydrates directly via `init_empty_weights()` + zero-copy `MappedSlab`, cutting cold prompt encoding from `~34 s` → **`~6.5 s`** and peak cold-prompt RAM Working Set from `~9.0 GB` → **`2.67 GB`** (`3.45 GB` in `nano`, strictly `< 4 GB`).
 - **Zero-autotune VRAM elimination (`cudnn_benchmark=False`):** Cuts peak VRAM in `ultra` from `14.55 GB` → **`4.81 GB`** (**3× lower**), `fp8`/`max_speed` to **`7.88 GB`**, and `nano` down to **`1.25 GB`** peak VRAM (`0.53 GB` allocated).

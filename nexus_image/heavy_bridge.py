@@ -130,18 +130,19 @@ def quantize_module_to_device(
     adaptive_sensitivity: bool = True,
     sensitivity_threshold: float = 12.0,
     fp8_compute: bool = True,
+    outlier_cols: int = 0,
     quant_device: str = "auto",
     target_device: str = "auto",
     keep_dtype: str = "bfloat16",
 ) -> dict[str, Any]:
-    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / int4 / mixed / int3) with minimal peak RAM/VRAM."""
+    """Quantize heavyweight ``nn.Linear`` layers via ``PackedLinear`` (int8 / fp8 / int4 / mixed / int3 / int2) with minimal peak RAM/VRAM."""
     if torch is None or nn is None:
         raise RuntimeError("PyTorch is required")
-    if bits not in (3, 4, 8):
-        raise ValueError("bits must be 3, 4, or 8")
+    if bits not in (2, 3, 4, 8):
+        raise ValueError("bits must be 2, 3, 4, or 8")
     q_mode = (quant_mode or "auto").strip().lower()
     if q_mode == "auto":
-        q_mode = "mixed" if bits in (3, 4) and sensitive_bits > bits else (f"int{bits}")
+        q_mode = "mixed" if bits in (2, 3, 4) and sensitive_bits > bits else (f"int{bits}")
 
     t0 = time.perf_counter()
     raw_bytes = int(module_tensor_bytes(module))
@@ -160,10 +161,11 @@ def quantize_module_to_device(
     replaced_8 = 0
     replaced_4 = 0
     replaced_3 = 0
+    replaced_2 = 0
     adaptive_promoted = 0
 
     def _walk(mod: Any, prefix: str = "") -> None:
-        nonlocal replaced, replaced_8, replaced_4, replaced_3, adaptive_promoted
+        nonlocal replaced, replaced_8, replaced_4, replaced_3, replaced_2, adaptive_promoted
         for name, child in list(mod.named_children()):
             full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
@@ -185,6 +187,8 @@ def quantize_module_to_device(
                     layer_bits = 4
                 elif q_mode == "int3":
                     layer_bits = 3
+                elif q_mode == "int2":
+                    layer_bits = 2
                 else:
                     layer_bits = bits
                 if child.weight.device != q_dev:
@@ -196,10 +200,12 @@ def quantize_module_to_device(
                         or (q_mode == "mixed" and fp8_compute and t_dev.type == "cuda" and has_fp8_tensor_cores())
                     )
                     layer_scheme = "fp8" if use_fp8_layer else "int8"
+                elif layer_bits == 2:
+                    layer_scheme = "ternary" if quant_scheme == "ternary" else "nf2"
                 elif layer_bits == 3:
                     layer_scheme = "nf3"
                 else:
-                    layer_scheme = "nf4" if quant_scheme in ("nf3", "fp8") else quant_scheme
+                    layer_scheme = "nf4" if quant_scheme in ("nf2", "ternary", "nf3", "fp8") else quant_scheme
                 packed = PackedLinear.from_linear(
                     child,
                     bits=layer_bits,
@@ -208,6 +214,7 @@ def quantize_module_to_device(
                     mse_scale_opt=mse_scale_opt,
                     double_quant=double_quant,
                     fp8_compute=fp8_compute,
+                    outlier_cols=0 if layer_bits == 8 else int(outlier_cols),
                 )
                 if packed.qweight.device != t_dev:
                     packed = packed.to(t_dev)
@@ -218,8 +225,10 @@ def quantize_module_to_device(
                     replaced_8 += 1
                 elif layer_bits == 4:
                     replaced_4 += 1
-                else:
+                elif layer_bits == 3:
                     replaced_3 += 1
+                else:
+                    replaced_2 += 1
             else:
                 _walk(child, full_name)
 
@@ -259,6 +268,8 @@ def quantize_module_to_device(
         "quantized_8bit": replaced_8,
         "quantized_4bit": replaced_4,
         "quantized_3bit": replaced_3,
+        "quantized_2bit": replaced_2,
+        "outlier_cols": int(outlier_cols),
         "adaptive_promoted": adaptive_promoted,
         "double_quant": bool(double_quant),
         "group_size": int(group_size),
@@ -299,6 +310,7 @@ def save_packed_module_slab(
                 "double_quant": bool(getattr(sub, "double_quant", False)),
                 "fp8_compute": bool(getattr(sub, "fp8_compute", True)),
                 "bias": sub.bias is not None,
+                "outlier_cols": int(getattr(sub, "outlier_cols", 0)),
             })
 
     arrays: dict[str, Any] = {}
@@ -447,6 +459,7 @@ def load_packed_module_slab(
                 scheme=str(spec.get("scheme", "minmax")),
                 double_quant=bool(spec.get("double_quant", False)),
                 fp8_compute=bool(spec.get("fp8_compute", True)),
+                outlier_cols=int(spec.get("outlier_cols", 0)),
             )
             _set_submodule(empty_module, str(spec["path"]), shell)
 
