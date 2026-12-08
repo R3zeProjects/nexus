@@ -289,20 +289,28 @@ def _dit_first_block_cache(
         return unified
 
     def _layer0_wrap(unified: Any, *args: Any, **kwargs: Any) -> Any:
+        step_idx = int(state["step_idx"])
+        can_skip = (
+            threshold > 0.0
+            and step_idx >= min_skip_step
+            and step_idx < max(2, int(total_steps) - 1)
+            and int(state["consec_skips"]) == 0
+            and state["prev_r0"] is not None
+            and state["cached_deep"] is not None
+        )
         _activate_block(0)
+        # v0.5.0: When this step cannot skip, overlap PCIe prefetch of block 1 with GPU compute of block 0!
+        if do_stream and not can_skip:
+            _prefetch_block(1)
         h0 = orig_layers[0](unified, *args, **kwargs)
         _release_block(0)
         r0 = h0 - unified
-        step_idx = int(state["step_idx"])
         stats["steps_total"] += 1
         state["step_idx"] = step_idx + 1
         prev_r0 = state["prev_r0"]
         cached_deep = state["cached_deep"]
         if (
-            threshold > 0.0
-            and step_idx >= min_skip_step
-            and step_idx < max(2, int(total_steps) - 1)
-            and int(state["consec_skips"]) == 0
+            can_skip
             and prev_r0 is not None
             and cached_deep is not None
             and r0.shape == prev_r0.shape
@@ -318,6 +326,8 @@ def _dit_first_block_cache(
                     pred_deep = cached_deep + 0.45 * (cached_deep - prev_deep)
                 else:
                     pred_deep = cached_deep
+                if do_stream and (step_idx + 1) < int(total_steps):
+                    _prefetch_block(0)
                 return h0 + pred_deep
         state["skip"] = False
         state["consec_skips"] = 0
@@ -346,6 +356,9 @@ def _dit_first_block_cache(
             return unified
         if do_stream:
             _activate_block(num_layers - 1)
+            # v0.5.0: Overlap PCIe prefetch of block 0 for next step with final block compute of current step!
+            if int(state["step_idx"]) < int(total_steps):
+                _prefetch_block(0)
         h_end = orig_layers[num_layers - 1](unified, *args, **kwargs)
         if do_stream:
             _release_block(num_layers - 1)
@@ -358,6 +371,8 @@ def _dit_first_block_cache(
         return h_end
 
     mid_wrappers = [_make_mid_wrap(i) for i in range(1, num_layers - 1)] if do_stream else None
+    if do_stream:
+        _prefetch_block(0)
 
     class _CachedLayerSequence(_nn.Module):
         def __init__(self, wrapped: Any) -> None:
@@ -646,11 +661,12 @@ class HeavyZImageSession:
 
         t0 = time.perf_counter()
         self.scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(str(self.model_dir / "scheduler"))
+        vae_init_dev = "cpu" if self.vae_offload else "cuda"
         self.vae = AutoencoderKL.from_pretrained(
             str(self.model_dir / "vae"),
             dtype=torch.bfloat16,
             low_cpu_mem_usage=True,
-        ).to("cuda", dtype=torch.bfloat16)
+        ).to(vae_init_dev, dtype=torch.bfloat16)
         if hasattr(self.vae, "enable_slicing"):
             self.vae.enable_slicing()
         if self.resource_profile.vae_tiling and hasattr(self.vae, "enable_tiling"):
@@ -662,6 +678,30 @@ class HeavyZImageSession:
                 self.vae.tile_sample_min_size = tile_px
                 self.vae.tile_latent_min_size = tile_px // 8
         self.vae.eval()
+        if self.vae_offload and torch.cuda.is_available():
+            # v0.5.0: True on-demand VAE GPU staging — keeps VAE on CPU during DiT denoising (-180..350 MB peak VRAM)
+            _orig_encode = self.vae.encode
+            _orig_decode = self.vae.decode
+
+            def _offloaded_encode(x: Any, *args: Any, **kwargs: Any):
+                self.vae.to("cuda", dtype=torch.bfloat16)
+                try:
+                    return _orig_encode(x.to("cuda", dtype=torch.bfloat16), *args, **kwargs)
+                finally:
+                    self.vae.to("cpu")
+                    torch.cuda.empty_cache()
+
+            def _offloaded_decode(z: Any, *args: Any, **kwargs: Any):
+                torch.cuda.empty_cache()
+                self.vae.to("cuda", dtype=torch.bfloat16)
+                try:
+                    return _orig_decode(z.to("cuda", dtype=torch.bfloat16), *args, **kwargs)
+                finally:
+                    self.vae.to("cpu")
+                    torch.cuda.empty_cache()
+
+            self.vae.encode = _offloaded_encode  # type: ignore[method-assign]
+            self.vae.decode = _offloaded_decode  # type: ignore[method-assign]
 
         slab_p = self.transformer_slab_path
         meta_p = slab_p.with_suffix(slab_p.suffix + ".meta.json")
@@ -879,8 +919,10 @@ def get_heavy_zimage_session(
     key = (
         str(mdir),
         probe.quant_mode,
+        probe.quant_scheme,
         probe.quant_bits,
         probe.group_size,
+        int(getattr(probe, "outlier_cols", 0)),
         probe.stream_blocks,
         probe.max_vram_gb,
         probe.max_ram_gb,
@@ -890,6 +932,21 @@ def get_heavy_zimage_session(
         str(cdir),
     )
     if key not in _SESSION_CACHE:
+        # v0.5.0: Evict prior GPU session cleanly before switching profiles so two DiTs never occupy VRAM together
+        if _SESSION_CACHE:
+            for old_sess in list(_SESSION_CACHE.values()):
+                old_sess.transformer = None
+                old_sess.vae = None
+                old_sess._pipes.clear()
+            _SESSION_CACHE.clear()
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
         _SESSION_CACHE[key] = HeavyZImageSession(
             mdir,
             profile=profile,

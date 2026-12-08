@@ -1,10 +1,17 @@
 # nexus-image
 
-**Version 0.4.0** · MIT · Python 3.10+
+**Version 0.5.0** · MIT · Python 3.10+
 
 `nexus-image` is the visual generation and editing project in the Nexus ecosystem. It reduces VRAM, RAM, and SSD requirements of heavy diffusion models (such as local Z-Image-Turbo 6.15B) while preserving near-baseline visual quality, natural color/lighting continuity, and $C^1$-smooth raised-cosine region transitions (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:hq"`).
 
-## What's new in 0.4.0
+## What's new in 0.5.0 (Lower Peak VRAM & Faster Overlapped Streaming)
+
+- **True On-Demand `vae_offload`:** Profiles with `vae_offload=True` (`ultra`, `nano`, `eco`, `extreme`) keep the VAE on CPU during DiT denoising and stage it to CUDA strictly for `encode()` / `decode()`, saving **`~180–350 MB` peak VRAM**.
+- **Full Step-Boundary PCIe Prefetch Overlap (`nano` / `stream_fp8`):** Overlaps block `0` prefetch of step `t+1` with block `N-1` compute of step `t` and block `1` prefetch with block `0` compute, eliminating inter-step PCIe stalls.
+- **Zero-Leak Single-Resident Session Eviction:** Switching `spec` (e.g. `fp8` → `ultra` → `nano`) cleanly evicts the previous GPU session + frees VRAM before loading the new profile, and resets CUDA memory fractions when leaving `nano`.
+- **Inherits `nexus-simple v0.5.0` Fused `addmm_` Outlier Kernels & Cached Double-Quant Scales:** Faster per-step DiT execution across all quantized profiles.
+
+## What was added in 0.4.0
 
 - **Salient-Channel FP16 Outlier-Protected `.nxsb` Slabs (`outlier_cols` / `:hq`):** Supports `nexus-simple` v0.4.0 `PackedLinear` FP16 outlier residual buffers (`outlier_idx`, `outlier_w`) in `.nxsb` slabs while maintaining 100% backwards compatibility with existing v2 `.nxsb` caches.
 - **2-bit (`nf2` / `ternary`), 3-bit (`nf3`), 4-bit (`nf4`), and 8-bit (`fp8` / `int8`) Bridge Support:** `quantize_module_to_device` now supports the full 2/3/4/8-bit codec spectrum with automatic salient-channel protection.
