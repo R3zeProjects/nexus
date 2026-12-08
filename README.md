@@ -6,10 +6,17 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.4.0`
+- **Version:** `0.5.0`
 - **License:** MIT
 
-### What's new in 0.4.0 (Titan 120B Engine & Universal Multi-Modal Accelerator)
+### What's new in 0.5.0 (Speed & VRAM Kernel Overhaul + Model-Aware Auto-Profiling)
+
+- **Fused In-Place `addmm_` Salient-Channel Outlier Residual:** Eliminates extra `(B, T, out_features)` activation allocations and fuses FP16 outlier matmul+add into 1 cuBLAS `addmm_` kernel on every `:hq` layer.
+- **Cached Double-Quant & FP8-Scaled Weight Scales + Early Scratch Release:** Eliminates per-call `scale.to().mul_()` allocations across `ultra`, `nano`, `eco`, `titan_120b`, and `titan_ternary5`, and frees intermediate BF16 dequant buffers before `torch._scaled_mm` executes to lower peak scratch VRAM.
+- **Pre-Resolved Zero-Lookup `HybridResidentStreamer` Swaps + O(1) Cache Eviction:** Pre-binds module parameter/buffer pointers (5× less Python hook overhead) and clears transient `PackedLinear` GPU caches on post-hook release.
+- **Free-VRAM-Aware `auto_profile()`:** Reads live `torch.cuda.mem_get_info()` free VRAM (respecting co-resident LLMs like `Qwen4-35B-A3B` or `Ternary-Bonsai-2-27B`) instead of static total VRAM.
+
+### What was added in 0.4.0 (Titan 120B Engine & Universal Multi-Modal Accelerator)
 
 - **Salient-Channel FP16 Outlier Protection (`outlier_cols` / `:hq` / `:oc16` / `:oc32`):** Extracts top-`K` heavy-outlier input columns into an exact FP16 sparse residual before NF2/Ternary/NF3/NF4 quantization — cutting low-bit MSE by **>65%** and restoring near-baseline cosine similarity (`>0.988` at 2-bit NF2, `>0.995` at 3-bit NF3) for `<0.8%` extra memory.
 - **Universal Multi-Modal Neural Accelerator (`accelerate_neural_model`, `save_universal_slab`, `load_universal_slab`):** Compresses and streams ANY PyTorch neural model across LLM, Image DiT, Video DiT (`Wan2.1`/`LTX-Video`), Audio (`MusicGen`), Voice (`Bark`/`VITS`/`Whisper`), and 3D (`Shap-E`/`TripoSR`/`DPT`) while protecting norms, routers, embedders, and output heads.

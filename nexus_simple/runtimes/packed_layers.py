@@ -1194,8 +1194,10 @@ class PackedLinear(nn.Module):
         self._cached_bias: torch.Tensor | None = None
         self._cached_outlier_idx: torch.Tensor | None = None
         self._cached_outlier_w: torch.Tensor | None = None
+        self._cached_outlier_w_t: torch.Tensor | None = None
         self._cached_fp8_sb: torch.Tensor | None = None
         self._cached_fp8_inv: torch.Tensor | None = None
+        self._cached_fp8_sc: torch.Tensor | None = None
         self._cached_w_fp8_t: torch.Tensor | None = None
         self._fp8_hw_ok: bool | None = None
         self._fast_path: int = -1  # -1=uninit, 0=generic, 1=native_fp8_mm, 2=nf_to_fp8_mm
@@ -1209,8 +1211,10 @@ class PackedLinear(nn.Module):
         self._cached_bias = None
         self._cached_outlier_idx = None
         self._cached_outlier_w = None
+        self._cached_outlier_w_t = None
         self._cached_fp8_sb = None
         self._cached_fp8_inv = None
+        self._cached_fp8_sc = None
         self._cached_w_fp8_t = None
         self._fast_path = -1
 
@@ -1271,14 +1275,18 @@ class PackedLinear(nn.Module):
         return mod.to(dev)
 
     def _resolve_scale(self, dt: torch.dtype) -> torch.Tensor:
+        if self._cached_scale is not None:
+            return self._cached_scale
         if self.double_quant and self.scale_factor is not None:
             work_dt = dt if dt in (torch.bfloat16, torch.float16) else torch.float32
             sf = self._cached_scale_factor
             if sf is None or sf.dtype != work_dt or sf.device != self.scale_factor.device:
                 sf = self.scale_factor if self.scale_factor.dtype == work_dt else self.scale_factor.to(work_dt)
                 self._cached_scale_factor = sf
-            return self.scale.to(work_dt).mul_(sf)
-        return self._cached_scale if self._cached_scale is not None else self.scale
+            sc = self.scale.to(work_dt).mul_(sf)
+            self._cached_scale = sc
+            return sc
+        return self.scale
 
     @property
     def weight(self) -> torch.Tensor:
@@ -1304,9 +1312,9 @@ class PackedLinear(nn.Module):
         return base_w
 
     def _apply_outlier_residual(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-        if self.outlier_cols > 0 and self._cached_outlier_idx is not None and self._cached_outlier_w is not None:
-            x_sel = x.index_select(-1, self._cached_outlier_idx)
-            return out + F.linear(x_sel, self._cached_outlier_w)
+        if self.outlier_cols > 0 and self._cached_outlier_idx is not None and self._cached_outlier_w_t is not None:
+            x_sel = x.index_select(-1, self._cached_outlier_idx).reshape(-1, self.outlier_cols)
+            out.reshape(-1, self.out_features).addmm_(x_sel, self._cached_outlier_w_t)
         return out
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -1315,11 +1323,7 @@ class PackedLinear(nn.Module):
         if (
             self._cached_dt != dt
             or self._cached_dev != dev
-            or (
-                not self.double_quant
-                and self._cached_scale is not None
-                and self._cached_scale.device != self.scale.device
-            )
+            or (self._cached_scale is not None and self._cached_scale.device != self.scale.device)
         ):
             self._cached_dt = dt
             self._cached_dev = dev
@@ -1333,14 +1337,18 @@ class PackedLinear(nn.Module):
             )
             if self.outlier_cols > 0 and self.outlier_idx is not None and self.outlier_w is not None:
                 self._cached_outlier_idx = self.outlier_idx.to(device=dev, dtype=torch.long)
-                self._cached_outlier_w = (
+                ow = (
                     self.outlier_w if (self.outlier_w.dtype == dt and self.outlier_w.device == dev) else self.outlier_w.to(device=dev, dtype=dt)
                 )
+                self._cached_outlier_w = ow
+                self._cached_outlier_w_t = ow.t().contiguous()
             else:
                 self._cached_outlier_idx = None
                 self._cached_outlier_w = None
+                self._cached_outlier_w_t = None
             self._cached_fp8_sb = None
             self._cached_fp8_inv = None
+            self._cached_fp8_sc = None
             self._cached_w_fp8_t = None
             self._fast_path = -1
 
@@ -1386,18 +1394,15 @@ class PackedLinear(nn.Module):
             orig_shape = x.shape
             x2d = x.reshape(-1, self.in_features)
             if x2d.shape[0] >= 256 and (x2d.shape[0] & 15) == 0:
-                if self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
-                    if self.double_quant and self.scale_factor is not None:
-                        w_amax = (self.scale.to(torch.float32) * self.scale_factor.to(torch.float32)).amax().clamp_min(1e-12)
-                    else:
-                        w_amax = self.scale.to(torch.float32).amax().clamp_min(1e-12)
+                if self._cached_fp8_sc is None or self._cached_fp8_sb is None or self._cached_fp8_sb.device != self.scale.device:
+                    sc = self._resolve_scale(dt)
+                    w_amax = sc.to(torch.float32).amax().clamp_min(1e-12)
                     self._cached_fp8_sb = (w_amax / 448.0).reshape(()).to(torch.float32)
                     self._cached_fp8_inv = (448.0 / w_amax).to(dt)
-                sc = self._resolve_scale(dt)
-                sc_fp8 = sc.mul_(self._cached_fp8_inv) if self.double_quant else (sc * self._cached_fp8_inv)
+                    self._cached_fp8_sc = sc * self._cached_fp8_inv
                 w_dt = _dequantize_rows(
                     self.qweight,
-                    sc_fp8,
+                    self._cached_fp8_sc,
                     None,
                     self.bits,
                     self.in_features,
@@ -1405,16 +1410,19 @@ class PackedLinear(nn.Module):
                     dt,
                     scheme=self.scheme,
                 )
+                w_fp8_t = w_dt.to(torch.float8_e4m3fn).t()
+                del w_dt
                 x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 out2d = torch._scaled_mm(
                     x_fp8,
-                    w_dt.to(torch.float8_e4m3fn).t(),
+                    w_fp8_t,
                     scale_a=xs,
                     scale_b=self._cached_fp8_sb,
                     bias=self._cached_bias,
                     out_dtype=dt,
                     use_fast_accum=True,
                 )
+                del w_fp8_t
                 out = out2d.reshape(*orig_shape[:-1], self.out_features)
                 return self._apply_outlier_residual(x, out)
 
@@ -1645,23 +1653,27 @@ def profile(name: str = "zero", **overrides) -> ResourceProfile:
 
 
 def auto_profile(**overrides) -> ResourceProfile:
-    """Select an optimal ``ResourceProfile`` from detected GPU VRAM / system bus topology."""
+    """Select an optimal ``ResourceProfile`` from live FREE GPU VRAM (respecting co-resident models)."""
     vram_gb = 0.0
     if torch.cuda.is_available():
-        vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
+        try:
+            free_b, total_b = torch.cuda.mem_get_info(0)
+            vram_gb = float(free_b) / (1024.0 ** 3)
+        except Exception:
+            vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
     else:
         from .bus_io import detect_bus_topology
 
         topo = detect_bus_topology()
         vram_gb = float(topo.get("cuda_total_vram_gb", topo.get("vram_gb", 0.0)) or 0.0)
-    if vram_gb >= 12.0:
+    if vram_gb >= 10.5:
         chosen = "fp8" if has_fp8_tensor_cores() else "zero"
-    elif vram_gb >= 7.5:
+    elif vram_gb >= 6.5:
         chosen = "mixed"
-    elif vram_gb >= 5.5:
-        chosen = "eco"
-    elif vram_gb > 0.0:
+    elif vram_gb >= 4.8:
         chosen = "ultra"
+    elif vram_gb > 0.0:
+        chosen = "nano"
     else:
         chosen = "eco"
     return resolve_resource_profile(chosen, **overrides)

@@ -122,6 +122,8 @@ class HybridResidentStreamer:
         self._resident_indices: set[int] = set()
         self._pinned_indices: set[int] = set()
         self._cpu_snapshots: Dict[int, Dict[str, torch.Tensor]] = {}
+        self._bound_targets: Dict[int, List[Tuple[nn.Module, str, bool, str]]] = {}
+        self._packed_children: Dict[int, List[Any]] = {}
         self._inflight: Dict[int, Tuple[Dict[str, torch.Tensor], Optional[torch.cuda.Event]]] = {}
         self._hooks: List[Any] = []
         self.stats = {"gpu_hits": 0, "stream_loads": 0, "bytes_streamed": 0}
@@ -157,6 +159,16 @@ class HybridResidentStreamer:
                             pass
                     snap[name] = cpu_t
                 self._cpu_snapshots[idx] = snap
+                targets: List[Tuple[nn.Module, str, bool, str]] = []
+                for name in snap:
+                    parts = name.split(".")
+                    obj = layer
+                    for p in parts[:-1]:
+                        obj = getattr(obj, p)
+                    leaf = parts[-1]
+                    targets.append((obj, leaf, leaf in obj._parameters, name))
+                self._bound_targets[idx] = targets
+                self._packed_children[idx] = [m for m in layer.modules() if hasattr(m, "clear_runtime_cache")]
                 if can_pin or ram_used + sz <= self.max_ram_bytes:
                     self._pinned_indices.add(idx)
                     ram_used += sz
@@ -200,8 +212,19 @@ class HybridResidentStreamer:
         else:
             self._inflight[idx] = ({k: v.to(self.device) for k, v in snap.items()}, None)
 
-    def _swap_layer_tensors(self, layer: nn.Module, tensor_map: Dict[str, torch.Tensor]) -> None:
+    def _swap_layer_tensors(self, idx: int, layer: nn.Module, tensor_map: Dict[str, torch.Tensor]) -> None:
         cur_stream = torch.cuda.current_stream(self.device) if self.is_cuda else None
+        targets = self._bound_targets.get(idx)
+        if targets is not None:
+            for obj, leaf, is_param, name in targets:
+                t = tensor_map[name]
+                if cur_stream is not None and t.is_cuda:
+                    t.record_stream(cur_stream)
+                if is_param:
+                    obj._parameters[leaf] = nn.Parameter(t, requires_grad=False)
+                else:
+                    obj._buffers[leaf] = t
+            return
         for name, t in tensor_map.items():
             if cur_stream is not None and t.is_cuda:
                 t.record_stream(cur_stream)
@@ -230,7 +253,7 @@ class HybridResidentStreamer:
             gpu_map, ev = self._inflight.pop(idx)
             if ev is not None and self.is_cuda:
                 torch.cuda.current_stream(self.device).wait_event(ev)
-            self._swap_layer_tensors(mod, gpu_map)
+            self._swap_layer_tensors(idx, mod, gpu_map)
             self.stats["stream_loads"] += 1
             self.stats["bytes_streamed"] += sum(t.numel() * t.element_size() for t in gpu_map.values())
             # Overlap: immediately prefetch next layer while current layer computes
@@ -239,10 +262,12 @@ class HybridResidentStreamer:
 
     def _make_post_hook(self, idx: int):
         def hook(mod, _inp, _out):
-            # Immediately release GPU weight refs back to CPU snapshot so VRAM stays O(1)
+            # Immediately release GPU weight refs + transient PackedLinear caches so VRAM stays O(1)
+            for pm in self._packed_children.get(idx, ()):
+                pm.clear_runtime_cache()
             snap = self._cpu_snapshots.get(idx)
             if snap:
-                self._swap_layer_tensors(mod, snap)
+                self._swap_layer_tensors(idx, mod, snap)
         return hook
 
     def detach(self) -> None:
