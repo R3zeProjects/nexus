@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Performance
+- Optional fused Triton NF3 dequantization kernel (`runtimes/triton_dequant.py`): unpacks 3-bit indices, applies the level table and group scale in one pass. Output is bit-identical to the PyTorch path, so compression ratio and accuracy are unchanged. Measured on RTX 4060 Ti with real Qwen4-35B-A3B tensors: NF3 `PackedLinear` forward 2.3-2.8x faster; an 8-expert NF3 MoE block 3.1x (decode) to 3.6x (batch 64) faster. Falls back automatically when Triton/CUDA is unavailable or for fp32; set `NEXUS_NO_TRITON=1` to force the PyTorch path.
+
 ### Added
 - Typed per-subsystem configuration and replaceable backend contracts.
 - Optional Nexus Other v0.8 numeric expert runtime, local/remote predictors, and dedicated cross-platform CI.
