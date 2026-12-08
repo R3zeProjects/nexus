@@ -22,7 +22,10 @@ class ImageStudioEngine:
         "product", "sketch", "detail_swap", "relight",
         "style_transfer", "upscale_refine", "default",
     ]
-    SPECS = ["nano", "ultra", "fp8", "max_speed", "eco", "zero", "auto"]
+    SPECS = [
+        "nano", "ultra", "ultra:hq", "fp8", "max_speed", "eco", "eco:hq",
+        "titan_120b", "titan_ternary5", "zero", "auto",
+    ]
     GRADES = ["none", "photoreal_film", "cinematic_teal_orange", "noir_bw", "warm_golden", "cyberpunk_neon"]
 
     def __init__(self, cfg: StudioConfig, assets: AssetStore, registry=None) -> None:
