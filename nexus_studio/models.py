@@ -628,16 +628,53 @@ class ModelRegistry:
         return res
 
     def start_llm(self, model_id: str = "") -> Dict[str, Any]:
-        """Start LM Studio's local server and load the chosen (or best) LLM via the official `lms` CLI."""
-        if not LMS_EXE.exists():
-            return {"ok": False, "error": "LM Studio CLI (lms) not found. Install LM Studio or start any OpenAI-compatible server."}
+        """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
         if model_id:
             m = next((x for x in self.by_kind("llm") if x.id == model_id), None)
         m = m or self.selected("llm")
-        if m is None or not m.id.startswith("lms:"):
-            return {"ok": False, "error": "No LM Studio-indexed LLM that fits this GPU. Import a GGUF into LM Studio first."}
-        key = m.extra.get("model_key", "")
+        if m is None:
+            return {"ok": False, "error": "No local LLM found that fits this GPU."}
+
+        gguf_p = Path(m.path)
+        # Prefer model-bundled CUDA llama-server (required for custom Ternary PQ2_0 GGUFs) or LM Studio CUDA12 backend
+        bundled_srv = gguf_p.parent / "llama" / ("llama-server.exe" if os.name == "nt" else "llama-server")
+        lms_backends = Path.home() / ".lmstudio" / "extensions" / "backends"
+        cuda12_srvs = sorted(lms_backends.glob("llama.cpp-*cuda12*/llama-server*"), reverse=True) if lms_backends.is_dir() else []
+        srv_exe = bundled_srv if bundled_srv.is_file() else (cuda12_srvs[0] if cuda12_srvs else None)
+
+        if srv_exe is not None and gguf_p.is_file():
+            env = os.environ.copy()
+            v12 = lms_backends / "vendor" / "win-llama-cuda12-vendor-v2"
+            v11 = lms_backends / "vendor" / "win-llama-cuda-vendor-v2"
+            path_parts = [str(srv_exe.parent)]
+            if v12.is_dir():
+                path_parts.append(str(v12))
+            if v11.is_dir():
+                path_parts.append(str(v11))
+            env["PATH"] = ";".join(path_parts) + ";" + env.get("PATH", "")
+            proc = subprocess.Popen(
+                [str(srv_exe), "-m", str(gguf_p), "--host", "127.0.0.1", "--port", "1234", "-ngl", "99", "-fa", "on", "-c", "4096"],
+                cwd=str(srv_exe.parent),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._spawned_llm_proc = proc
+            for _ in range(50):
+                if proc.poll() is not None:
+                    break
+                st = self.llm_server_status(force=True)
+                if st["online"]:
+                    self.cfg.llm_model = gguf_p.stem
+                    self.cfg.llm_base_url = "http://127.0.0.1:1234/v1"
+                    self.cfg.save()
+                    return {"ok": True, "model": gguf_p.stem, "engine": str(srv_exe.name), "status": st}
+                time.sleep(0.4)
+
+        if not LMS_EXE.exists():
+            return {"ok": False, "error": "Neither CUDA llama-server nor LM Studio CLI (lms) could start the selected model."}
+        key = m.extra.get("model_key", gguf_p.stem)
         logs = []
         r1 = subprocess.run([str(LMS_EXE), "server", "start"], capture_output=True, text=True, timeout=60,
                             encoding="utf-8", errors="replace")
@@ -648,7 +685,7 @@ class ModelRegistry:
         self.cfg.llm_model = key
         self.cfg.llm_base_url = "http://127.0.0.1:1234/v1"
         self.cfg.save()
-        st = self.llm_server_status()
+        st = self.llm_server_status(force=True)
         return {"ok": st["online"], "model": key, "status": st, "log": "\n".join(logs)}
 
     # ---------------------------------------------------------------- downloads (HuggingFace Hub)
