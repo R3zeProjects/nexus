@@ -1,4 +1,4 @@
-"""Universal Neural Acceleration Bridge for Nexus Code (nexus-studio v0.4.0).
+"""Universal Neural Acceleration Bridge for Nexus Code (nexus-studio v0.5.0).
 
 Connects every local neural model loaded by Nexus Code — across Video (Wan2.1 / LTX-Video /
 CogVideoX), Audio/Music (MusicGen / ACE-Step), Voice (Bark / VITS / Whisper), and 3D
@@ -29,12 +29,29 @@ _PIPELINE_SUBMODULES = (
 )
 
 
-def resolve_studio_spec(cfg: Any, explicit_spec: str | None = None, *, size_bytes: int = 0) -> str:
-    """Choose a quality-preserving Nexus spec for a neural model given hardware caps and model size."""
+def resolve_studio_spec(
+    cfg: Any,
+    explicit_spec: str | None = None,
+    *,
+    size_bytes: int = 0,
+    free_vram_gb: float | None = None,
+) -> str:
+    """Choose a quality-preserving Nexus spec for a neural model given live free VRAM, caps, and model size."""
     raw = (explicit_spec or getattr(cfg, "image_spec", "") or "ultra:hq").strip()
     # Small models (< 180 MB, e.g. VITS / compact DPT heads) use 8-bit FP8/INT8 so zero subtle artifacts occur
     if 0 < size_bytes < 180 * 1024 * 1024 and explicit_spec is None:
         return "fp8"
+    # Live free-VRAM awareness (v0.5.0): if a co-resident LLM leaves < 5 GB free, step down to nano:hq streaming
+    if explicit_spec is None:
+        if free_vram_gb is None:
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    free_vram_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
+            except Exception:
+                free_vram_gb = None
+        if free_vram_gb is not None and free_vram_gb < 5.0 and raw.lower() not in ("nano", "nano:hq", "zero"):
+            return "nano:hq"
     # Ensure low-bit profiles carry :hq outlier protection by default unless user explicitly disabled it
     low = raw.lower()
     if any(low.startswith(p) for p in ("ultra", "nano", "eco", "extreme", "titan")) and (
@@ -152,7 +169,7 @@ def get_bridge_telemetry() -> Dict[str, Any]:
         items = list(_ACCELERATED_MODELS.values())
     saved_mb = sum(max(0.0, float(i.get("raw_mb", 0.0)) - float(i.get("packed_mb", 0.0))) for i in items)
     return {
-        "engine": "nexus-simple v0.4.0 Universal Neural Accelerator",
+        "engine": "nexus-simple v0.5.0 Universal Neural Accelerator",
         "accelerated_count": len(items),
         "memory_saved_mb": round(saved_mb, 2),
         "models": items,

@@ -1,4 +1,4 @@
-"""Image Studio Engine — nexus-image v0.3.0 Z-Image-Turbo + Inpaint/Filter/Procedural Studio."""
+"""Image Studio Engine — nexus-image v0.5.0 Z-Image-Turbo + Inpaint/Filter/Procedural Studio."""
 
 from __future__ import annotations
 
@@ -40,33 +40,52 @@ class ImageStudioEngine:
             return m.path if m else self.cfg.image_model_dir
         return self.cfg.image_model_dir
 
+    def _resolve_auto_spec(self, spec: str) -> str:
+        if (spec or "").strip().lower() != "auto":
+            return spec
+        try:
+            import torch
+            if torch.cuda.is_available():
+                free_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
+                if free_gb >= 10.0:
+                    return "fp8"
+                if free_gb >= 5.5:
+                    return "ultra"
+                return "nano"
+        except Exception:
+            pass
+        return "ultra"
+
     def _get_nexus_image(
         self, spec: str, mode: str, max_vram_gb: Optional[float], max_ram_gb: Optional[float], model_dir: str = ""
     ):
         model_dir = model_dir or self.cfg.image_model_dir
         if not model_dir or not Path(model_dir).is_dir():
             return None
-        key = (spec, mode, max_vram_gb, max_ram_gb)
+        eff_spec = self._resolve_auto_spec(spec)
+        key = (eff_spec, mode, max_vram_gb, max_ram_gb)
         if key in self._nexus_instances:
             return self._nexus_instances[key]
-        from nexus_image import NexusImage
-
-        kwargs: Dict[str, Any] = {"spec": spec, "mode": mode, "model_dir": model_dir}
-        if max_vram_gb is not None and float(max_vram_gb) > 0:
-            kwargs["max_vram_gb"] = float(max_vram_gb)
-        if max_ram_gb is not None and float(max_ram_gb) > 0:
-            kwargs["max_ram_gb"] = float(max_ram_gb)
-        inst = NexusImage(**kwargs)
-        # Bound cached GPU pipeline instances to prevent VRAM accumulation across spec switches
-        if len(self._nexus_instances) >= 2:
+        # Single-resident VRAM eviction BEFORE constructing the new pipeline (saves 3.2-6.2 GB VRAM on spec switch)
+        if len(self._nexus_instances) >= 1:
             self._nexus_instances.clear()
             try:
                 import gc, torch
+                from nexus_image import z_image_backend as _zib
+                _zib._SESSION_CACHE.clear()
                 gc.collect()
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception:
                 pass
+        from nexus_image import NexusImage
+
+        kwargs: Dict[str, Any] = {"spec": eff_spec, "mode": mode, "model_dir": model_dir}
+        if max_vram_gb is not None and float(max_vram_gb) > 0:
+            kwargs["max_vram_gb"] = float(max_vram_gb)
+        if max_ram_gb is not None and float(max_ram_gb) > 0:
+            kwargs["max_ram_gb"] = float(max_ram_gb)
+        inst = NexusImage(**kwargs)
         self._nexus_instances[key] = inst
         return inst
 

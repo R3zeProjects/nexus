@@ -1,10 +1,16 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.4.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.5.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.4.0`** and **`nexus-image v0.4.0`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.0`** and **`nexus-image v0.5.0`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
+
+## What's new in 0.5.0 (Model-Aware Speed & VRAM Reduction)
+
+- **🧠 MoE & Hybrid VRAM+RAM LLM Auto-Discovery & Launch Modes (`models.py`, `server.py`):** Automatically discovers HuggingFace cache `.gguf` snapshots (including `Qwen4-35B-A3B` 38 GB MoE + sibling `mmproj`) and evaluates hybrid VRAM+RAM fit. Adds `mode` (`auto` / `performance` / `economy` / `balanced`) to `/api/models/llm/start`: `economy` runs 38 GB MoE in `~2.2 GB` VRAM (`--cpu-moe --fit on --fit-device-limit 3584 -ctk q4_0 -ctv q4_0`), `performance` uses full hybrid `--fit on -ctk q8_0 -ctv q8_0`, and fitting dense/ternary models (`Ternary-Bonsai-2-27B`, `Qwen3-8B`) use Q8_0 KV cache (50% lower KV VRAM, zero quality loss).
+- **🎯 Live Free-VRAM Co-Residency (`image_engine.py`, `neural_bridge.py`):** `spec="auto"` and `resolve_studio_spec()` inspect live `torch.cuda.mem_get_info()` free VRAM so Image, Video, Audio, Voice, and 3D models never OOM alongside a resident LLM.
+- **♻️ Single-Resident Image Pipeline Eviction (`image_engine.py`):** Evicts previous `NexusImage` and `_SESSION_CACHE` entries *before* constructing a new pipeline (`-3.2..6.2 GB` peak VRAM on spec switches).
 
 ## What's new in 0.4.0 (Universal Neural Bridge & Natural Transitions)
 

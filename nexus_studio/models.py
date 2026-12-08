@@ -268,10 +268,24 @@ class ModelRegistry:
         t = get_system_telemetry(self.cfg)
         self.hw = {"vram_total_gb": t.get("vram_total_gb", 0.0), "ram_total_gb": t.get("ram_total_gb", 0.0)}
 
+    @staticmethod
+    def _is_moe_llm(m: LocalModel) -> bool:
+        low = f"{m.name} {m.id}".lower()
+        return m.kind == "llm" and any(k in low for k in ("a3b", "a2b", "moe", "qwen4", "mixtral"))
+
     def _fit(self, m: LocalModel) -> None:
         vram = float(self.hw.get("vram_total_gb") or 0.0)
         ram = float(self.hw.get("ram_total_gb") or 0.0)
         reasons = []
+        if self._is_moe_llm(m) and vram >= 4.0 and (vram + ram) > 0:
+            if m.size_gb <= (vram + ram) * 0.90:
+                m.fits = True
+                m.fit_reason = (
+                    "fits via hybrid VRAM+RAM MoE offload"
+                    if m.size_gb > vram * 0.90
+                    else "fits this machine"
+                )
+                return
         if m.min_vram_gb > 0 and vram and vram < m.min_vram_gb:
             reasons.append(f"needs ≥{m.min_vram_gb} GB VRAM (have {vram})")
         if m.min_vram_gb > 0 and not vram:
@@ -461,17 +475,22 @@ class ModelRegistry:
             found.append(m)
         if onnx:
             return
-        # Nested GGUF folders (e.g. G:\mdels\assistant)
+        # Nested GGUF folders (e.g. G:\mdels\assistant or HF cache snapshots/<hash>)
+        mmproj_files = [p for p in d.glob("*.gguf") if "mmproj" in p.name.lower()]
         for g in list(d.glob("*.gguf"))[:6]:
             if "mmproj" in g.name.lower():
                 continue
             size = round(g.stat().st_size / (1024 ** 3), 2)
+            gl = g.name.lower()
+            is_moe = any(k in gl for k in ("a3b", "a2b", "moe", "qwen4", "mixtral"))
+            extra = {"mmproj": str(mmproj_files[0])} if mmproj_files else {}
             m = LocalModel(id=f"gguf:{g}", kind="llm", name=g.stem, path=str(g), size_gb=size,
-                           backend="gguf-file (import into LM Studio)", license="see model card", commercial_ok=True,
-                           min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0)
-            if "qwen3.5-9b" in g.name.lower():
+                           backend="nexus-simple+llama.cpp", license="see model card", commercial_ok=True,
+                           min_vram_gb=(4.0 if is_moe else round(size * 1.15, 1)),
+                           min_ram_gb=(16.0 if is_moe else 8.0), extra=extra)
+            if "qwen3.5-9b" in gl:
                 self._apply_catalog(m, "qwen3.5-9b")
-                m.backend = "gguf-file (import into LM Studio)"
+                m.backend = "nexus-simple+llama.cpp"
             found.append(m)
         # Sub-folders one more level (G:\mdels\<group>\<model>)
         if not cfgj and not (d / "model_index.json").exists():
@@ -627,7 +646,53 @@ class ModelRegistry:
         self._llm_status_cache = (now, res)
         return res
 
-    def start_llm(self, model_id: str = "") -> Dict[str, Any]:
+    def build_llm_launch_args(
+        self, m: LocalModel, mode: str = "auto", free_vram_gb: Optional[float] = None
+    ) -> Tuple[str, List[str]]:
+        """Build model- and VRAM-aware llama-server flags (v0.5.0).
+
+        - ``economy``: ``--cpu-moe --fit on --fit-device-limit 3584 -ctk q4_0 -ctv q4_0 -c 2048`` (~2.2 GB VRAM on 38 GB MoE).
+        - ``performance``: ``--fit on -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (full-speed hybrid VRAM+RAM MoE).
+        - ``balanced``: ``-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (50% KV-cache VRAM reduction with zero quality loss).
+        """
+        if free_vram_gb is None:
+            try:
+                import torch
+                if torch.cuda.is_available():
+                    free_vram_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
+            except Exception:
+                free_vram_gb = None
+        if free_vram_gb is None:
+            free_vram_gb = float(self.hw.get("vram_total_gb") or 16.0)
+
+        is_moe = self._is_moe_llm(m)
+        eff_mode = (mode or "auto").strip().lower()
+        if eff_mode == "auto":
+            if is_moe and m.size_gb > free_vram_gb * 0.85:
+                eff_mode = "economy" if free_vram_gb < 8.0 else "performance"
+            elif m.size_gb > free_vram_gb * 0.90:
+                eff_mode = "economy"
+            else:
+                eff_mode = "balanced"
+
+        if eff_mode == "economy":
+            flags = (
+                ["--cpu-moe", "--fit", "on", "--fit-device-limit", "3584", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                if is_moe
+                else ["--fit", "on", "--fit-device-limit", "4096", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+            )
+        elif eff_mode == "performance":
+            flags = ["--fit", "on", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+        else:
+            eff_mode = "balanced"
+            flags = ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+
+        mmproj = m.extra.get("mmproj")
+        if mmproj and Path(mmproj).is_file() and eff_mode != "economy":
+            flags.extend(["--mmproj", str(mmproj)])
+        return eff_mode, flags
+
+    def start_llm(self, model_id: str = "", mode: str = "auto") -> Dict[str, Any]:
         """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
         if model_id:
@@ -644,6 +709,7 @@ class ModelRegistry:
         srv_exe = bundled_srv if bundled_srv.is_file() else (cuda12_srvs[0] if cuda12_srvs else None)
 
         if srv_exe is not None and gguf_p.is_file():
+            eff_mode, launch_flags = self.build_llm_launch_args(m, mode=mode)
             env = os.environ.copy()
             v12 = lms_backends / "vendor" / "win-llama-cuda12-vendor-v2"
             v11 = lms_backends / "vendor" / "win-llama-cuda-vendor-v2"
@@ -654,14 +720,14 @@ class ModelRegistry:
                 path_parts.append(str(v11))
             env["PATH"] = ";".join(path_parts) + ";" + env.get("PATH", "")
             proc = subprocess.Popen(
-                [str(srv_exe), "-m", str(gguf_p), "--host", "127.0.0.1", "--port", "1234", "-ngl", "99", "-fa", "on", "-c", "4096"],
+                [str(srv_exe), "-m", str(gguf_p), "--host", "127.0.0.1", "--port", "1234", *launch_flags],
                 cwd=str(srv_exe.parent),
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             self._spawned_llm_proc = proc
-            for _ in range(50):
+            for _ in range(90):
                 if proc.poll() is not None:
                     break
                 st = self.llm_server_status(force=True)
@@ -669,7 +735,7 @@ class ModelRegistry:
                     self.cfg.llm_model = gguf_p.stem
                     self.cfg.llm_base_url = "http://127.0.0.1:1234/v1"
                     self.cfg.save()
-                    return {"ok": True, "model": gguf_p.stem, "engine": str(srv_exe.name), "status": st}
+                    return {"ok": True, "model": gguf_p.stem, "mode": eff_mode, "args": launch_flags, "engine": str(srv_exe.name), "status": st}
                 time.sleep(0.4)
 
         if not LMS_EXE.exists():

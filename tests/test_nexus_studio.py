@@ -397,7 +397,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.engines.video_engine import temporal_cosine_dissolve
         from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
 
-        self.assertEqual(__version__, "0.4.0")
+        self.assertEqual(__version__, "0.5.0")
 
         # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
         class _DummyBackbone(nn.Module):
@@ -471,6 +471,55 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         r_lap = float(np.linalg.norm(v_lap, axis=1).mean())
         r_tau = float(np.linalg.norm(v_tau, axis=1).mean())
         self.assertLess(abs(r_tau - r_orig), abs(r_lap - r_orig) * 0.25)
+
+    def test_20_v050_model_aware_speed_and_vram(self) -> None:
+        from nexus_studio import __version__
+        from nexus_studio.models import LocalModel
+        from nexus_studio.neural_bridge import resolve_studio_spec
+
+        self.assertEqual(__version__, "0.5.0")
+        reg = self.server.studio_ctx.registry
+        reg.hw = {"vram_total_gb": 16.0, "ram_total_gb": 32.0}
+
+        # 1. Oversized 38 GB MoE (e.g. Qwen4-35B-A3B) fits via hybrid VRAM+RAM offload
+        moe = LocalModel(
+            id="gguf:qwen4-35b-a3b", kind="llm", name="Qwen4-35B-A3B-Uncensored-i1-Q5_K_M",
+            path="Qwen4-35B-A3B.gguf", size_gb=38.07, backend="nexus-simple+llama.cpp",
+            min_vram_gb=4.0, min_ram_gb=16.0,
+        )
+        reg._fit(moe)
+        self.assertTrue(moe.fits)
+        self.assertIn("hybrid", moe.fit_reason)
+
+        # 2. Launch flags: economy vs performance vs balanced
+        m_eco, args_eco = reg.build_llm_launch_args(moe, mode="economy", free_vram_gb=15.0)
+        self.assertEqual(m_eco, "economy")
+        self.assertIn("--cpu-moe", args_eco)
+        self.assertIn("q4_0", args_eco)
+
+        m_perf, args_perf = reg.build_llm_launch_args(moe, mode="auto", free_vram_gb=15.0)
+        self.assertEqual(m_perf, "performance")
+        self.assertIn("--fit", args_perf)
+        self.assertIn("q8_0", args_perf)
+
+        m_co, args_co = reg.build_llm_launch_args(moe, mode="auto", free_vram_gb=6.0)
+        self.assertEqual(m_co, "economy")
+        self.assertIn("--cpu-moe", args_co)
+
+        dense = LocalModel(
+            id="lms:bonsai-27b", kind="llm", name="Ternary-Bonsai-2-27B-PQ2_0",
+            path="bonsai.gguf", size_gb=6.71, backend="nexus-simple+lmstudio",
+        )
+        m_bal, args_bal = reg.build_llm_launch_args(dense, mode="auto", free_vram_gb=15.0)
+        self.assertEqual(m_bal, "balanced")
+        self.assertIn("-ngl", args_bal)
+        self.assertIn("q8_0", args_bal)
+
+        # 3. Free-VRAM-aware resolve_studio_spec steps down to nano:hq when < 5 GB free
+        spec_tight = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=3.2)
+        self.assertEqual(spec_tight, "nano:hq")
+        spec_roomy = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=12.0)
+        self.assertTrue(spec_roomy.endswith(":hq") or spec_roomy in ("fp8", "max_speed"))
 
 
 if __name__ == "__main__":
