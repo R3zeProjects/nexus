@@ -78,6 +78,14 @@ window.StudioAudio = (() => {
         </div>
         <button class="btn-secondary" id="aud-mix-btn" style="width:100%;margin-top:6px;">🎚 Mix Current + Track B</button>
       </div>
+      <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
+        <div class="field-label" style="margin-top:0">🔬 PHYSICS MODAL SYNTH (R&amp;D v2)</div>
+        <div class="grid-2">
+          <div><label class="field-label">Modes (4..32)</label><input type="number" id="mod-modes" value="16" min="4" max="32" /></div>
+          <div><label class="field-label">Duration (s)</label><input type="number" id="mod-dur" value="3.0" step="0.5" min="0.5" max="15" /></div>
+        </div>
+        <button class="btn-secondary" id="aud-modal-btn" style="width:100%;margin-top:6px;">🔬 Synthesize Modal String+Drum</button>
+      </div>
     `;
 
     document.getElementById("atab-music").onclick = () => { subMode = "music"; render({ sbTitle, sbActions, sbContent, stage }); };
@@ -194,6 +202,21 @@ window.StudioAudio = (() => {
       } finally {
         btn.disabled = false;
       }
+    };
+
+    document.getElementById("aud-modal-btn").onclick = async () => {
+      try {
+        const res = await app.api("/api/audio/modal", {
+          method: "POST",
+          body: JSON.stringify({
+            modes: Number(document.getElementById("mod-modes").value),
+            duration_s: Number(document.getElementById("mod-dur").value),
+          }),
+        });
+        currentAsset = res.asset;
+        app.toast(`Modal physics audio ready (${res.asset.meta.fundamental_hz} Hz · ${res.asset.meta.modes} modes)`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) { app.handleError(err); }
     };
 
     document.getElementById("aud-mix-btn").onclick = async () => {

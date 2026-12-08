@@ -291,7 +291,7 @@ window.Studio3D = (() => {
     document.getElementById("m3d-val-btn").onclick = async () => {
       if (!currentAsset) return app.toast("Create a 3D mesh first", "err");
       const v = await app.api("/api/3d/validate", { method: "POST", body: JSON.stringify({ asset_id: currentAsset.id }) });
-      app.toast(`Mesh: ${v.triangles} tris | ${v.bounds_m.x}x${v.bounds_m.y}x${v.bounds_m.z}m | watertight=${v.watertight} | non-manifold=${v.non_manifold_edges}`, v.non_manifold_edges === 0 ? "ok" : "err");
+      app.toast(`Mesh: ${v.triangles} tris | Euler χ=${v.euler_characteristic} | ${v.bounds_m.x}x${v.bounds_m.y}x${v.bounds_m.z}m | watertight=${v.watertight} | orient_conflict=${v.orientation_conflict}`, v.non_manifold_edges === 0 ? "ok" : "err");
     };
     document.getElementById("m3d-lod-btn").onclick = async () => {
       if (!currentAsset) return app.toast("Create a 3D mesh first", "err");
