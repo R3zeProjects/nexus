@@ -1001,6 +1001,27 @@ def _quantize_rows(
     return packed, scale.squeeze(-1).to(torch.float16), w_min.squeeze(-1).to(torch.float16), orig_cols, gs
 
 
+_NF3_TRITON_STATE: list = [None]
+
+
+def _nf3_triton_ok() -> bool:
+    """True when the optional fused Triton NF3 dequant kernel is importable (cached; set NEXUS_NO_TRITON=1 to disable)."""
+    st = _NF3_TRITON_STATE[0]
+    if st is None:
+        import os
+
+        st = False
+        if os.environ.get("NEXUS_NO_TRITON", "") != "1":
+            try:
+                from . import triton_dequant as _td
+
+                st = bool(_td.HAS_TRITON)
+            except Exception:  # pragma: no cover
+                st = False
+        _NF3_TRITON_STATE[0] = st
+    return st
+
+
 def _dequantize_rows(
     packed: torch.Tensor,
     scale: torch.Tensor,
@@ -1044,6 +1065,18 @@ def _dequantize_rows(
         return out if work_dt == dtype else out.to(dtype)
     if bits == 3:
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
+        if (
+            packed.is_cuda
+            and work_dt == dtype
+            and packed.is_contiguous()
+            and _nf3_triton_ok()
+        ):
+            from . import triton_dequant as _td
+
+            lv = _get_nf3_table(packed.device, work_dt)
+            s_t = scale if (scale.dtype == work_dt and scale.is_contiguous()) else scale.to(work_dt).contiguous()
+            out = _td.nf3_dequant(packed, s_t, lv, rows, padded_cols, group_size, work_dt)
+            return out if padded_cols == orig_cols else out[:, :orig_cols]
         quad_lut = _get_nf3_quad_lut(packed.device, work_dt)
         b = packed.view(rows, -1, 3).to(torch.int16)
         lo = b[..., 0] | ((b[..., 1] & 0x0F) << 8)
