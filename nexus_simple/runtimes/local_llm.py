@@ -433,6 +433,7 @@ class LocalLLMClient:
             payload["reasoning_effort"] = effort
         if stream:
             payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
 
         # Optional modern generation parameters (sent only when explicitly set)
         eff_top_p = self.cfg.top_p if top_p is None else top_p
@@ -647,7 +648,8 @@ class LocalLLMClient:
             reasoning_tokens = _estimate_tokens(thinking)
         if not completion_tokens:
             completion_tokens = _estimate_tokens(thinking) + _estimate_tokens(answer)
-        tps = round((completion_tokens / (wall_ms / 1000.0)), 1) if completion_tokens and wall_ms > 0 else 0.0
+        decode_ms = (wall_ms - ttft_ms) if (ttft_ms > 0.0 and wall_ms > ttft_ms + 5.0 and completion_tokens > 1) else wall_ms
+        tps = round((completion_tokens / (decode_ms / 1000.0)), 1) if completion_tokens and decode_ms > 0 else 0.0
 
         return LocalLLMReply(
             text=answer,
