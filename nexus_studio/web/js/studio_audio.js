@@ -68,15 +68,18 @@ window.StudioAudio = (() => {
         <button class="btn-secondary" id="aud-apply-fx" style="width:100%;margin-top:8px;">Apply Audio FX</button>
       </div>
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
-        <div class="field-label" style="margin-top:0">🎚 2-TRACK MIXER &amp; LOOP SEAM</div>
+        <div class="field-label" style="margin-top:0">🎚 MIXER &amp; SEAMLESS STITCHER</div>
         <select id="mix-b">
           ${tracks.map((t) => `<option value="${t.id}">${app.escapeHtml(t.title)}</option>`).join("") || "<option value=''>Generate 2+ tracks</option>"}
         </select>
         <div class="grid-2" style="margin-top:4px">
           <div><label class="field-label">Track B (dB)</label><input type="number" id="mix-gb" value="-6" min="-30" max="6" /></div>
-          <div><label class="field-label">Loop Xfade (s)</label><input type="number" id="mix-xf" value="0" step="0.1" min="0" max="2" /></div>
+          <div><label class="field-label">Transition (s)</label><input type="number" id="mix-xf" value="0.35" step="0.05" min="0" max="3" /></div>
         </div>
-        <button class="btn-secondary" id="aud-mix-btn" style="width:100%;margin-top:6px;">🎚 Mix Current + Track B</button>
+        <div class="grid-2" style="margin-top:6px">
+          <button class="btn-secondary" id="aud-mix-btn">🎚 Parallel Mix</button>
+          <button class="btn-secondary" id="aud-stitch-btn">🔗 Smooth Stitch</button>
+        </div>
       </div>
       <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
         <div class="field-label" style="margin-top:0">🔬 PHYSICS MODAL SYNTH (R&amp;D v2)</div>
@@ -95,6 +98,19 @@ window.StudioAudio = (() => {
     const ctrl = document.getElementById("audio-controls");
     if (subMode === "music") {
       ctrl.innerHTML = `
+        <label class="field-label">Music Engine Mode</label>
+        <select id="aud-gen-mode">
+          <option value="neural_music" selected>Neural Music (MusicGen / ACE-Step · Model Required)</option>
+          <option value="procedural_synth">Procedural Studio Synth (Instant · No Model)</option>
+          <option value="modal_physics">Modal Physics String+Drum (R&amp;D v2)</option>
+        </select>
+        <label class="field-label">Nexus Compression Spec</label>
+        <select id="aud-spec">
+          <option value="ultra:hq" selected>ultra:hq (3-bit + FP16 Outliers · Low VRAM)</option>
+          <option value="fp8">fp8 (8-bit Ada FP8 · Max Fidelity)</option>
+          <option value="nano">nano (&lt;=4 GB Stream + FP16 Outliers)</option>
+          <option value="eco:hq">eco:hq (4-bit NF4 + FP16 Outliers)</option>
+        </select>
         <label class="field-label">Track Description</label>
         <input type="text" id="aud-prompt" value="Midnight cyberpunk synthwave groove" />
         <div class="grid-2">
@@ -105,7 +121,7 @@ window.StudioAudio = (() => {
           <div><label class="field-label">BPM</label><input type="number" id="aud-bpm" value="112" min="60" max="170" /></div>
           <div><label class="field-label">Duration (s)</label><input type="number" id="aud-dur" value="8" min="2" max="30" /></div>
         </div>
-        <button class="btn-primary" id="aud-gen-btn" style="width:100%;margin-top:10px;">🎹 Synthesize Track (WAV)</button>
+        <button class="btn-primary" id="aud-gen-btn" style="width:100%;margin-top:10px;">🎹 Generate Music (WAV)</button>
       `;
     } else if (subMode === "sfx") {
       ctrl.innerHTML = `
@@ -170,6 +186,8 @@ window.StudioAudio = (() => {
           res = await app.api("/api/audio/music", {
             method: "POST",
             body: JSON.stringify({
+              generation_mode: document.getElementById("aud-gen-mode").value,
+              spec: document.getElementById("aud-spec").value,
               prompt: document.getElementById("aud-prompt").value,
               mood: document.getElementById("aud-mood").value,
               key: document.getElementById("aud-key").value,
@@ -198,7 +216,7 @@ window.StudioAudio = (() => {
         app.toast(`Audio generated: ${res.asset.title}`, "ok");
         render({ sbTitle, sbActions, sbContent, stage });
       } catch (err) {
-        app.toast(err.message, "err");
+        app.handleError ? app.handleError(err) : app.toast(err.message, "err");
       } finally {
         btn.disabled = false;
       }
@@ -234,6 +252,24 @@ window.StudioAudio = (() => {
         });
         currentAsset = res.asset;
         app.toast(`Mixed track ready (${res.asset.meta.duration_s}s)`, "ok");
+        render({ sbTitle, sbActions, sbContent, stage });
+      } catch (err) { app.handleError(err); }
+    };
+
+    document.getElementById("aud-stitch-btn").onclick = async () => {
+      const idB = document.getElementById("mix-b").value;
+      if (!currentAsset || !idB) return app.toast("Select two tracks to stitch", "err");
+      try {
+        const res = await app.api("/api/audio/stitch", {
+          method: "POST",
+          body: JSON.stringify({
+            asset_a_id: currentAsset.id,
+            asset_b_id: idB,
+            crossfade_s: Number(document.getElementById("mix-xf").value),
+          }),
+        });
+        currentAsset = res.asset;
+        app.toast(`Seamlessly stitched (${res.asset.meta.duration_s}s · equal-power cosine)`, "ok");
         render({ sbTitle, sbActions, sbContent, stage });
       } catch (err) { app.handleError(err); }
     };

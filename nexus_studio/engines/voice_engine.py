@@ -27,8 +27,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..config import StudioConfig
+from ..neural_bridge import accelerate_studio_model
 from .asset_store import AssetStore
-from .audio_engine import SR, _read_wav, _write_stereo_wav
+from .audio_engine import SR, _read_wav, _write_stereo_wav, equal_power_crossfade
 
 # ======================================================================================
 # DSP primitives (numpy / scipy only)
@@ -178,6 +179,69 @@ def whisperize(x: np.ndarray) -> np.ndarray:
 
 def soft_clip(x: np.ndarray, drive: float = 2.0) -> np.ndarray:
     return (np.tanh(x * drive) / np.tanh(drive)).astype(np.float32)
+
+
+def _studio_room_tone(n: int, sr: int = SR, seed: int = 19, level: float = 0.00065) -> np.ndarray:
+    """Warm -64 dBFS pink-filtered studio room tone preventing unnatural dead-digital silence dropouts."""
+    if n <= 0:
+        return np.zeros(0, dtype=np.float32)
+    rng = np.random.default_rng(seed)
+    white = rng.normal(0.0, 1.0, n).astype(np.float32)
+    # 1-pole low-pass warmth (~900 Hz corner) + smooth raised-cosine boundaries
+    k = np.exp(-np.linspace(0.0, 4.0, 32, dtype=np.float32))
+    k /= float(np.sum(k))
+    pink = np.convolve(white, k, mode="same").astype(np.float32)
+    peak = max(float(np.max(np.abs(pink))), 1e-6)
+    tone = (pink / peak) * float(level)
+    edge = min(256, n // 4)
+    if edge >= 4:
+        u = np.linspace(0.0, 1.0, edge, dtype=np.float32)
+        c1 = 0.5 * (1.0 - np.cos(np.pi * u))
+        tone[:edge] *= c1
+        tone[-edge:] *= c1[::-1]
+    return tone
+
+
+def _lookahead_sidechain_duck(
+    voice: np.ndarray,
+    sr: int = SR,
+    *,
+    duck_db: float = -12.0,
+    attack_ms: float = 16.0,
+    release_ms: float = 220.0,
+    lookahead_ms: float = 22.0,
+) -> np.ndarray:
+    """Asymmetric lookahead studio sidechain envelope follower (fast attack before speech, smooth musical release)."""
+    n = len(voice)
+    if n == 0:
+        return np.ones(0, dtype=np.float32)
+    la = max(0, min(n - 1, int(sr * lookahead_ms / 1000.0)))
+    det = np.abs(voice).astype(np.float32)
+    if la > 0:
+        det = np.concatenate([det[la:], np.zeros(la, dtype=np.float32)])
+    # Hop-downsampled follower (1 ms steps) for sub-millisecond Python execution on long scripts
+    hop = max(1, sr // 1000)
+    n_frames = int(math.ceil(n / hop))
+    pad_len = n_frames * hop - n
+    det_f = (np.pad(det, (0, pad_len)) if pad_len else det).reshape(n_frames, hop).max(axis=1)
+
+    att_c = math.exp(-1.0 / max(1.0, attack_ms))
+    rel_c = math.exp(-1.0 / max(1.0, release_ms))
+    env_f = np.empty(n_frames, dtype=np.float32)
+    cur = 0.0
+    for i in range(n_frames):
+        x_i = float(det_f[i])
+        if x_i > cur:
+            cur = att_c * cur + (1.0 - att_c) * x_i
+        else:
+            cur = rel_c * cur + (1.0 - rel_c) * x_i
+        env_f[i] = cur
+
+    env = np.interp(np.linspace(0, n_frames - 1, n), np.arange(n_frames), env_f).astype(np.float32)
+    min_gain = 10.0 ** (float(duck_db) / 20.0)
+    act = np.clip((env - 0.008) / 0.055, 0.0, 1.0)
+    smooth_act = 0.5 * (1.0 - np.cos(np.pi * act))
+    return (1.0 - (1.0 - min_gain) * smooth_act).astype(np.float32)
 
 
 VOICE_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -388,8 +452,9 @@ class VoiceStudioEngine:
             proc = AutoProcessor.from_pretrained(path)
             device = "cuda" if torch.cuda.is_available() else "cpu"
             dtype = torch.float16 if device == "cuda" else torch.float32
-            model = BarkModel.from_pretrained(path, torch_dtype=dtype).to(device).eval()
-            self._tts_cache[path] = (proc, model, device)
+            model = BarkModel.from_pretrained(path, torch_dtype=dtype).eval()
+            model, info = accelerate_studio_model(model, self.cfg, modality="voice", model_id=f"bark:{Path(path).name}", device=device)
+            self._tts_cache[path] = (proc, model, info["device"])
         proc, model, device = self._tts_cache[path]
         kwargs: Dict[str, Any] = {"return_tensors": "pt"}
         if voice_preset:
@@ -407,10 +472,11 @@ class VoiceStudioEngine:
         if path not in self._tts_cache:
             tok = AutoTokenizer.from_pretrained(path)
             model = VitsModel.from_pretrained(path).eval()
-            self._tts_cache[path] = (tok, model)
-        tok, model = self._tts_cache[path]
+            model, info = accelerate_studio_model(model, self.cfg, modality="voice", model_id=f"vits:{Path(path).name}")
+            self._tts_cache[path] = (tok, model, info["device"])
+        tok, model, dev = self._tts_cache[path]
         model.speaking_rate = float(speed)
-        inputs = tok(text, return_tensors="pt")
+        inputs = tok(text, return_tensors="pt").to(dev)
         if inputs["input_ids"].shape[-1] == 0:
             return np.zeros(1, dtype=np.float32), model.config.sampling_rate
         with torch.inference_mode():
@@ -547,22 +613,34 @@ class VoiceStudioEngine:
             return voice_objs[vid], cfg_s
 
         rng = np.random.default_rng(11)
-        pieces: List[np.ndarray] = []
-        cursor = 0.0
+        crossfade_ms = max(0, min(120, int(params.get("crossfade_ms", 24))))
+        xf_samples = int(SR * crossfade_ms / 1000.0)
+        natural_room = bool(params.get("natural_room_tone", True))
+        voice_track = np.zeros(0, dtype=np.float32)
         subs: List[Tuple[float, float, str]] = []
         neural_used = set()
-        for s in segs:
+
+        def _append_piece(seg_wav: np.ndarray) -> Tuple[float, float]:
+            nonlocal voice_track
+            if len(voice_track) == 0:
+                voice_track = seg_wav.astype(np.float32)
+                return 0.0, len(voice_track) / SR
+            eff_xf = min(xf_samples, len(voice_track) // 2, len(seg_wav) // 2)
+            start_t = (len(voice_track) - eff_xf) / SR
+            voice_track = equal_power_crossfade(voice_track, seg_wav, eff_xf)
+            return start_t, len(voice_track) / SR
+
+        for seg_idx, s in enumerate(segs):
             if s.type == "pause":
                 n = int(SR * s.ms / 1000)
-                pieces.append(np.zeros(n, dtype=np.float32))
-                cursor += n / SR
+                pause_wav = _studio_room_tone(n, SR, seed=19 + seg_idx) if natural_room else np.zeros(n, dtype=np.float32)
+                _append_piece(pause_wav)
                 continue
             if s.type == "breath":
                 n = int(SR * s.ms / 1000)
-                br = rng.normal(0, 0.012, n).astype(np.float32)
-                br = bandpass(br, 900, 5000) * np.hanning(n).astype(np.float32) * 2.2
-                pieces.append(br)
-                cursor += n / SR
+                br = rng.normal(0, 0.011, n).astype(np.float32)
+                br = bandpass(br, 850, 4600) * np.hanning(n).astype(np.float32) * 2.0
+                _append_piece(br)
                 continue
             voice, spk_cfg = voice_for(s.speaker)
             spd = global_speed * s.speed * float(spk_cfg.get("speed", 1.0))
@@ -574,41 +652,44 @@ class VoiceStudioEngine:
             g = s.gain_db + float(spk_cfg.get("gain_db", 0.0))
             if abs(g) > 0.01:
                 wav = wav * (10 ** (g / 20.0))
-            # trim leading/trailing silence of the TTS output for tight, controllable pauses
-            nz = np.where(np.abs(wav) > 0.01)[0]
+            # Trim excess silence while keeping natural consonant pre-onset & vowel decay tail
+            nz = np.where(np.abs(wav) > 0.008)[0]
             if len(nz):
-                wav = wav[max(0, nz[0] - 200): min(len(wav), nz[-1] + 600)]
-            fade = min(220, len(wav) // 4)
-            if fade > 0:
-                wav[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
-                wav[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-            start = cursor
-            pieces.append(wav.astype(np.float32))
-            cursor += len(wav) / SR
+                wav = wav[max(0, nz[0] - int(0.014 * SR)): min(len(wav), nz[-1] + int(0.035 * SR))]
+            fade = min(int(0.018 * SR), len(wav) // 4)
+            if fade >= 4:
+                u_f = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                c1 = 0.5 * (1.0 - np.cos(np.pi * u_f))
+                wav[:fade] *= c1
+                wav[-fade:] *= c1[::-1]
+            start, end = _append_piece(wav.astype(np.float32))
             label = f"{s.speaker}: {s.text}" if len(speaker_map) > 1 or s.speaker != "Narrator" else s.text
-            subs.append((start, cursor, label))
+            subs.append((round(start, 3), round(end, 3), label))
 
-        voice_track = np.concatenate(pieces) if pieces else np.zeros(SR, dtype=np.float32)
+        if len(voice_track) == 0:
+            voice_track = np.zeros(SR, dtype=np.float32)
         peak = float(np.max(np.abs(voice_track))) or 1.0
         voice_track = voice_track * (0.89 / peak)
         left = voice_track.copy()
         right = voice_track.copy()
 
-        # Optional music bed with sidechain ducking
+        # Optional music bed with asymmetric lookahead studio sidechain ducking
         bg_id = params.get("bg_asset_id") or ""
         if bg_id:
             p = self.assets.resolve_path(bg_id)
             if p:
                 bl, br_, bsr = _read_wav(p)
                 bl, br_ = resample(bl, bsr, SR), resample(br_, bsr, SR)
-                reps = int(math.ceil(len(voice_track) / max(1, len(bl))))
-                bl = np.tile(bl, reps)[: len(voice_track)]
-                br_ = np.tile(br_, reps)[: len(voice_track)]
-                env = np.abs(voice_track)
-                k = int(SR * 0.12)
-                env = np.convolve(env, np.ones(k, dtype=np.float32) / k, mode="same")
+                # Loop background bed with equal-power seam if shorter than voiceover
+                loop_xf = min(int(0.35 * SR), len(bl) // 4)
+                cur_bl, cur_br = bl, br_
+                while len(cur_bl) < len(voice_track) and len(bl) > 0:
+                    cur_bl = equal_power_crossfade(cur_bl, bl, loop_xf)
+                    cur_br = equal_power_crossfade(cur_br, br_, loop_xf)
+                bl = cur_bl[: len(voice_track)]
+                br_ = cur_br[: len(voice_track)]
                 duck_db = float(params.get("duck_db", -12.0))
-                duck = 1.0 - (1.0 - 10 ** (duck_db / 20.0)) * np.clip(env / 0.05, 0, 1)
+                duck = _lookahead_sidechain_duck(voice_track, SR, duck_db=duck_db)
                 bg_gain = 10 ** (float(params.get("bg_gain_db", -14.0)) / 20.0)
                 left = left + bl * duck * bg_gain
                 right = right + br_ * duck * bg_gain
@@ -707,8 +788,13 @@ class VoiceStudioEngine:
             import torch
 
             device = 0 if torch.cuda.is_available() else -1
-            self._stt_cache[model.path] = pipeline("automatic-speech-recognition", model=model.path, device=device,
-                                                   chunk_length_s=30)
+            asr_pipe = pipeline("automatic-speech-recognition", model=model.path, device=device, chunk_length_s=30)
+            if hasattr(asr_pipe, "model"):
+                accelerate_studio_model(
+                    asr_pipe.model, self.cfg, modality="voice", model_id=f"whisper:{model.name}",
+                    device="cuda:0" if device == 0 else "cpu",
+                )
+            self._stt_cache[model.path] = asr_pipe
         asr = self._stt_cache[model.path]
         gen_kwargs = {"task": "transcribe"}
         if params.get("language") and params["language"] != "auto":

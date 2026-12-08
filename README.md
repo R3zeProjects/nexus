@@ -1,12 +1,20 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.2.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.4.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.4.0`** and **`nexus-image v0.3.0`** with seamless **Local + Cloud** routing across all 9 studio modes.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.4.0`** and **`nexus-image v0.4.0`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
 
-## What's new in 0.2.0 (Total Studio Overhaul)
+## What's new in 0.4.0 (Universal Neural Bridge & Natural Transitions)
+
+- **⚡ Universal Multi-Modal Neural Bridge (`neural_bridge.py`):** Every loaded local neural model across **Video** (`Wan2.1`/`LTX-Video`/`CogVideoX`), **Audio/Music** (`MusicGen`/`ACE-Step`), **Voice** (`Bark`/`VITS`/`Whisper`), and **3D** (`Shap-E`/`DPT-MiDaS`) is automatically compressed and VRAM-governed via `nexus_simple.accelerate_neural_model` with salient-channel FP16 outlier protection (`:hq`).
+- **🎵 Neural Music & Equal-Power Crossfade Stitching (`audio_engine.py`):** Native `MusicGen` neural music generation (`generation_mode="neural_music"` default, strict `HTTP 409 model_required` gating), constant-power raised-cosine transitions ($\cos^2 + \sin^2 \equiv 1$), `/api/audio/stitch` sequential track stitcher, and soft-knee `-0.7 dBTP` studio mastering limiter.
+- **🎙 Natural Human Voiceover & Asymmetric Lookahead Ducking (`voice_engine.py`):** Replaces dead-digital zero pauses with `-64 dBFS` pink-filtered studio room tone, stitches speech segments with 24 ms equal-power raised-cosine transitions, and uses asymmetric `16 ms / 220 ms` lookahead sidechain ducking on background music.
+- **🎬 Smooth Temporal Cosine Video Dissolves & Quintic Motion (`video_engine.py`):** Multi-shot neural/storyboard $C^1$ raised-cosine optical dissolves (`temporal_cosine_dissolve`), $C^2$ quintic smootherstep camera trajectories ($6u^5 - 15u^4 + 10u^3$), and automatic MP4 audio muxing with smooth fade-out.
+- **🧊 Volume-Preserving Taubin 3D Fairing & Seamless Triplanar UVs (`model3d_engine.py`):** Replaces shrinkage-prone Laplacian smoothing with volume-preserving Taubin $\lambda/\mu$ fairing (`_taubin_smooth`) and smooth power-4 normal-weighted triplanar UV blending ($w = |n|^4 / \sum |n|^4$).
+
+## Previous Release Highlights (0.2.0 – 0.3.0)
 
 - **💬 Chat:** 5 built-in expert personas (Architect, Code Engineer, Prompt Director, QA, General) + 1-click `.md` transcript export + cross-modal handoff.
 - **</> Code:** Python AST & multi-language **Symbol Outline** (`ƒ`), jump-to-line, Plan (`PLAN.md`), Test Runner, Lint, Git, and Build/Deploy scaffolding.

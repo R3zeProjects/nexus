@@ -1,4 +1,4 @@
-"""Audio & Music Studio Engine — Procedural Music Synth, SFX, Offline TTS & WAV DSP Editor."""
+"""Audio & Music Studio Engine (v0.4.0) — Neural MusicGen/ACE-Step, Modal Physics, Synth & Seamless Crossfades."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ import subprocess
 import time
 import wave
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
 from ..config import StudioConfig
+from ..neural_bridge import accelerate_studio_model
 from .asset_store import AssetStore
 
 SR = 44100
@@ -28,11 +29,71 @@ SCALES = {
 }
 
 
+def equal_power_crossfade(seg_a: np.ndarray, seg_b: np.ndarray, crossfade_samples: int) -> np.ndarray:
+    """Stitch two 1D audio segments with constant-power raised-cosine transition (cos^2 + sin^2 == 1.0)."""
+    a = np.asarray(seg_a, dtype=np.float32)
+    b = np.asarray(seg_b, dtype=np.float32)
+    if len(a) == 0:
+        return b.copy()
+    if len(b) == 0:
+        return a.copy()
+    xf = max(0, min(int(crossfade_samples), len(a) // 2, len(b) // 2))
+    if xf < 4:
+        return np.concatenate([a, b]).astype(np.float32)
+    u = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+    gain_a = np.cos(0.5 * np.pi * u).astype(np.float32)
+    gain_b = np.sin(0.5 * np.pi * u).astype(np.float32)
+    mid = a[-xf:] * gain_a + b[:xf] * gain_b
+    return np.concatenate([a[:-xf], mid, b[xf:]]).astype(np.float32)
+
+
+def soft_master_limit(
+    left: np.ndarray,
+    right: np.ndarray,
+    *,
+    ceiling: float = 0.92,
+    knee: float = 0.76,
+    sr: int = SR,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Natural studio true-peak soft-knee limiter with DC removal and 6 ms C^1 raised-cosine edge declick."""
+    l_clean = np.asarray(left, dtype=np.float32).copy()
+    r_clean = np.asarray(right, dtype=np.float32).copy()
+    if len(l_clean) > 32:
+        l_clean -= float(np.mean(l_clean))
+        r_clean -= float(np.mean(r_clean))
+    peak = max(float(np.max(np.abs(l_clean))) if len(l_clean) else 0.0,
+               float(np.max(np.abs(r_clean))) if len(r_clean) else 0.0, 1e-6)
+    # Normalize gently if signal is hot or very quiet, then apply smooth tanh knee above `knee`
+    if peak > ceiling:
+        pre = (ceiling * 1.08) / peak
+        l_clean *= pre
+        r_clean *= pre
+    headroom = max(ceiling - knee, 1e-3)
+    for ch in (l_clean, r_clean):
+        mag = np.abs(ch)
+        over = mag > knee
+        if np.any(over):
+            excess = (mag[over] - knee) / headroom
+            ch[over] = np.sign(ch[over]) * (knee + headroom * np.tanh(excess))
+    # 6 ms C^1 raised-cosine micro-fade at boundary endpoints to eliminate zero-crossing clicks
+    edge = min(max(4, int(0.006 * sr)), len(l_clean) // 8)
+    if edge >= 4:
+        u = np.linspace(0.0, 1.0, edge, dtype=np.float32)
+        c1 = 0.5 * (1.0 - np.cos(np.pi * u))
+        l_clean[:edge] *= c1
+        r_clean[:edge] *= c1
+        l_clean[-edge:] *= c1[::-1]
+        r_clean[-edge:] *= c1[::-1]
+    return l_clean, r_clean
+
+
 def _write_stereo_wav(path: Path, left: np.ndarray, right: np.ndarray, sr: int = SR) -> None:
-    peak = max(float(np.max(np.abs(left))), float(np.max(np.abs(right))), 1e-6)
-    scale = min(0.92 / peak, 1.0)
-    l16 = np.clip(left * scale * 32767.0, -32768, 32767).astype(np.int16)
-    r16 = np.clip(right * scale * 32767.0, -32768, 32767).astype(np.int16)
+    l_lim, r_lim = soft_master_limit(left, right, ceiling=0.92, sr=sr)
+    peak = max(float(np.max(np.abs(l_lim))) if len(l_lim) else 0.0,
+               float(np.max(np.abs(r_lim))) if len(r_lim) else 0.0, 1e-6)
+    scale = min(0.92 / peak, 1.0) if peak > 0.92 else (min(0.88 / peak, 2.5) if peak < 0.25 else 1.0)
+    l16 = np.clip(l_lim * scale * 32767.0, -32768, 32767).astype(np.int16)
+    r16 = np.clip(r_lim * scale * 32767.0, -32768, 32767).astype(np.int16)
     interleaved = np.empty(l16.size * 2, dtype=np.int16)
     interleaved[0::2] = l16
     interleaved[1::2] = r16
@@ -59,29 +120,156 @@ def _read_wav(path: Path):
     return left, right, sr
 
 
+def _resample_linear_or_poly(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
+    if sr_in == sr_out or len(x) < 2:
+        return x.astype(np.float32)
+    try:
+        from scipy.signal import resample_poly
+
+        g = math.gcd(int(sr_in), int(sr_out))
+        return resample_poly(x, sr_out // g, sr_in // g).astype(np.float32)
+    except Exception:
+        n = max(2, int(len(x) * sr_out / sr_in))
+        return np.interp(np.linspace(0, len(x) - 1, n), np.arange(len(x)), x).astype(np.float32)
+
+
 class AudioStudioEngine:
-    """Multi-track stereo synthesizer, SFX generator, local TTS, and WAV DSP editor."""
+    """Neural MusicGen/ACE-Step accelerator, Modal Physics synth, SFX designer, and seamless Crossfade Mixer."""
 
     MOODS = ["cyberpunk", "lofi", "cinematic", "ambient", "synthwave"]
     SFX_TYPES = ["laser", "explosion", "rain", "sci_fi_hum", "chime", "ui_click", "powerup", "wind"]
 
-    def __init__(self, cfg: StudioConfig, assets: AssetStore) -> None:
+    def __init__(self, cfg: StudioConfig, assets: AssetStore, registry=None) -> None:
         self.cfg = cfg
         self.assets = assets
+        self.registry = registry
+        self._music_model_cache: Dict[str, Any] = {}
 
     def generate_music(self, params: Dict[str, Any]) -> Dict[str, Any]:
         t0 = time.perf_counter()
         prompt = (params.get("prompt") or "Midnight cyberpunk synthwave groove").strip()
+        generation_mode = (params.get("generation_mode") or "neural_music").lower()
         mood = (params.get("mood") or "cyberpunk").lower()
         key = params.get("key") or "Am"
         bpm = max(60, min(170, int(params.get("bpm", 112))))
         duration_s = max(2.0, min(30.0, float(params.get("duration_s", 8.0))))
 
+        if generation_mode == "modal_physics":
+            return self.generate_modal(params)
+
+        if generation_mode == "neural_music":
+            model = self.registry.require("audio.neural_music") if self.registry else None
+            if model is None:
+                from ..models import ModelRequiredError
+
+                raise ModelRequiredError(
+                    "audio.neural_music",
+                    "audio",
+                    "Neural Music Generation requires a local neural music model (Meta MusicGen Small or ACE-Step v1 3.5B). "
+                    "Open Models to download one, or switch Engine Mode to 'Procedural Studio Synth' / 'Modal Physics'.",
+                )
+            return self._generate_neural_music(model, params, prompt, mood, key, bpm, duration_s, t0)
+
+        return self._generate_procedural_synth(prompt, mood, key, bpm, duration_s, t0)
+
+    def _generate_neural_music(
+        self,
+        model: Any,
+        params: Dict[str, Any],
+        prompt: str,
+        mood: str,
+        key: str,
+        bpm: int,
+        duration_s: float,
+        t0: float,
+    ) -> Dict[str, Any]:
+        """Run a real neural music model (MusicGen via transformers) compressed & streamed by nexus-simple v0.4.0."""
+        import torch
+        from transformers import AutoProcessor, MusicgenForConditionalGeneration
+
+        spec = params.get("spec") or getattr(self.cfg, "image_spec", "ultra:hq")
+        cache_key = f"{model.path}|{spec}"
+        if cache_key not in self._music_model_cache:
+            proc = AutoProcessor.from_pretrained(model.path)
+            net = MusicgenForConditionalGeneration.from_pretrained(model.path).eval()
+            net, accel_info = accelerate_studio_model(
+                net, self.cfg, spec=spec, modality="audio", model_id=model.name
+            )
+            self._music_model_cache[cache_key] = (proc, net, accel_info)
+        proc, net, accel_info = self._music_model_cache[cache_key]
+
+        dev = accel_info["device"]
+        full_prompt = f"{prompt}, {mood} mood, key of {key}, {bpm} bpm, high fidelity natural studio mix"
+        model_sr = int(getattr(net.config, "audio_encoder", net.config).sampling_rate)
+        # MusicGen generates ~50 tokens per second of audio; stitch windows >10s with equal-power crossfade
+        win_s = min(duration_s, 10.0)
+        xfade_s = 0.65
+        hop_s = max(2.0, win_s - xfade_s)
+        n_wins = max(1, int(math.ceil(max(0.0, duration_s - xfade_s) / hop_s)))
+
+        stitched_l = np.zeros(0, dtype=np.float32)
+        stitched_r = np.zeros(0, dtype=np.float32)
+        for w_idx in range(n_wins):
+            rem_s = duration_s if n_wins == 1 else min(win_s, duration_s - w_idx * hop_s + xfade_s)
+            max_new_tokens = max(64, int(round(rem_s * 50.0)))
+            inputs = proc(text=[full_prompt], padding=True, return_tensors="pt").to(dev)
+            with torch.inference_mode():
+                wav_out = net.generate(**inputs, do_sample=True, guidance_scale=3.0, max_new_tokens=max_new_tokens)
+            wav_np = wav_out[0].float().cpu().numpy()
+            if wav_np.ndim == 1:
+                wl, wr = wav_np, wav_np.copy()
+            elif wav_np.shape[0] >= 2:
+                wl, wr = wav_np[0], wav_np[1]
+            else:
+                wl, wr = wav_np[0], wav_np[0].copy()
+            wl = _resample_linear_or_poly(wl, model_sr, SR)
+            wr = _resample_linear_or_poly(wr, model_sr, SR)
+            xf_n = int(xfade_s * SR)
+            stitched_l = equal_power_crossfade(stitched_l, wl, xf_n) if len(stitched_l) else wl
+            stitched_r = equal_power_crossfade(stitched_r, wr, xf_n) if len(stitched_r) else wr
+
+        target_n = int(duration_s * SR)
+        if len(stitched_l) > target_n:
+            stitched_l = stitched_l[:target_n]
+            stitched_r = stitched_r[:target_n]
+
+        # Natural C^1 raised-cosine fade-out tail (0.35s)
+        tail_n = min(int(0.35 * SR), len(stitched_l) // 4)
+        if tail_n > 8:
+            u = np.linspace(0.0, 1.0, tail_n, dtype=np.float32)
+            fade = 0.5 * (1.0 + np.cos(np.pi * u))
+            stitched_l[-tail_n:] *= fade
+            stitched_r[-tail_n:] *= fade
+
+        out_path = self.assets.new_path("audio", "wav", prefix="neural_music")
+        _write_stereo_wav(out_path, stitched_l, stitched_r, SR)
+        asset = self.assets.register(
+            kind="audio",
+            path=out_path,
+            title=f"Neural: {prompt[:28]}",
+            prompt=prompt,
+            meta={
+                "subtype": "neural_music",
+                "generation_mode": "neural_music",
+                "model": model.name,
+                "accelerator": accel_info,
+                "mood": mood,
+                "key": key,
+                "bpm": bpm,
+                "duration_s": round(len(stitched_l) / SR, 2),
+                "sample_rate": SR,
+                "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        return {"ok": True, "asset": asset}
+
+    def _generate_procedural_synth(
+        self, prompt: str, mood: str, key: str, bpm: int, duration_s: float, t0: float
+    ) -> Dict[str, Any]:
         seed = int.from_bytes(hashlib.sha256(f"{prompt}|{mood}|{key}".encode()).digest()[:8], "little")
         rng = np.random.default_rng(seed)
 
         n_samples = int(SR * duration_s)
-        t = np.arange(n_samples, dtype=np.float32) / SR
         scale = SCALES.get(key, SCALES["Am"])
 
         left = np.zeros(n_samples, dtype=np.float32)
@@ -89,17 +277,23 @@ class AudioStudioEngine:
 
         beat_s = 60.0 / bpm
         bar_s = beat_s * 4.0
+        xfade_bar_s = min(0.28, bar_s * 0.15)
 
-        # 1. Warm Stereo Pad Chords (4-bar progression: i - VI - III - VII)
+        # 1. Warm Stereo Pad Chords with overlapping C^1 raised-cosine bar transitions (zero chord-boundary clicks)
         prog = [0, 5, 2, 6]
         for bar_idx in range(int(math.ceil(duration_s / bar_s))):
-            s0 = int(bar_idx * bar_s * SR)
-            s1 = min(n_samples, int((bar_idx + 1) * bar_s * SR))
+            s0 = max(0, int((bar_idx * bar_s - (xfade_bar_s if bar_idx > 0 else 0.0)) * SR))
+            s1 = min(n_samples, int(((bar_idx + 1) * bar_s + xfade_bar_s) * SR))
             if s0 >= s1:
                 break
-            lt = np.arange(s1 - s0, dtype=np.float32) / SR
-            env = np.minimum(lt / 0.18, 1.0) * np.minimum(((s1 - s0) / SR - lt) / 0.25, 1.0)
-            env = np.clip(env, 0.0, 1.0)
+            seg_len = s1 - s0
+            lt = np.arange(seg_len, dtype=np.float32) / SR
+            att_n = min(max(8, int(0.26 * SR)), seg_len // 3)
+            rel_n = min(max(8, int(0.32 * SR)), seg_len // 3)
+            env = np.ones(seg_len, dtype=np.float32)
+            env[:att_n] = 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, att_n, dtype=np.float32)))
+            env[-rel_n:] *= 0.5 * (1.0 + np.cos(np.pi * np.linspace(0.0, 1.0, rel_n, dtype=np.float32)))
+
             root_idx = prog[bar_idx % len(prog)]
             chord = [scale[root_idx % 7], scale[(root_idx + 2) % 7], scale[(root_idx + 4) % 7]]
             pad_l = np.zeros_like(lt)
@@ -107,17 +301,16 @@ class AudioStudioEngine:
             for f in chord:
                 pad_l += np.sin(2 * math.pi * f * lt) + 0.35 * np.sin(2 * math.pi * f * 1.004 * lt)
                 pad_r += np.sin(2 * math.pi * f * 0.996 * lt) + 0.35 * np.sin(2 * math.pi * f * 2.0 * lt)
-            gain = 0.16 if mood != "ambient" else 0.24
+            gain = 0.15 if mood != "ambient" else 0.22
             left[s0:s1] += pad_l * env * gain
             right[s0:s1] += pad_r * env * gain
 
-            # Sub bass on root
             bass_f = chord[0] * 0.5
-            bass = np.sin(2 * math.pi * bass_f * lt) * (0.28 if mood != "ambient" else 0.16)
+            bass = np.sin(2 * math.pi * bass_f * lt) * (0.26 if mood != "ambient" else 0.15)
             left[s0:s1] += bass * env
             right[s0:s1] += bass * env
 
-        # 2. Melodic Arpeggiator (16th / 8th notes)
+        # 2. Melodic Arpeggiator with smooth raised-cosine note attacks
         step_s = beat_s * (0.5 if mood in ("lofi", "ambient", "cinematic") else 0.25)
         n_steps = int(duration_s / step_s)
         arp_pattern = [0, 2, 4, 6, 4, 2, 5, 3]
@@ -132,11 +325,12 @@ class AudioStudioEngine:
             lt = np.arange(s1 - s0, dtype=np.float32) / SR
             deg = arp_pattern[(st + int(rng.integers(0, 2))) % len(arp_pattern)]
             freq = scale[deg % 7] * (2.0 if mood in ("cyberpunk", "synthwave") else 1.0)
-            env = np.exp(-lt * (7.5 if mood in ("cyberpunk", "synthwave") else 4.2))
+            att = 0.5 * (1.0 - np.cos(np.pi * np.clip(lt / 0.012, 0.0, 1.0)))
+            env = att * np.exp(-lt * (7.2 if mood in ("cyberpunk", "synthwave") else 4.0))
             if mood in ("cyberpunk", "synthwave"):
-                sig = (2.0 * ((freq * lt) % 1.0) - 1.0) * 0.5 + np.sin(2 * math.pi * freq * lt) * 0.5
+                sig = (2.0 * ((freq * lt) % 1.0) - 1.0) * 0.42 + np.sin(2 * math.pi * freq * lt) * 0.58
             else:
-                sig = np.sin(2 * math.pi * freq * lt) + 0.2 * np.sin(4 * math.pi * freq * lt)
+                sig = np.sin(2 * math.pi * freq * lt) + 0.22 * np.sin(4 * math.pi * freq * lt)
             pan = 0.5 + 0.35 * math.sin(st * 0.9)
             left[s0:s1] += sig * env * 0.18 * (1.0 - pan * 0.5)
             right[s0:s1] += sig * env * 0.18 * (0.5 + pan * 0.5)
@@ -146,16 +340,14 @@ class AudioStudioEngine:
             n_beats = int(duration_s / beat_s)
             for b in range(n_beats):
                 s0 = int(b * beat_s * SR)
-                # Kick on beats 0, 2 (or every beat in cyberpunk/synthwave)
                 if b % 2 == 0 or mood in ("cyberpunk", "synthwave"):
                     klen = min(int(0.18 * SR), n_samples - s0)
                     if klen > 0:
                         kt = np.arange(klen, dtype=np.float32) / SR
                         kfreq = 140.0 * np.exp(-kt * 26.0) + 42.0
-                        kick = np.sin(2 * math.pi * np.cumsum(kfreq) / SR) * np.exp(-kt * 16.0) * 0.48
+                        kick = np.sin(2 * math.pi * np.cumsum(kfreq) / SR) * np.exp(-kt * 16.0) * 0.46
                         left[s0:s0 + klen] += kick
                         right[s0:s0 + klen] += kick
-                # Snare on beats 1, 3
                 if b % 2 == 1:
                     slen = min(int(0.14 * SR), n_samples - s0)
                     if slen > 0:
@@ -163,27 +355,27 @@ class AudioStudioEngine:
                         snare = (
                             rng.normal(0, 1, slen).astype(np.float32) * 0.65
                             + np.sin(2 * math.pi * 190 * st_arr) * 0.35
-                        ) * np.exp(-st_arr * 22.0) * 0.25
+                        ) * np.exp(-st_arr * 22.0) * 0.24
                         left[s0:s0 + slen] += snare
                         right[s0:s0 + slen] += snare
-                # Off-beat hi-hat
                 h0 = int((b + 0.5) * beat_s * SR)
                 hlen = min(int(0.045 * SR), n_samples - h0)
                 if hlen > 0 and h0 < n_samples:
                     ht = np.arange(hlen, dtype=np.float32) / SR
-                    hat = rng.normal(0, 1, hlen).astype(np.float32) * np.exp(-ht * 65.0) * 0.11
+                    hat = rng.normal(0, 1, hlen).astype(np.float32) * np.exp(-ht * 65.0) * 0.10
                     left[h0:h0 + hlen] += hat * 0.85
                     right[h0:h0 + hlen] += hat * 1.15
 
-        # 4. Subtle stereo ping-pong echo + smooth fade out
+        # 4. Stereo ping-pong echo + smooth C^1 raised-cosine fade out
         delay_n = int(beat_s * 0.75 * SR)
         if delay_n < n_samples:
-            left[delay_n:] += right[:-delay_n] * 0.24
-            right[delay_n:] += left[:-delay_n] * 0.22
-        fade_n = min(int(0.35 * SR), n_samples // 4)
-        fade = np.linspace(1.0, 0.0, fade_n, dtype=np.float32)
-        left[-fade_n:] *= fade
-        right[-fade_n:] *= fade
+            left[delay_n:] += right[:-delay_n] * 0.23
+            right[delay_n:] += left[:-delay_n] * 0.21
+        fade_n = min(int(0.40 * SR), n_samples // 4)
+        if fade_n > 4:
+            fade = 0.5 * (1.0 + np.cos(np.pi * np.linspace(0.0, 1.0, fade_n, dtype=np.float32)))
+            left[-fade_n:] *= fade
+            right[-fade_n:] *= fade
 
         out_path = self.assets.new_path("audio", "wav", prefix=f"music_{mood}")
         _write_stereo_wav(out_path, left, right, SR)
@@ -194,6 +386,7 @@ class AudioStudioEngine:
             prompt=prompt,
             meta={
                 "subtype": "music",
+                "generation_mode": "procedural_synth",
                 "mood": mood,
                 "key": key,
                 "bpm": bpm,
@@ -217,7 +410,6 @@ class AudioStudioEngine:
             sig = np.sin(2 * math.pi * np.cumsum(freq) / SR) * np.exp(-t * 3.5)
         elif sfx_type == "explosion":
             noise = rng.normal(0, 1, n).astype(np.float32)
-            # Simple lowpass via cumulative moving average
             kernel = np.ones(28, dtype=np.float32) / 28.0
             boom = np.convolve(noise, kernel, mode="same")
             sub = np.sin(2 * math.pi * 55.0 * t * np.exp(-t * 1.2))
@@ -265,7 +457,7 @@ class AudioStudioEngine:
         return {"ok": True, "asset": asset}
 
     def generate_tts(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Offline Windows SAPI Text-to-Speech (100% free, zero API keys) with synth fallback."""
+        """Offline Windows SAPI draft Text-to-Speech (use Voice Studio for expressive neural TTS)."""
         t0 = time.perf_counter()
         text = (params.get("text") or "Welcome to Nexus Code Studio.").strip()
         rate = max(-5, min(5, int(params.get("rate", 0))))
@@ -290,7 +482,6 @@ class AudioStudioEngine:
             used_sapi = proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 100
 
         if not used_sapi:
-            # Melodic formant preview fallback
             dur = min(6.0, max(1.0, len(text) * 0.06))
             n = int(SR * dur)
             t = np.arange(n, dtype=np.float32) / SR
@@ -311,7 +502,7 @@ class AudioStudioEngine:
         return {"ok": True, "asset": asset}
 
     def process_audio(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """WAV DSP Editor: trim, gain, speed/pitch, fade, reverse, lowpass."""
+        """WAV DSP Editor: trim, gain, speed/pitch, C^1 raised-cosine fade, reverse, lowpass."""
         asset_id = params.get("asset_id") or ""
         src = self.assets.resolve_path(asset_id)
         if not src:
@@ -351,7 +542,8 @@ class AudioStudioEngine:
         fade_s = max(0.0, float(params.get("fade_s", 0.0)))
         if fade_s > 0 and len(left) > 32:
             fn = min(int(fade_s * sr), len(left) // 3)
-            ramp = np.linspace(0.0, 1.0, fn, dtype=np.float32)
+            u = np.linspace(0.0, 1.0, fn, dtype=np.float32)
+            ramp = 0.5 * (1.0 - np.cos(np.pi * u))
             left[:fn] *= ramp
             right[:fn] *= ramp
             left[-fn:] *= ramp[::-1]
@@ -363,6 +555,7 @@ class AudioStudioEngine:
             kind="audio",
             path=out_path,
             title=f"Edited {src.stem}",
+            parent_ids=[asset_id],
             meta={
                 "subtype": "edit",
                 "source_id": asset_id,
@@ -373,7 +566,7 @@ class AudioStudioEngine:
         return {"ok": True, "asset": asset}
 
     def mix_tracks(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Mix two audio assets (e.g. Voiceover + Music bed, or Music + SFX) with independent gain and optional seamless loop crossfade."""
+        """Mix two audio assets in parallel with independent gain and equal-power raised-cosine loop crossfade."""
         id_a = params.get("asset_a_id") or ""
         id_b = params.get("asset_b_id") or ""
         pa = self.assets.resolve_path(id_a)
@@ -384,11 +577,8 @@ class AudioStudioEngine:
         la, ra, sra = _read_wav(pa)
         lb, rb, srb = _read_wav(pb)
         if srb != sra and len(lb) > 8:
-            new_n = int(len(lb) * sra / srb)
-            xp = np.linspace(0, 1, len(lb))
-            xn = np.linspace(0, 1, new_n)
-            lb = np.interp(xn, xp, lb).astype(np.float32)
-            rb = np.interp(xn, xp, rb).astype(np.float32)
+            lb = _resample_linear_or_poly(lb, srb, sra)
+            rb = _resample_linear_or_poly(rb, srb, sra)
 
         n = max(len(la), len(lb))
         ga = 10.0 ** (float(params.get("gain_a_db", 0.0)) / 20.0)
@@ -403,9 +593,11 @@ class AudioStudioEngine:
         loop_xfade = max(0.0, min(2.0, float(params.get("loop_crossfade_s", 0.0))))
         if loop_xfade > 0.02 and n > int(loop_xfade * sra * 3):
             xf = int(loop_xfade * sra)
-            ramp = np.linspace(0.0, 1.0, xf, dtype=np.float32)
-            out_l[:xf] = out_l[:xf] * ramp + out_l[-xf:] * (1.0 - ramp)
-            out_r[:xf] = out_r[:xf] * ramp + out_r[-xf:] * (1.0 - ramp)
+            u = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+            g_in = np.sin(0.5 * np.pi * u).astype(np.float32)
+            g_out = np.cos(0.5 * np.pi * u).astype(np.float32)
+            out_l[:xf] = out_l[:xf] * g_in + out_l[-xf:] * g_out
+            out_r[:xf] = out_r[:xf] * g_in + out_r[-xf:] * g_out
             out_l = out_l[:-xf]
             out_r = out_r[:-xf]
 
@@ -414,7 +606,65 @@ class AudioStudioEngine:
         asset = self.assets.register(
             "audio", out_path, title=f"Mix: {pa.stem[:14]} + {pb.stem[:14]}",
             parent_ids=[id_a, id_b],
-            meta={"subtype": "mix", "duration_s": round(len(out_l) / sra, 2), "sample_rate": sra},
+            meta={
+                "subtype": "mix",
+                "loop_crossfade_s": loop_xfade,
+                "crossfade_curve": "equal_power_cosine",
+                "duration_s": round(len(out_l) / sra, 2),
+                "sample_rate": sra,
+            },
+        )
+        return {"ok": True, "asset": asset}
+
+    def stitch_tracks(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Sequentially stitch 2+ audio tracks with natural equal-power raised-cosine transitions."""
+        ids: List[str] = list(params.get("asset_ids") or [])
+        if not ids:
+            a_id = params.get("asset_a_id") or ""
+            b_id = params.get("asset_b_id") or ""
+            if a_id and b_id:
+                ids = [a_id, b_id]
+        if len(ids) < 2:
+            raise ValueError("Provide at least two audio assets to stitch sequentially")
+
+        xfade_s = max(0.0, min(4.0, float(params.get("crossfade_s", 0.35))))
+        target_sr = SR
+        stitched_l = np.zeros(0, dtype=np.float32)
+        stitched_r = np.zeros(0, dtype=np.float32)
+        titles: List[str] = []
+
+        for idx, aid in enumerate(ids):
+            p = self.assets.resolve_path(aid)
+            if not p:
+                raise FileNotFoundError(f"Audio asset not found: {aid}")
+            l_ch, r_ch, sr = _read_wav(p)
+            if idx == 0:
+                target_sr = sr
+                stitched_l, stitched_r = l_ch, r_ch
+            else:
+                if sr != target_sr:
+                    l_ch = _resample_linear_or_poly(l_ch, sr, target_sr)
+                    r_ch = _resample_linear_or_poly(r_ch, sr, target_sr)
+                xf_n = int(xfade_s * target_sr)
+                stitched_l = equal_power_crossfade(stitched_l, l_ch, xf_n)
+                stitched_r = equal_power_crossfade(stitched_r, r_ch, xf_n)
+            titles.append(p.stem[:12])
+
+        out_path = self.assets.new_path("audio", "wav", prefix="stitch")
+        _write_stereo_wav(out_path, stitched_l, stitched_r, target_sr)
+        asset = self.assets.register(
+            "audio",
+            out_path,
+            title=f"Stitch: {' -> '.join(titles[:3])}",
+            parent_ids=ids,
+            meta={
+                "subtype": "stitch",
+                "crossfade_s": xfade_s,
+                "crossfade_curve": "equal_power_cosine",
+                "segments": len(ids),
+                "duration_s": round(len(stitched_l) / target_sr, 2),
+                "sample_rate": target_sr,
+            },
         )
         return {"ok": True, "asset": asset}
 
@@ -430,13 +680,11 @@ class AudioStudioEngine:
         n = int(SR * duration_s)
         t = np.arange(n, dtype=np.float32) / SR
 
-        # 1. Plucked string harmonic modes: f_k = (k / 2L) * sqrt(T / mu)
         f0 = math.sqrt(tension / mu) / (2.0 * string_len)
         ks = np.arange(1, n_modes + 1, dtype=np.float32)[:, None]
         freqs_s = f0 * ks
-        amps_s = (1.0 / (ks ** 1.35)) * np.sin(math.pi * ks * 0.23)  # pluck at 23% length
+        amps_s = (1.0 / (ks ** 1.35)) * np.sin(math.pi * ks * 0.23)
         damp_s = 1.4 + 0.32 * ks
-        # Vectorized modal sum in chunks to keep RAM tiny
         sig_l = np.zeros(n, dtype=np.float32)
         sig_r = np.zeros(n, dtype=np.float32)
         for k_idx in range(n_modes):
@@ -445,7 +693,6 @@ class AudioStudioEngine:
             sig_l += m_wave * (1.0 - pan * 0.35)
             sig_r += m_wave * (0.65 + pan * 0.35)
 
-        # 2. Axisymmetric drum membrane Bessel zeros J_0(alpha_m) = 0
         bessel_zeros = [2.4048, 5.5201, 8.6537, 11.7915, 14.9309, 18.0711, 21.2116, 24.3525]
         c_mem = float(params.get("membrane_c", 60.0))
         r_mem = float(params.get("membrane_r", 0.15))

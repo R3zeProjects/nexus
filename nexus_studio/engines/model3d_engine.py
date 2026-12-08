@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 
 from ..config import StudioConfig
+from ..neural_bridge import accelerate_studio_model
 from .asset_store import AssetStore
 
 
@@ -147,7 +148,7 @@ def _make_torus_knot(p: int = 2, q: int = 3, r_major: float = 0.8, r_tube: float
 
 
 def _compute_uvs(verts: np.ndarray, normals: np.ndarray, mode: str = "box") -> np.ndarray:
-    """Compute per-vertex UVs in [0, 1]^2 using box (triplanar), spherical, or planar projection."""
+    """Compute per-vertex UVs in [0, 1]^2 using smooth normal-weighted triplanar, spherical, or planar projection."""
     vmin = verts.min(axis=0)
     vmax = verts.max(axis=0)
     span = np.maximum(vmax - vmin, 1e-6)
@@ -160,30 +161,47 @@ def _compute_uvs(verts: np.ndarray, normals: np.ndarray, mode: str = "box") -> n
         u = 0.5 + np.arctan2(c[:, 2], c[:, 0]) / (2.0 * math.pi)
         v = 0.5 - np.arcsin(np.clip(c[:, 1] / r, -1.0, 1.0)) / math.pi
         return np.stack([u, v], axis=1).astype(np.float32)
-    # Triplanar box projection based on dominant normal axis
-    an = np.abs(normals)
-    u = np.where((an[:, 0] >= an[:, 1]) & (an[:, 0] >= an[:, 2]), norm_v[:, 2],
-        np.where(an[:, 1] >= an[:, 2], norm_v[:, 0], norm_v[:, 0]))
-    v = np.where((an[:, 0] >= an[:, 1]) & (an[:, 0] >= an[:, 2]), 1.0 - norm_v[:, 1],
-        np.where(an[:, 1] >= an[:, 2], norm_v[:, 2], 1.0 - norm_v[:, 1]))
-    return np.stack([u, v], axis=1).astype(np.float32)
+    # Smooth power-4 normal-weighted triplanar UV blend (eliminates 90-degree hard box seam jumps)
+    w = np.power(np.abs(normals), 4.0)
+    w = w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-6)
+    # X-plane: (z, 1-y), Y-plane: (x, z), Z-plane: (x, 1-y)
+    u = w[:, 0] * norm_v[:, 2] + w[:, 1] * norm_v[:, 0] + w[:, 2] * norm_v[:, 0]
+    v = w[:, 0] * (1.0 - norm_v[:, 1]) + w[:, 1] * norm_v[:, 2] + w[:, 2] * (1.0 - norm_v[:, 1])
+    return np.clip(np.stack([u, v], axis=1), 0.0, 1.0).astype(np.float32)
+
+
+def _laplacian_step(v: np.ndarray, faces: np.ndarray, weight: float) -> np.ndarray:
+    n = len(v)
+    acc = np.zeros_like(v)
+    cnt = np.zeros((n, 1), dtype=np.float32)
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        np.add.at(acc, faces[:, a], v[faces[:, b]])
+        np.add.at(acc, faces[:, b], v[faces[:, a]])
+        np.add.at(cnt, faces[:, a], 1.0)
+        np.add.at(cnt, faces[:, b], 1.0)
+    avg = acc / np.maximum(cnt, 1.0)
+    return v + float(weight) * (avg - v)
 
 
 def _laplacian_smooth(verts: np.ndarray, faces: np.ndarray, iters: int = 2, lam: float = 0.35) -> np.ndarray:
     v = verts.astype(np.float32).copy()
-    n = len(v)
-    if n == 0 or len(faces) == 0:
+    if len(v) == 0 or len(faces) == 0:
         return v
     for _ in range(max(0, iters)):
-        acc = np.zeros_like(v)
-        cnt = np.zeros((n, 1), dtype=np.float32)
-        for a, b in ((0, 1), (1, 2), (2, 0)):
-            np.add.at(acc, faces[:, a], v[faces[:, b]])
-            np.add.at(acc, faces[:, b], v[faces[:, a]])
-            np.add.at(cnt, faces[:, a], 1.0)
-            np.add.at(cnt, faces[:, b], 1.0)
-        avg = acc / np.maximum(cnt, 1.0)
-        v = v * (1.0 - lam) + avg * lam
+        v = _laplacian_step(v, faces, lam)
+    return v
+
+
+def _taubin_smooth(
+    verts: np.ndarray, faces: np.ndarray, iters: int = 3, lam: float = 0.50, mu: float = -0.53
+) -> np.ndarray:
+    """Volume-preserving Taubin lambda/mu surface fairing — removes staircase noise without mesh shrinkage."""
+    v = verts.astype(np.float32).copy()
+    if len(v) == 0 or len(faces) == 0:
+        return v
+    for _ in range(max(0, iters)):
+        v = _laplacian_step(v, faces, lam)
+        v = _laplacian_step(v, faces, mu)
     return v
 
 
@@ -625,12 +643,16 @@ class Model3DStudioEngine:
         if model.path not in self._dpt_cache:
             proc = DPTImageProcessor.from_pretrained(model.path)
             net = DPTForDepthEstimation.from_pretrained(model.path).eval()
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            net = net.to(device)
-            self._dpt_cache[model.path] = (proc, net, device)
-        proc, net, device = self._dpt_cache[model.path]
+            net, accel_info = accelerate_studio_model(
+                net, self.cfg, spec=params.get("spec"), modality="3d_depth", model_id=model.name
+            )
+            self._dpt_cache[model.path] = (proc, net, accel_info["device"], accel_info)
+        proc, net, device, accel_info = self._dpt_cache[model.path]
 
         inputs = proc(images=img, return_tensors="pt").to(device)
+        net_dt = next(net.parameters()).dtype
+        if "pixel_values" in inputs and inputs["pixel_values"].is_floating_point():
+            inputs["pixel_values"] = inputs["pixel_values"].to(dtype=net_dt)
         with torch.inference_mode():
             pred = net(**inputs).predicted_depth
             pred = torch.nn.functional.interpolate(
@@ -755,7 +777,11 @@ class Model3DStudioEngine:
             verts, faces = _voxel_remesh(verts, faces, voxel_size)
 
         if smooth_iters > 0:
-            verts = _laplacian_smooth(verts, faces, iters=smooth_iters)
+            smooth_method = (params.get("smooth_method") or "taubin").lower()
+            if smooth_method == "laplacian":
+                verts = _laplacian_smooth(verts, faces, iters=smooth_iters)
+            else:
+                verts = _taubin_smooth(verts, faces, iters=smooth_iters)
         # Re-center
         verts = verts - verts.mean(axis=0, keepdims=True)
         normals = _compute_normals(verts, faces)
@@ -1060,13 +1086,16 @@ class Model3DStudioEngine:
         frame_size = max(64, min(256, int(params.get("frame_size", 128))))
         seed = int(params.get("seed", int(time.time()) % 100000))
 
-        if model.path not in self._neural3d_cache:
+        spec = params.get("spec") or getattr(self.cfg, "image_spec", "ultra:hq")
+        cache_key = f"{model.path}|{spec}"
+        if cache_key not in self._neural3d_cache:
             dtype = torch.float16 if torch.cuda.is_available() else torch.float32
             pipe = ShapEPipeline.from_pretrained(model.path, torch_dtype=dtype)
-            if torch.cuda.is_available():
-                pipe = pipe.to("cuda")
-            self._neural3d_cache[model.path] = pipe
-        pipe = self._neural3d_cache[model.path]
+            pipe, accel_info = accelerate_studio_model(
+                pipe, self.cfg, spec=spec, modality="3d", model_id=model.name
+            )
+            self._neural3d_cache[cache_key] = (pipe, accel_info)
+        pipe, accel_info = self._neural3d_cache[cache_key]
 
         gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
         mesh_out = pipe(
@@ -1080,6 +1109,9 @@ class Model3DStudioEngine:
 
         verts = np.asarray(mesh_out.verts.detach().cpu(), dtype=np.float32)
         faces = np.asarray(mesh_out.faces.detach().cpu(), dtype=np.uint32)
+        # Volume-preserving Taubin fairing removes Marching-Cubes voxel staircasing naturally
+        if int(params.get("smooth_iters", 2)) > 0:
+            verts = _taubin_smooth(verts, faces, iters=int(params.get("smooth_iters", 2)))
         verts = verts - verts.mean(axis=0, keepdims=True)
         span = max(float(np.abs(verts).max()), 1e-6)
         verts = verts / span

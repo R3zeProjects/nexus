@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __app_name__, __version__
 from .config import PROVIDER_PRESETS, StudioConfig, get_system_telemetry
 from .models import ModelRegistry, ModelRequiredError
+from .neural_bridge import get_bridge_telemetry
 from .platform_core import AdmissionError, JobManager, PolicySnapshot, QualityReport, ResourceGovernor
 from .engines import (
     AssetStore,
@@ -50,7 +51,7 @@ class StudioContext:
         self.code = CodeEngine(cfg)
         self.image = ImageStudioEngine(cfg, self.assets, self.registry)
         self.video = VideoStudioEngine(cfg, self.assets, self.image, self.registry)
-        self.audio = AudioStudioEngine(cfg, self.assets)
+        self.audio = AudioStudioEngine(cfg, self.assets, self.registry)
         self.voice = VoiceStudioEngine(cfg, self.assets, self.registry)
         self.model3d = Model3DStudioEngine(cfg, self.assets, self.registry)
 
@@ -123,6 +124,7 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                             "voice_presets": {k: v["label"] for k, v in VOICE_PRESETS.items()},
                             "model3d_presets": ctx.model3d.PRESETS,
                             "model3d_textures": ctx.model3d.TEXTURE_STYLES,
+                            "neural_accelerator": get_bridge_telemetry(),
                             "models_summary": ctx.registry.summary(force=False),
                         }
                     )
@@ -316,6 +318,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return _run_governed("audio", "process", lambda: ctx.audio.process_audio(body))
                 if path == "/api/audio/mix":
                     return _run_governed("audio", "mix", lambda: ctx.audio.mix_tracks(body))
+                if path == "/api/audio/stitch":
+                    return _run_governed("audio", "stitch", lambda: ctx.audio.stitch_tracks(body))
                 if path == "/api/audio/modal":
                     return _run_governed("audio", "modal", lambda: ctx.audio.generate_modal(body))
 

@@ -81,10 +81,10 @@ CATALOG: List[CatalogModel] = [
                  note="30B MoE with only 3B active params — blazing fast with partial RAM offload.", downloadable=False),
     CatalogModel("qwen3.5-9b", "llm", "Qwen3.5 9B Q4_K_M (GGUF)", "Apache-2.0", True, 5.4, 7.0, 8.0,
                  hf_repo="Qwen/Qwen3-8B-GGUF", backend="nexus-simple+lmstudio", downloadable=False),
-    # Image — nexus-image v0.3.0
+    # Image — nexus-image v0.4.0
     CatalogModel("z-image-turbo", "image", "Z-Image-Turbo 6B (Tongyi-MAI)", "Apache-2.0", True, 33.0, 1.5, 4.0,
                  hf_repo="Tongyi-MAI/Z-Image-Turbo", backend="nexus-image",
-                 note="Streams in 1.25 GB VRAM (nano) up to 7.9 GB (fp8) with 5.7 GB SSD slabs."),
+                 note="Streams in 1.25 GB VRAM (nano) up to 7.9 GB (fp8) with HQ outlier slabs & smooth cosine transitions."),
     CatalogModel("flux-1-schnell", "image", "FLUX.1-schnell (Black Forest Labs)", "Apache-2.0", True, 23.0, 8.0, 16.0,
                  hf_repo="black-forest-labs/FLUX.1-schnell", backend="diffusers-image",
                  note="4-step commercial-free photorealistic image generator."),
@@ -172,8 +172,10 @@ TOOL_REQUIREMENTS: Dict[str, Dict[str, Any]] = {
     "voice.stt": {"kind": "stt", "label": "Speech-to-Text & Subtitles", "mode": "voice"},
     "3d.neural": {"kind": "model3d", "label": "Native Neural 3D Mesh", "mode": "3d"},
     "3d.from_image": {"kind": "depth", "label": "Image -> 3D Relief (Depth)", "mode": "3d"},
+    "audio.neural_music": {"kind": "audio", "label": "Neural Music Generation", "mode": "audio"},
     "voice.changer": {"kind": "", "label": "Voice Changer (DSP)", "mode": "voice"},
-    "audio.music": {"kind": "", "label": "Music Synth", "mode": "audio"},
+    "audio.music": {"kind": "", "label": "Procedural Music Synth", "mode": "audio"},
+    "audio.modal": {"kind": "", "label": "Modal Physics Synth", "mode": "audio"},
     "audio.sfx": {"kind": "", "label": "SFX Designer", "mode": "audio"},
     "3d.parametric": {"kind": "", "label": "Parametric 3D Primitives", "mode": "3d"},
 }
@@ -397,6 +399,19 @@ class ModelRegistry:
                 self._apply_catalog(m, "bark-small")
                 found.append(m)
                 return
+        if mtype == "musicgen" or "musicgen" in label_l:
+            if cfgj:
+                m = LocalModel(id=f"dir:{d}", kind="audio", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                               backend="transformers-musicgen")
+                self._apply_catalog(m, "musicgen-small")
+                found.append(m)
+                return
+        if "ace-step" in label_l and ((d / "model_index.json").exists() or cfgj):
+            m = LocalModel(id=f"dir:{d}", kind="audio", name=label, path=str(d), size_gb=_dir_size_gb(d),
+                           backend="ace-step")
+            self._apply_catalog(m, "ace-step-3.5b")
+            found.append(m)
+            return
         if (d / "model_index.json").exists() and "shap-e" in label_l:
             is_img = "img" in label_l
             m = LocalModel(id=f"dir:{d}", kind="model3d", name=label, path=str(d), size_gb=_dir_size_gb(d),
@@ -462,7 +477,7 @@ class ModelRegistry:
         if not cfgj and not (d / "model_index.json").exists():
             for sub in [s for s in d.iterdir() if s.is_dir() and not s.name.startswith(".")][:30]:
                 sub_cfg = _read_json(sub / "config.json")
-                if sub_cfg.get("model_type") in ("vits", "whisper", "dpt"):
+                if sub_cfg.get("model_type") in ("vits", "whisper", "dpt", "musicgen", "bark"):
                     self._classify_dir(sub, sub.name, found)
 
     def scan(self, force: bool = False) -> List[LocalModel]:

@@ -10,8 +10,29 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from ..config import StudioConfig
+from ..neural_bridge import accelerate_studio_model
 from .asset_store import AssetStore
 from .image_engine import ImageStudioEngine
+
+
+def temporal_cosine_dissolve(frames_a: List[Any], frames_b: List[Any], overlap_frames: int = 4) -> List[Any]:
+    """Seamlessly transition two PIL frame sequences using C^1 raised-cosine optical dissolve."""
+    from PIL import Image
+
+    if not frames_a:
+        return list(frames_b)
+    if not frames_b:
+        return list(frames_a)
+    ov = max(0, min(int(overlap_frames), len(frames_a) // 2, len(frames_b) // 2))
+    if ov < 1:
+        return list(frames_a) + list(frames_b)
+    out = list(frames_a[:-ov])
+    for i in range(ov):
+        u = (i + 1) / float(ov + 1)
+        alpha = 0.5 * (1.0 - math.cos(math.pi * u))
+        out.append(Image.blend(frames_a[len(frames_a) - ov + i], frames_b[i], alpha))
+    out.extend(frames_b[ov:])
+    return out
 
 
 class VideoStudioEngine:
@@ -103,8 +124,8 @@ class VideoStudioEngine:
 
         def _render_frame(i: int):
             u = i / max(1, total_frames - 1)
-            # Physics R&D v2: Hermite / Quadratic smooth state trajectory (zero jerk at endpoints)
-            ease = u * u * (3.0 - 2.0 * u)
+            # v0.4.0: C^2 Quintic smootherstep trajectory (zero velocity AND zero acceleration jerk at endpoints)
+            ease = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
             if n_kf == 1:
                 src = prepared[0]
             else:
@@ -112,7 +133,7 @@ class VideoStudioEngine:
                 idx0 = min(n_kf - 1, int(seg))
                 idx1 = min(n_kf - 1, idx0 + 1)
                 blend = seg - idx0
-                blend_s = blend * blend * (3.0 - 2.0 * blend)
+                blend_s = 0.5 * (1.0 - math.cos(math.pi * blend))
                 src = prepared[idx0] if idx0 == idx1 else Image.blend(prepared[idx0], prepared[idx1], blend_s)
             fr = self._camera_crop(src, width, height, motion, u, ease)
             if motion == "orbit_pulse":
@@ -152,21 +173,18 @@ class VideoStudioEngine:
                 loop=0,
             )
         else:
-            # Export via ffmpeg if installed
+            # Export via ffmpeg if installed (with optional bound audio track & smooth audio fade-out)
             tmp_dir = out_path.parent / f"_tmp_{out_path.stem}"
             tmp_dir.mkdir(parents=True, exist_ok=True)
             for idx, fr in enumerate(frames):
                 fr.save(tmp_dir / f"f_{idx:04d}.png")
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-framerate", str(fps),
-                    "-i", str(tmp_dir / "f_%04d.png"),
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    str(out_path),
-                ],
-                capture_output=True,
-                check=False,
-            )
+            audio_p = self.assets.resolve_path(params.get("audio_asset_id") or "")
+            cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", str(tmp_dir / "f_%04d.png")]
+            if audio_p and audio_p.is_file():
+                fade_st = max(0.0, (len(frames) / float(fps)) - 0.35)
+                cmd += ["-i", str(audio_p), "-af", f"afade=t=out:st={fade_st:.2f}:d=0.35", "-shortest", "-c:a", "aac"]
+            cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_path)]
+            subprocess.run(cmd, capture_output=True, check=False)
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
         asset = self.assets.register(
@@ -210,34 +228,43 @@ class VideoStudioEngine:
         vw = max(256, (width // 32) * 32)
         vh = max(256, (height // 32) * 32)
 
-        if model.path not in self._video_pipe_cache:
+        spec = params.get("spec") or getattr(self.cfg, "image_spec", "ultra:hq")
+        cache_key = f"{model.path}|{spec}"
+        if cache_key not in self._video_pipe_cache:
             pipe = DiffusionPipeline.from_pretrained(model.path, torch_dtype=torch.bfloat16)
-            if torch.cuda.is_available():
-                if hasattr(pipe, "enable_model_cpu_offload"):
+            pipe, accel_info = accelerate_studio_model(
+                pipe, self.cfg, spec=spec, modality="video", model_id=model.name
+            )
+            if torch.cuda.is_available() and not accel_info.get("streaming") and hasattr(pipe, "enable_model_cpu_offload"):
+                if getattr(self.cfg, "max_vram_gb", None) and float(self.cfg.max_vram_gb) <= 8.0:
                     pipe.enable_model_cpu_offload()
-                else:
-                    pipe.to("cuda")
-            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
-                pipe.vae.enable_tiling()
-            self._video_pipe_cache[model.path] = pipe
-        pipe = self._video_pipe_cache[model.path]
+            self._video_pipe_cache[cache_key] = (pipe, accel_info)
+        pipe, accel_info = self._video_pipe_cache[cache_key]
 
-        gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed)
-        out = pipe(
-            prompt=prompt,
-            negative_prompt=neg_prompt,
-            width=vw,
-            height=vh,
-            num_frames=num_frames,
-            num_inference_steps=steps,
-            guidance_scale=guidance,
-            generator=gen,
-        )
-        raw_frames = out.frames[0] if hasattr(out, "frames") else out[0]
-        pil_frames = [
-            (f if isinstance(f, Image.Image) else Image.fromarray(f)).convert("RGB")
-            for f in raw_frames
-        ]
+        shots = [s.strip() for s in prompt.splitlines() if s.strip()][:4] or [prompt]
+        transition_frames = max(0, min(12, int(params.get("transition_frames", 4))))
+        pil_frames: List[Image.Image] = []
+        per_shot_frames = max(9, num_frames // len(shots) + (transition_frames if len(shots) > 1 else 0))
+
+        for s_idx, shot_prompt in enumerate(shots):
+            gen = torch.Generator(device="cuda" if torch.cuda.is_available() else "cpu").manual_seed(seed + s_idx)
+            out = pipe(
+                prompt=shot_prompt,
+                negative_prompt=neg_prompt,
+                width=vw,
+                height=vh,
+                num_frames=per_shot_frames,
+                num_inference_steps=steps,
+                guidance_scale=guidance,
+                generator=gen,
+            )
+            raw_frames = out.frames[0] if hasattr(out, "frames") else out[0]
+            shot_pil = [
+                (f if isinstance(f, Image.Image) else Image.fromarray(f)).convert("RGB")
+                for f in raw_frames
+            ]
+            pil_frames = temporal_cosine_dissolve(pil_frames, shot_pil, transition_frames) if pil_frames else shot_pil
+
         if caption:
             pil_frames = [self._draw_caption(fr, caption) for fr in pil_frames]
 
@@ -246,21 +273,38 @@ class VideoStudioEngine:
             ext = "webp"
         out_path = self.assets.new_path("video", ext, prefix="native_vid")
         frame_ms = int(round(1000 / fps))
-        pil_frames[0].save(
-            out_path,
-            format="WEBP" if ext == "webp" else "GIF",
-            save_all=True,
-            append_images=pil_frames[1:],
-            duration=frame_ms,
-            loop=0,
-            **({"quality": 85} if ext == "webp" else {}),
-        )
+        if ext in ("webp", "gif"):
+            pil_frames[0].save(
+                out_path,
+                format="WEBP" if ext == "webp" else "GIF",
+                save_all=True,
+                append_images=pil_frames[1:],
+                duration=frame_ms,
+                loop=0,
+                **({"quality": 85} if ext == "webp" else {}),
+            )
+        else:
+            tmp_dir = out_path.parent / f"_tmp_{out_path.stem}"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            for idx, fr in enumerate(pil_frames):
+                fr.save(tmp_dir / f"f_{idx:04d}.png")
+            audio_p = self.assets.resolve_path(params.get("audio_asset_id") or "")
+            cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", str(tmp_dir / "f_%04d.png")]
+            if audio_p and audio_p.is_file():
+                fade_st = max(0.0, (len(pil_frames) / float(fps)) - 0.35)
+                cmd += ["-i", str(audio_p), "-af", f"afade=t=out:st={fade_st:.2f}:d=0.35", "-shortest", "-c:a", "aac"]
+            cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_path)]
+            subprocess.run(cmd, capture_output=True, check=False)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
         asset = self.assets.register(
             "video", out_path, title=prompt[:44], prompt=prompt,
             meta={
                 "generation_mode": "native_video",
                 "model": model.name,
+                "accelerator": accel_info,
+                "shots": len(shots),
+                "transition_frames": transition_frames,
                 "width": vw, "height": vh, "fps": fps,
                 "frames": len(pil_frames), "steps": steps, "guidance_scale": guidance, "seed": seed,
                 "format": ext,

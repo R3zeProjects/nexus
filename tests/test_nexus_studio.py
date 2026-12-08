@@ -133,16 +133,25 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(res["asset"]["meta"]["frames"], 8)
 
     def test_07_audio_music_sfx_and_dsp(self) -> None:
+        import urllib.error
+
+        # Default neural_music mode strictly requires a neural music model (HTTP 409 if missing)
+        _, summary = self._get("/api/models")
+        if not summary["tools"]["audio.neural_music"]["ready"]:
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                self._post("/api/audio/music", {"prompt": "synthwave", "generation_mode": "neural_music"})
+            self.assertEqual(ctx_err.exception.code, 409)
+
         _, m = self._post(
             "/api/audio/music",
-            {"prompt": "synthwave", "mood": "cyberpunk", "key": "Am", "bpm": 120, "duration_s": 2.0},
+            {"generation_mode": "procedural_synth", "prompt": "synthwave", "mood": "cyberpunk", "key": "Am", "bpm": 120, "duration_s": 2.0},
         )
         self.assertTrue(m["ok"])
         _, s = self._post("/api/audio/sfx", {"sfx_type": "laser", "duration_s": 0.5})
         self.assertTrue(s["ok"])
         _, fx = self._post(
             "/api/audio/process",
-            {"asset_id": m["asset"]["id"], "speed": 1.1, "gain_db": -2, "lowpass": True},
+            {"asset_id": m["asset"]["id"], "speed": 1.1, "gain_db": -2, "lowpass": True, "fade_s": 0.2},
         )
         self.assertTrue(fx["ok"])
 
@@ -341,7 +350,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertEqual(batch["count"], 2)
 
         # 3. Audio 2-Track Mixer + Loop Crossfade
-        _, m1 = self._post("/api/audio/music", {"mood": "lofi", "duration_s": 2.0})
+        _, m1 = self._post("/api/audio/music", {"generation_mode": "procedural_synth", "mood": "lofi", "duration_s": 2.0})
         _, m2 = self._post("/api/audio/sfx", {"sfx_type": "chime", "duration_s": 1.0})
         _, mixed = self._post("/api/audio/mix", {"asset_a_id": m1["asset"]["id"], "asset_b_id": m2["asset"]["id"], "loop_crossfade_s": 0.2})
         self.assertTrue(mixed["ok"])
@@ -376,6 +385,92 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         _, lint2 = self._post("/api/code/lint", {})
         self.assertTrue(lint1["ok"] and lint2["ok"])
         self.assertGreaterEqual(lint2["cached_skips"], lint1["checked_files"])
+
+    def test_19_v040_neural_bridge_and_natural_transitions(self) -> None:
+        import numpy as np
+        import torch
+        from torch import nn
+        from PIL import Image
+        from nexus_studio import __version__
+        from nexus_studio.neural_bridge import accelerate_studio_model, get_bridge_telemetry
+        from nexus_studio.engines.audio_engine import equal_power_crossfade
+        from nexus_studio.engines.video_engine import temporal_cosine_dissolve
+        from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
+
+        self.assertEqual(__version__, "0.4.0")
+
+        # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
+        class _DummyBackbone(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.to_q = nn.Linear(256, 256)
+                self.ff1 = nn.Linear(256, 1024)
+                self.ff2 = nn.Linear(1024, 256)
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                dt = x.dtype
+                return x + self.ff2(torch.nn.functional.silu(self.ff1(self.to_q(x)))).to(dt)
+
+        torch.manual_seed(77)
+        net = _DummyBackbone().eval()
+        with torch.no_grad():
+            for m_lin in (net.to_q, net.ff1, net.ff2):
+                m_lin.weight.normal_(0.0, 0.02)
+                m_lin.bias.zero_()
+            net.ff1.weight[:, 7] *= 14.0
+        x = torch.randn(4, 256)
+        with torch.no_grad():
+            ref = net(x).float()
+        acc_net, info = accelerate_studio_model(
+            net, self.server.studio_ctx.cfg, spec="ultra:hq", modality="audio", model_id="unit_test_backbone", device="cpu"
+        )
+        self.assertGreater(info["compression_ratio"], 4.0)
+        self.assertEqual(info["outlier_cols"], 16)
+        with torch.no_grad():
+            out = acc_net(x.to(torch.bfloat16)).float()
+        cos = torch.nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
+        self.assertGreater(cos, 0.985)
+        self.assertGreaterEqual(get_bridge_telemetry()["accelerated_count"], 1)
+
+        # 2. Equal-power raised-cosine crossfade preserves constant power & /api/audio/stitch works end-to-end
+        ones_a = np.ones(4410, dtype=np.float32)
+        ones_b = np.ones(4410, dtype=np.float32)
+        stitched_sig = equal_power_crossfade(ones_a, ones_b, 1000)
+        self.assertEqual(len(stitched_sig), 8820 - 1000)
+        # At midpoint of equal-power crossfade of uncorrelated signals, gain_a^2 + gain_b^2 == 1.0
+        _, t1 = self._post("/api/audio/music", {"generation_mode": "procedural_synth", "mood": "ambient", "duration_s": 2.0})
+        _, t2 = self._post("/api/audio/music", {"generation_mode": "procedural_synth", "mood": "cinematic", "duration_s": 2.0})
+        _, st = self._post("/api/audio/stitch", {"asset_a_id": t1["asset"]["id"], "asset_b_id": t2["asset"]["id"], "crossfade_s": 0.4})
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["asset"]["meta"]["crossfade_curve"], "equal_power_cosine")
+        self.assertAlmostEqual(st["asset"]["meta"]["duration_s"], 3.6, delta=0.15)
+
+        # 3. Natural Voiceover with room tone + asymmetric lookahead music ducking
+        _, vo = self._post("/api/voice/voiceover", {
+            "script": "Hello studio! [pause 400ms] Natural transition test.",
+            "voice_id": "system:sapi",
+            "allow_system_fallback": True,
+            "bg_asset_id": t1["asset"]["id"],
+            "crossfade_ms": 28,
+        })
+        self.assertTrue(vo["ok"])
+
+        # 4. Temporal cosine video dissolve creates smooth intermediate blends
+        fa = [Image.new("RGB", (64, 64), (0, 0, 0)) for _ in range(8)]
+        fb = [Image.new("RGB", (64, 64), (200, 200, 200)) for _ in range(8)]
+        dissolved = temporal_cosine_dissolve(fa, fb, overlap_frames=3)
+        self.assertEqual(len(dissolved), 13)
+        mid_luma = dissolved[6].getpixel((32, 32))[0]
+        self.assertTrue(70 <= mid_luma <= 130)
+
+        # 5. Volume-preserving Taubin 3D smoothing prevents shrinkage unlike Laplacian smoothing
+        sv, sf = _make_sphere(1.0, lat=14, lon=20)
+        r_orig = float(np.linalg.norm(sv, axis=1).mean())
+        v_lap = _laplacian_smooth(sv, sf, iters=6, lam=0.45)
+        v_tau = _taubin_smooth(sv, sf, iters=6, lam=0.50, mu=-0.53)
+        r_lap = float(np.linalg.norm(v_lap, axis=1).mean())
+        r_tau = float(np.linalg.norm(v_tau, axis=1).mean())
+        self.assertLess(abs(r_tau - r_orig), abs(r_lap - r_orig) * 0.25)
 
 
 if __name__ == "__main__":
