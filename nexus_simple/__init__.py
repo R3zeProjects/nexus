@@ -158,6 +158,11 @@ __all__ = [
     "SpeculativeDecoder",
     "TitanPlacementPlan",
     "estimate_120b_plan",
+    "UNIVERSAL_SENSITIVE_PATTERNS",
+    "detect_repeating_blocks",
+    "accelerate_neural_model",
+    "save_universal_slab",
+    "load_universal_slab",
 ]
 
 _LAZY_RUNTIME_EXPORTS = frozenset({
@@ -177,6 +182,11 @@ _LAZY_RUNTIME_EXPORTS = frozenset({
     "SpeculativeDecoder",
     "TitanPlacementPlan",
     "estimate_120b_plan",
+    "UNIVERSAL_SENSITIVE_PATTERNS",
+    "detect_repeating_blocks",
+    "accelerate_neural_model",
+    "save_universal_slab",
+    "load_universal_slab",
 })
 
 

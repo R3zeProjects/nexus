@@ -9,8 +9,10 @@ Nexus connects local models with persistent, searchable memory while keeping res
 - **Version:** `0.4.0`
 - **License:** MIT
 
-### What's new in 0.4.0 (Titan 120B Engine)
+### What's new in 0.4.0 (Titan 120B Engine & Universal Multi-Modal Accelerator)
 
+- **Salient-Channel FP16 Outlier Protection (`outlier_cols` / `:hq` / `:oc16` / `:oc32`):** Extracts top-`K` heavy-outlier input columns into an exact FP16 sparse residual before NF2/Ternary/NF3/NF4 quantization — cutting low-bit MSE by **>65%** and restoring near-baseline cosine similarity (`>0.988` at 2-bit NF2, `>0.995` at 3-bit NF3) for `<0.8%` extra memory.
+- **Universal Multi-Modal Neural Accelerator (`accelerate_neural_model`, `save_universal_slab`, `load_universal_slab`):** Compresses and streams ANY PyTorch neural model across LLM, Image DiT, Video DiT (`Wan2.1`/`LTX-Video`), Audio (`MusicGen`), Voice (`Bark`/`VITS`/`Whisper`), and 3D (`Shap-E`/`TripoSR`/`DPT`) while protecting norms, routers, embedders, and output heads.
 - **2-bit NF2 & BitNet 1.58-bit Ternary L1 Quad-LUT (`titan_120b` / `titan_ternary`):** Packs 4 weights per byte (`2.125 bpw` with `double_quant`) with a 2 KB L1-cache-resident `(256, 4)` Quad-LUT — compressing a **120B dense model from `240 GB` → `~31.8 GB`** so it fits inside `16 GB VRAM + 32 GB RAM` with zero SSD thrashing.
 - **3-Tier Hybrid Resident Streamer (`HybridResidentStreamer`):** Pins hot layers permanently in GPU VRAM while async double-buffering remaining layers from page-locked (`pin_memory()`) host RAM over a dedicated CUDA prefetch stream overlapped with GPU compute.
 - **Sparse MoE LRU GPU Expert Cache (`MoEExpertCache`):** For 120B–141B Mixture-of-Experts models, keeps hot experts resident in GPU VRAM and streams only active top-k experts on cache miss (**10–20× less PCIe traffic**).

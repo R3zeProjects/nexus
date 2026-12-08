@@ -23,6 +23,11 @@ __all__ = [
     "SpeculativeDecoder",
     "TitanPlacementPlan",
     "estimate_120b_plan",
+    "UNIVERSAL_SENSITIVE_PATTERNS",
+    "detect_repeating_blocks",
+    "accelerate_neural_model",
+    "save_universal_slab",
+    "load_universal_slab",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -33,11 +38,22 @@ _TITAN_EXPORTS = frozenset({
     "estimate_120b_plan",
 })
 
+_UNIVERSAL_EXPORTS = frozenset({
+    "UNIVERSAL_SENSITIVE_PATTERNS",
+    "detect_repeating_blocks",
+    "accelerate_neural_model",
+    "save_universal_slab",
+    "load_universal_slab",
+})
+
 
 def __getattr__(name: str):
     if name in _TITAN_EXPORTS:
         from . import titan_120b
         return getattr(titan_120b, name)
+    if name in _UNIVERSAL_EXPORTS:
+        from . import universal_accelerator
+        return getattr(universal_accelerator, name)
     if name in __all__:
         from . import packed_layers
         return getattr(packed_layers, name)

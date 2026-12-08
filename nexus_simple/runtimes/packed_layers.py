@@ -257,6 +257,7 @@ class ResourceProfile:
     cudnn_benchmark: bool = False
     inference_mode: bool = True
     dtype: str = "bfloat16"
+    outlier_cols: int = 0
 
 
 RESOURCE_PROFILES: dict[str, ResourceProfile] = {
@@ -336,6 +337,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         allow_tf32=True,
         cudnn_benchmark=False,
         inference_mode=True,
+        outlier_cols=16,
     ),
     "mixed": ResourceProfile(
         name="mixed",
@@ -419,6 +421,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
+        outlier_cols=16,
     ),
     "extreme": ResourceProfile(
         name="extreme",
@@ -436,6 +439,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         vae_offload=True,
         allow_tf32=True,
         inference_mode=True,
+        outlier_cols=16,
     ),
     "titan_120b": ResourceProfile(
         name="titan_120b",
@@ -457,6 +461,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         allow_tf32=True,
         cudnn_benchmark=False,
         inference_mode=True,
+        outlier_cols=32,
     ),
     "titan_ternary": ResourceProfile(
         name="titan_ternary",
@@ -478,6 +483,7 @@ RESOURCE_PROFILES: dict[str, ResourceProfile] = {
         allow_tf32=True,
         cudnn_benchmark=False,
         inference_mode=True,
+        outlier_cols=32,
     ),
 }
 
@@ -503,6 +509,7 @@ def pack_profile_bits(cfg: ResourceProfile) -> int:
     bits |= (1 if cfg.cudnn_benchmark else 0) << 23
     bits |= (1 if cfg.inference_mode else 0) << 24
     bits |= (min(31, max(0, int(cfg.default_steps))) & 0x1F) << 25
+    bits |= (1 if int(cfg.outlier_cols) > 0 else 0) << 30
     return bits
 
 
@@ -530,6 +537,8 @@ def format_spec(cfg: ResourceProfile) -> str:
                 parts.append(f"ram{cfg.max_ram_gb:g}g")
     if base is None or abs(cfg.step_cache_threshold - base.step_cache_threshold) > 1e-6:
         parts.append(f"fb{cfg.step_cache_threshold:g}")
+    if base is None or int(cfg.outlier_cols) != int(base.outlier_cols):
+        parts.append(f"oc{int(cfg.outlier_cols)}")
     return ":".join(parts)
 
 
@@ -572,6 +581,12 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
             patch["vae_slicing"] = True
         elif tok == "nofp8":
             patch["fp8_compute"] = False
+        elif tok == "hq":
+            patch["outlier_cols"] = max(16, int(cfg.outlier_cols))
+        elif tok == "nohq":
+            patch["outlier_cols"] = 0
+        elif tok.startswith("oc") and tok[2:].isdigit():
+            patch["outlier_cols"] = int(tok[2:])
         elif tok.startswith("g") and tok[1:].isdigit():
             patch["group_size"] = int(tok[1:])
         elif tok.endswith("s") and tok[:-1].isdigit():
@@ -636,7 +651,7 @@ def register_codec(name: str, quant_fn, dequant_fn) -> None:
 
 def list_codecs() -> list[str]:
     """Return built-in + registered custom quantization codec names."""
-    return ["int8", "fp8", "nf4", "nf3", "minmax", *sorted(_CUSTOM_CODECS.keys())]
+    return ["int8", "fp8", "nf4", "nf3", "nf2", "ternary", "minmax", *sorted(_CUSTOM_CODECS.keys())]
 
 
 def resolve_resource_profile(profile: str | ResourceProfile = "zero", **overrides) -> ResourceProfile:
@@ -653,16 +668,23 @@ def resolve_resource_profile(profile: str | ResourceProfile = "zero", **override
         key = "mixed"
     elif key == "4bit":
         key = "eco"
+    elif key == "eco_hq":
+        key = "eco"
+        overrides.setdefault("outlier_cols", 16)
     elif key in ("3bit", "nf3"):
         key = "extreme"
-    elif key in ("ultra_compress", "max_compress"):
+    elif key in ("ultra_compress", "max_compress", "ultra_hq"):
         key = "ultra"
     elif key in ("zero_fp8", "fast_fp8", "fp8_e4m3"):
         key = "fp8"
     elif key in ("fp8_stream", "stream8"):
         key = "stream_fp8"
-    elif key in ("o1", "o1_vram", "1gb", "4gb", "lowmem", "stream_ultra", "stream"):
+    elif key in ("o1", "o1_vram", "1gb", "4gb", "lowmem", "stream_ultra", "stream", "nano_hq"):
         key = "nano"
+    elif key in ("2bit", "nf2", "120b"):
+        key = "titan_120b"
+    elif key in ("ternary", "bitnet", "1_58b"):
+        key = "titan_ternary"
     elif key in ("maxspeed", "fast", "fastest"):
         key = "max_speed"
     if key not in RESOURCE_PROFILES:
@@ -830,7 +852,7 @@ def _quantize_rows(
         mids = _get_nf2_midpoints(w.device, ternary=ternary)
         tbl = _get_nf2_table(w.device, torch.float32, ternary=ternary)
         u, scale = _mse_optimal_nf_quantize(
-            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.90, 0.80)
+            wg, mids, tbl, mse_scale_opt=mse_scale_opt, alphas=(0.88, 0.76, 0.64, 0.54)
         )
         u_flat = u.view(rows, -1).to(torch.uint8)
         packed = (
@@ -977,7 +999,7 @@ def _dequantize_rows(
 
 
 class PackedLinear(nn.Module):
-    """Drop-in inference replacement for ``nn.Linear`` storing 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit weights."""
+    """Drop-in inference replacement for ``nn.Linear`` storing 2-bit (NF2/Ternary), 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit weights with optional FP16 salient-channel outlier protection."""
 
     def __init__(
         self,
@@ -990,6 +1012,7 @@ class PackedLinear(nn.Module):
         scheme: str = "nf4",
         double_quant: bool = False,
         fp8_compute: bool = True,
+        outlier_cols: int = 0,
     ) -> None:
         super().__init__()
         if bits not in (2, 3, 4, 8):
@@ -998,6 +1021,8 @@ class PackedLinear(nn.Module):
         self.out_features = out_features
         self.bits = bits
         self.fp8_compute = bool(fp8_compute)
+        max_oc = max(0, in_features // 4) if in_features >= 8 else 0
+        self.outlier_cols = max(0, min(int(outlier_cols), max_oc))
         if bits == 8:
             self.scheme = "fp8" if (str(scheme).lower() == "fp8" and hasattr(torch, "float8_e4m3fn")) else "int8"
             self.group_size = in_features
@@ -1052,15 +1077,38 @@ class PackedLinear(nn.Module):
             self.register_buffer("bias", torch.zeros(out_features, dtype=torch.float32))
         else:
             self.register_buffer("bias", None)
+        if self.outlier_cols > 0:
+            self.register_buffer("outlier_idx", torch.zeros((self.outlier_cols,), dtype=torch.int32))
+            self.register_buffer("outlier_w", torch.zeros((out_features, self.outlier_cols), dtype=torch.float16))
+        else:
+            self.register_buffer("outlier_idx", None)
+            self.register_buffer("outlier_w", None)
         self._cached_dt: torch.dtype | None = None
+        self._cached_dev: torch.device | None = None
         self._cached_scale: torch.Tensor | None = None
         self._cached_scale_factor: torch.Tensor | None = None
         self._cached_bias: torch.Tensor | None = None
+        self._cached_outlier_idx: torch.Tensor | None = None
+        self._cached_outlier_w: torch.Tensor | None = None
         self._cached_fp8_sb: torch.Tensor | None = None
         self._cached_fp8_inv: torch.Tensor | None = None
         self._cached_w_fp8_t: torch.Tensor | None = None
         self._fp8_hw_ok: bool | None = None
         self._fast_path: int = -1  # -1=uninit, 0=generic, 1=native_fp8_mm, 2=nf_to_fp8_mm
+
+    def clear_runtime_cache(self) -> None:
+        """Reset transient device/dtype caches (used when streaming tensors between CPU and GPU)."""
+        self._cached_dt = None
+        self._cached_dev = None
+        self._cached_scale = None
+        self._cached_scale_factor = None
+        self._cached_bias = None
+        self._cached_outlier_idx = None
+        self._cached_outlier_w = None
+        self._cached_fp8_sb = None
+        self._cached_fp8_inv = None
+        self._cached_w_fp8_t = None
+        self._fast_path = -1
 
     @classmethod
     def from_linear(
@@ -1073,8 +1121,9 @@ class PackedLinear(nn.Module):
         mse_scale_opt: bool = True,
         double_quant: bool = False,
         fp8_compute: bool = True,
+        outlier_cols: int = 0,
     ) -> "PackedLinear":
-        """Quantize an ``nn.Linear`` into a ``PackedLinear``."""
+        """Quantize an ``nn.Linear`` into a ``PackedLinear`` with optional FP16 salient-channel protection."""
         mod = cls(
             linear.in_features,
             linear.out_features,
@@ -1084,11 +1133,24 @@ class PackedLinear(nn.Module):
             scheme=scheme,
             double_quant=double_quant,
             fp8_compute=fp8_compute,
-        )
-        q, scale, zeros, _, _ = _quantize_rows(
-            linear.weight, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt
+            outlier_cols=outlier_cols,
         )
         dev = linear.weight.device
+        w_src = linear.weight.detach()
+        if mod.outlier_cols > 0 and mod.outlier_idx is not None and mod.outlier_w is not None:
+            w_f32 = w_src.to(torch.float32)
+            salience = w_f32.abs().amax(dim=0) + 0.15 * w_f32.norm(dim=0)
+            top_idx = torch.topk(salience, k=mod.outlier_cols, largest=True, sorted=True).indices
+            out_w = w_f32.index_select(1, top_idx).to(torch.float16)
+            w_work = w_f32.clone()
+            w_work.index_fill_(1, top_idx, 0.0)
+            mod.outlier_idx.copy_(top_idx.to(device=dev, dtype=torch.int32))
+            mod.outlier_w.copy_(out_w.to(device=dev))
+        else:
+            w_work = w_src
+        q, scale, zeros, _, _ = _quantize_rows(
+            w_work, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt
+        )
         mod.qweight.copy_(q.to(dev))
         if mod.double_quant and mod.scale_factor is not None:
             sq, sf = _quantize_scales_u8(scale.to(torch.float32))
@@ -1122,7 +1184,7 @@ class PackedLinear(nn.Module):
             if (self.double_quant and self.scale_factor is not None)
             else self.scale
         )
-        return _dequantize_rows(
+        base_w = _dequantize_rows(
             self.qweight,
             sc,
             self.zeros,
@@ -1132,15 +1194,31 @@ class PackedLinear(nn.Module):
             torch.float32,
             scheme=self.scheme,
         )
+        if self.outlier_cols > 0 and self.outlier_idx is not None and self.outlier_w is not None:
+            base_w = base_w.clone()
+            base_w.index_add_(1, self.outlier_idx.to(torch.long), self.outlier_w.to(torch.float32))
+        return base_w
+
+    def _apply_outlier_residual(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        if self.outlier_cols > 0 and self._cached_outlier_idx is not None and self._cached_outlier_w is not None:
+            x_sel = x.index_select(-1, self._cached_outlier_idx)
+            return out + F.linear(x_sel, self._cached_outlier_w)
+        return out
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         dt = x.dtype
-        if self._cached_dt != dt or (
-            not self.double_quant
-            and self._cached_scale is not None
-            and self._cached_scale.device != self.scale.device
+        dev = x.device
+        if (
+            self._cached_dt != dt
+            or self._cached_dev != dev
+            or (
+                not self.double_quant
+                and self._cached_scale is not None
+                and self._cached_scale.device != self.scale.device
+            )
         ):
             self._cached_dt = dt
+            self._cached_dev = dev
             if not self.double_quant:
                 self._cached_scale = self.scale if self.scale.dtype == dt else self.scale.to(dt)
             else:
@@ -1149,6 +1227,14 @@ class PackedLinear(nn.Module):
             self._cached_bias = (
                 None if self.bias is None else (self.bias if self.bias.dtype == dt else self.bias.to(dt))
             )
+            if self.outlier_cols > 0 and self.outlier_idx is not None and self.outlier_w is not None:
+                self._cached_outlier_idx = self.outlier_idx.to(device=dev, dtype=torch.long)
+                self._cached_outlier_w = (
+                    self.outlier_w if (self.outlier_w.dtype == dt and self.outlier_w.device == dev) else self.outlier_w.to(device=dev, dtype=dt)
+                )
+            else:
+                self._cached_outlier_idx = None
+                self._cached_outlier_w = None
             self._cached_fp8_sb = None
             self._cached_fp8_inv = None
             self._cached_w_fp8_t = None
@@ -1190,7 +1276,8 @@ class PackedLinear(nn.Module):
                     out_dtype=dt,
                     use_fast_accum=True,
                 )
-                return out2d.reshape(*orig_shape[:-1], self.out_features)
+                out = out2d.reshape(*orig_shape[:-1], self.out_features)
+                return self._apply_outlier_residual(x, out)
         elif fp == 2:
             orig_shape = x.shape
             x2d = x.reshape(-1, self.in_features)
@@ -1224,7 +1311,8 @@ class PackedLinear(nn.Module):
                     out_dtype=dt,
                     use_fast_accum=True,
                 )
-                return out2d.reshape(*orig_shape[:-1], self.out_features)
+                out = out2d.reshape(*orig_shape[:-1], self.out_features)
+                return self._apply_outlier_residual(x, out)
 
         w = _dequantize_rows(
             self.qweight,
@@ -1236,7 +1324,8 @@ class PackedLinear(nn.Module):
             dt,
             scheme=self.scheme,
         )
-        return F.linear(x, w, self._cached_bias)
+        out = F.linear(x, w, self._cached_bias)
+        return self._apply_outlier_residual(x, out)
 
 
 class PackedEmbedding(nn.Module):
@@ -1321,6 +1410,7 @@ def pack_module(
     mse_scale_opt: bool = True,
     double_quant: bool = False,
     fp8_compute: bool = True,
+    outlier_cols: int = 0,
 ) -> nn.Module:
     """Recursively replace ``nn.Linear`` and ``nn.Embedding`` with packed equivalents in-place."""
     for name, child in list(module.named_children()):
@@ -1336,10 +1426,11 @@ def pack_module(
                     mse_scale_opt=mse_scale_opt,
                     double_quant=double_quant,
                     fp8_compute=fp8_compute,
+                    outlier_cols=outlier_cols,
                 ),
             )
         elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
-            emb_bits = 4 if bits == 3 else bits
+            emb_bits = 4 if bits in (2, 3) else bits
             setattr(module, name, PackedEmbedding.from_embedding(child, bits=emb_bits, group_size=group_size))
         else:
             pack_module(
@@ -1351,6 +1442,7 @@ def pack_module(
                 mse_scale_opt=mse_scale_opt,
                 double_quant=double_quant,
                 fp8_compute=fp8_compute,
+                outlier_cols=outlier_cols,
             )
     return module
 
@@ -1384,6 +1476,7 @@ def pack_module_mixed(
     adaptive_sensitivity: bool = True,
     sensitivity_threshold: float = 12.0,
     fp8_compute: bool = True,
+    outlier_cols: int = 0,
     prefix: str = "",
 ) -> nn.Module:
     """Quantize sensitive/high-outlier layers at higher precision and bulky MLPs at lower precision."""
@@ -1398,10 +1491,13 @@ def pack_module_mixed(
             bits = sensitive_bits if is_sensitive else default_bits
             if bits == 8:
                 layer_scheme = "fp8" if (scheme == "fp8" or (use_fp8_8bit and child.weight.is_cuda)) else "int8"
+            elif bits == 2:
+                layer_scheme = "ternary" if scheme == "ternary" else "nf2"
             elif bits == 3:
                 layer_scheme = "nf3"
             else:
-                layer_scheme = "nf4" if scheme in ("nf3", "fp8") else scheme
+                layer_scheme = "nf4" if scheme in ("nf2", "ternary", "nf3", "fp8") else scheme
+            layer_oc = 0 if bits == 8 else int(outlier_cols)
             setattr(
                 module,
                 name,
@@ -1413,10 +1509,11 @@ def pack_module_mixed(
                     mse_scale_opt=mse_scale_opt,
                     double_quant=double_quant,
                     fp8_compute=fp8_compute,
+                    outlier_cols=layer_oc,
                 ),
             )
         elif isinstance(child, nn.Embedding) and child.weight.numel() >= min_numel:
-            emb_bits = 4 if sensitive_bits == 3 else sensitive_bits
+            emb_bits = 4 if sensitive_bits in (2, 3) else sensitive_bits
             setattr(module, name, PackedEmbedding.from_embedding(child, bits=emb_bits, group_size=group_size))
         else:
             pack_module_mixed(
@@ -1432,6 +1529,7 @@ def pack_module_mixed(
                 adaptive_sensitivity=adaptive_sensitivity,
                 sensitivity_threshold=sensitivity_threshold,
                 fp8_compute=fp8_compute,
+                outlier_cols=outlier_cols,
                 prefix=full_name,
             )
     return module
@@ -1466,7 +1564,7 @@ def auto_profile(**overrides) -> ResourceProfile:
 
 
 def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Module:
-    """One-line model compression using a ResourceProfile (``zero`` | ``fp8`` | ``mixed`` | ``eco`` | ``ultra`` | ``extreme``)."""
+    """One-line model compression using a ResourceProfile (``zero`` | ``fp8`` | ``mixed`` | ``eco`` | ``ultra`` | ``extreme`` | ``titan_120b``)."""
     cfg = resolve_resource_profile(profile_name, **overrides)
     if cfg.quant_mode == "mixed":
         return pack_module_mixed(
@@ -1481,6 +1579,7 @@ def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Modul
             adaptive_sensitivity=cfg.adaptive_sensitivity,
             sensitivity_threshold=cfg.sensitivity_threshold,
             fp8_compute=cfg.fp8_compute,
+            outlier_cols=cfg.outlier_cols,
         )
     return pack_module(
         module,
@@ -1491,6 +1590,7 @@ def pack(module: nn.Module, profile_name: str = "zero", **overrides) -> nn.Modul
         mse_scale_opt=cfg.mse_scale_opt,
         double_quant=cfg.double_quant,
         fp8_compute=cfg.fp8_compute,
+        outlier_cols=0 if cfg.quant_bits == 8 else cfg.outlier_cols,
     )
 
 
