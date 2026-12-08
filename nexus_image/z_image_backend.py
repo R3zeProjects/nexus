@@ -619,14 +619,18 @@ class HeavyZImageSession:
 
         if torch.cuda.is_available():
             max_vram = getattr(self.resource_profile, "max_vram_gb", None)
-            if max_vram is not None and float(max_vram) > 0.0:
-                total_vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
-                if float(max_vram) < total_vram_gb:
-                    frac = max(0.05, min(0.95, float(max_vram) / total_vram_gb))
-                    try:
-                        torch.cuda.set_per_process_memory_fraction(frac)
-                    except Exception:
-                        pass
+            total_vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
+            if max_vram is not None and 0.0 < float(max_vram) < total_vram_gb:
+                frac = max(0.05, min(0.95, float(max_vram) / total_vram_gb))
+                try:
+                    torch.cuda.set_per_process_memory_fraction(frac)
+                except Exception:
+                    pass
+            else:
+                try:
+                    torch.cuda.set_per_process_memory_fraction(1.0)
+                except Exception:
+                    pass
             torch.backends.cuda.matmul.allow_tf32 = bool(self.allow_tf32)
             torch.backends.cudnn.allow_tf32 = bool(self.allow_tf32)
             # Disable cuDNN benchmark under strict VRAM caps to prevent 10+ GB scratch workspace spikes

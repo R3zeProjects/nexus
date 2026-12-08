@@ -201,11 +201,11 @@ def quantize_module_to_device(
                     )
                     layer_scheme = "fp8" if use_fp8_layer else "int8"
                 elif layer_bits == 2:
-                    layer_scheme = "ternary" if quant_scheme == "ternary" else "nf2"
+                    layer_scheme = "ternary5" if quant_scheme == "ternary5" else ("ternary" if quant_scheme == "ternary" else "nf2")
                 elif layer_bits == 3:
                     layer_scheme = "nf3"
                 else:
-                    layer_scheme = "nf4" if quant_scheme in ("nf2", "ternary", "nf3", "fp8") else quant_scheme
+                    layer_scheme = "nf4" if quant_scheme in ("nf2", "ternary", "ternary5", "nf3", "fp8") else quant_scheme
                 packed = PackedLinear.from_linear(
                     child,
                     bits=layer_bits,
