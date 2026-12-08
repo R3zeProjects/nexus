@@ -54,6 +54,16 @@ class ImageStudioEngine:
         if max_ram_gb is not None and float(max_ram_gb) > 0:
             kwargs["max_ram_gb"] = float(max_ram_gb)
         inst = NexusImage(**kwargs)
+        # Bound cached GPU pipeline instances to prevent VRAM accumulation across spec switches
+        if len(self._nexus_instances) >= 2:
+            self._nexus_instances.clear()
+            try:
+                import gc, torch
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
         self._nexus_instances[key] = inst
         return inst
 

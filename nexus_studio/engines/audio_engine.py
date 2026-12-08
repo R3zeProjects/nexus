@@ -417,3 +417,53 @@ class AudioStudioEngine:
             meta={"subtype": "mix", "duration_s": round(len(out_l) / sra, 2), "sample_rate": sra},
         )
         return {"ok": True, "asset": asset}
+
+    def generate_modal(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Physics R&D v2: Vectorized Physical Modal Synthesizer (plucked string + resonant drum membrane)."""
+        t0 = time.perf_counter()
+        duration_s = max(0.5, min(15.0, float(params.get("duration_s", 3.0))))
+        n_modes = max(4, min(32, int(params.get("modes", 16))))
+        string_len = max(0.2, min(2.0, float(params.get("string_L_m", 0.65))))
+        tension = max(20.0, min(300.0, float(params.get("string_T_N", 80.0))))
+        mu = max(0.001, min(0.02, float(params.get("string_mu", 0.004))))
+
+        n = int(SR * duration_s)
+        t = np.arange(n, dtype=np.float32) / SR
+
+        # 1. Plucked string harmonic modes: f_k = (k / 2L) * sqrt(T / mu)
+        f0 = math.sqrt(tension / mu) / (2.0 * string_len)
+        ks = np.arange(1, n_modes + 1, dtype=np.float32)[:, None]
+        freqs_s = f0 * ks
+        amps_s = (1.0 / (ks ** 1.35)) * np.sin(math.pi * ks * 0.23)  # pluck at 23% length
+        damp_s = 1.4 + 0.32 * ks
+        # Vectorized modal sum in chunks to keep RAM tiny
+        sig_l = np.zeros(n, dtype=np.float32)
+        sig_r = np.zeros(n, dtype=np.float32)
+        for k_idx in range(n_modes):
+            m_wave = float(amps_s[k_idx, 0]) * np.exp(-float(damp_s[k_idx, 0]) * t) * np.sin(2.0 * math.pi * float(freqs_s[k_idx, 0]) * t)
+            pan = 0.5 + 0.25 * math.sin(k_idx * 0.7)
+            sig_l += m_wave * (1.0 - pan * 0.35)
+            sig_r += m_wave * (0.65 + pan * 0.35)
+
+        # 2. Axisymmetric drum membrane Bessel zeros J_0(alpha_m) = 0
+        bessel_zeros = [2.4048, 5.5201, 8.6537, 11.7915, 14.9309, 18.0711, 21.2116, 24.3525]
+        c_mem = float(params.get("membrane_c", 60.0))
+        r_mem = float(params.get("membrane_r", 0.15))
+        for j, alpha in enumerate(bessel_zeros[: max(2, n_modes // 3)]):
+            fm = (alpha * c_mem) / (2.0 * math.pi * r_mem)
+            dm = 4.5 + 1.1 * j
+            am = 0.45 / ((j + 1) ** 1.2)
+            mw = am * np.exp(-dm * t) * np.sin(2.0 * math.pi * fm * t)
+            sig_l += mw
+            sig_r += mw * 0.97
+
+        out_path = self.assets.new_path("audio", "wav", prefix=f"modal_{n_modes}")
+        _write_stereo_wav(out_path, sig_l, sig_r, SR)
+        asset = self.assets.register(
+            "audio", out_path, title=f"Modal Physics ({n_modes} modes · {f0:.1f}Hz)",
+            meta={
+                "subtype": "modal_physics", "modes": n_modes, "fundamental_hz": round(f0, 2),
+                "duration_s": duration_s, "sample_rate": SR, "elapsed_s": round(time.perf_counter() - t0, 2),
+            },
+        )
+        return {"ok": True, "asset": asset}

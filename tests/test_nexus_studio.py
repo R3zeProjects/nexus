@@ -359,6 +359,24 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}/api/assets/export_bundle", timeout=20) as r:
             self.assertEqual(r.read(2), b"PK")
 
+    def test_18_v030_physics_rnd_and_optimizations(self) -> None:
+        # 1. Physics R&D v2: Modal acoustic synthesizer (string f0 ~ 108.79 Hz)
+        _, mod = self._post("/api/audio/modal", {"modes": 16, "duration_s": 2.0, "string_L_m": 0.65, "string_T_N": 80.0, "string_mu": 0.004})
+        self.assertTrue(mod["ok"])
+        self.assertAlmostEqual(mod["asset"]["meta"]["fundamental_hz"], 108.79, places=1)
+
+        # 2. Physics R&D v2: Welded Mobius strip topological invariants (Euler chi = 0, orientation_conflict = True)
+        _, mob = self._post("/api/3d/generate", {"generation_mode": "parametric", "preset": "mobius"})
+        _, val = self._post("/api/3d/validate", {"asset_id": mob["asset"]["id"]})
+        self.assertEqual(val["euler_characteristic"], 0)
+        self.assertTrue(val["orientation_conflict"])
+
+        # 3. Incremental Code Lint & Symbol cache hits
+        _, lint1 = self._post("/api/code/lint", {})
+        _, lint2 = self._post("/api/code/lint", {})
+        self.assertTrue(lint1["ok"] and lint2["ok"])
+        self.assertGreaterEqual(lint2["cached_skips"], lint1["checked_files"])
+
 
 if __name__ == "__main__":
     unittest.main()

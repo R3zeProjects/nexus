@@ -99,11 +99,12 @@ class VideoStudioEngine:
         ]
 
         n_kf = len(prepared)
-        for i in range(total_frames):
-            u = i / max(1, total_frames - 1)  # 0..1
-            # Smooth ease-in-out
-            ease = 0.5 - 0.5 * math.cos(math.pi * u)
+        from concurrent.futures import ThreadPoolExecutor
 
+        def _render_frame(i: int):
+            u = i / max(1, total_frames - 1)
+            # Physics R&D v2: Hermite / Quadratic smooth state trajectory (zero jerk at endpoints)
+            ease = u * u * (3.0 - 2.0 * u)
             if n_kf == 1:
                 src = prepared[0]
             else:
@@ -111,24 +112,17 @@ class VideoStudioEngine:
                 idx0 = min(n_kf - 1, int(seg))
                 idx1 = min(n_kf - 1, idx0 + 1)
                 blend = seg - idx0
-                src = (
-                    prepared[idx0]
-                    if idx0 == idx1
-                    else Image.blend(prepared[idx0], prepared[idx1], blend)
-                )
-
-            frame = self._camera_crop(src, width, height, motion, u, ease)
-
-            # Subtle cinematic breathing exposure
+                blend_s = blend * blend * (3.0 - 2.0 * blend)
+                src = prepared[idx0] if idx0 == idx1 else Image.blend(prepared[idx0], prepared[idx1], blend_s)
+            fr = self._camera_crop(src, width, height, motion, u, ease)
             if motion == "orbit_pulse":
-                frame = ImageEnhance.Brightness(frame).enhance(
-                    1.0 + 0.06 * math.sin(2.0 * math.pi * u)
-                )
-
+                fr = ImageEnhance.Brightness(fr).enhance(1.0 + 0.06 * math.sin(2.0 * math.pi * u))
             if caption:
-                frame = self._draw_caption(frame, caption)
+                fr = self._draw_caption(fr, caption)
+            return fr
 
-            frames.append(frame)
+        with ThreadPoolExecutor(max_workers=min(4, max(1, total_frames // 4))) as pool:
+            frames = list(pool.map(_render_frame, range(total_frames)))
 
         # Save output (Animated WebP, GIF, or MP4 if ffmpeg available)
         ext = "webp" if fmt not in ("gif", "mp4") else fmt

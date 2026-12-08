@@ -316,6 +316,8 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                     return _run_governed("audio", "process", lambda: ctx.audio.process_audio(body))
                 if path == "/api/audio/mix":
                     return _run_governed("audio", "mix", lambda: ctx.audio.mix_tracks(body))
+                if path == "/api/audio/modal":
+                    return _run_governed("audio", "modal", lambda: ctx.audio.generate_modal(body))
 
                 # Local Model Registry
                 if path == "/api/models/scan":
