@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class ModelRequiredError(RuntimeError):
@@ -229,6 +229,7 @@ class ModelRegistry:
         self.cfg = cfg
         self._models: List[LocalModel] = []
         self._scanned_at = 0.0
+        self._llm_status_cache: Tuple[float, Dict[str, Any]] = (0.0, {})
         self._lock = threading.Lock()
         self.downloads: Dict[str, Dict[str, Any]] = {}
         self.hw = {"vram_total_gb": 0.0, "ram_total_gb": 0.0}
@@ -290,7 +291,25 @@ class ModelRegistry:
         if not m.backend:
             m.backend = c.backend
 
-    def _scan_lmstudio(self, found: List[LocalModel]) -> None:
+    def _scan_lmstudio(self, found: List[LocalModel], use_cli: bool = False) -> None:
+        # Fast 2ms direct scan of ~/.lmstudio/models first (avoids 6-15s lms.exe cold daemon spawn!)
+        lm_dir = Path.home() / ".lmstudio" / "models"
+        if lm_dir.is_dir() and not use_cli:
+            for g in list(lm_dir.rglob("*.gguf"))[:20]:
+                if "mmproj" in g.name.lower() or "embed" in g.name.lower():
+                    continue
+                size = round(g.stat().st_size / (1024 ** 3), 2)
+                key = g.stem.lower()
+                m = LocalModel(
+                    id=f"lms:{key}", kind="llm", name=g.stem, path=str(g), size_gb=size,
+                    backend="nexus-simple+lmstudio", min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0,
+                    extra={"model_key": key},
+                )
+                if "qwen3-8b" in key:
+                    self._apply_catalog(m, "qwen3-8b")
+                    m.min_vram_gb = 6.0
+                found.append(m)
+            return
         items = []
         if LMS_EXE.exists():
             try:
@@ -300,25 +319,6 @@ class ModelRegistry:
                 items = json.loads(proc.stdout[start:]) if start >= 0 else []
             except Exception:
                 items = []
-        if not items:
-            # Fast zero-latency fallback: scan ~/.lmstudio/models directly for GGUF files
-            lm_dir = Path.home() / ".lmstudio" / "models"
-            if lm_dir.is_dir():
-                for g in list(lm_dir.rglob("*.gguf"))[:20]:
-                    if "mmproj" in g.name.lower() or "embed" in g.name.lower():
-                        continue
-                    size = round(g.stat().st_size / (1024 ** 3), 2)
-                    key = g.stem.lower()
-                    m = LocalModel(
-                        id=f"lms:{key}", kind="llm", name=g.stem, path=str(g), size_gb=size,
-                        backend="nexus-simple+lmstudio", min_vram_gb=round(size * 1.15, 1), min_ram_gb=8.0,
-                        extra={"model_key": key},
-                    )
-                    if "qwen3-8b" in key:
-                        self._apply_catalog(m, "qwen3-8b")
-                        m.min_vram_gb = 6.0
-                    found.append(m)
-            return
         for it in items:
             if it.get("type") != "llm":
                 continue
@@ -596,16 +596,21 @@ class ModelRegistry:
         return importlib.util.find_spec("piper") is not None or shutil.which("piper") is not None
 
     # ---------------------------------------------------------------- LM Studio control (local LLM server)
-    def llm_server_status(self) -> Dict[str, Any]:
+    def llm_server_status(self, force: bool = False) -> Dict[str, Any]:
         import urllib.request
 
+        now = time.time()
+        if not force and self._llm_status_cache[1] and (now - self._llm_status_cache[0] < 10.0):
+            return self._llm_status_cache[1]
         base = self.cfg.llm_base_url.rstrip("/")
         try:
-            with urllib.request.urlopen(f"{base}/models", timeout=2) as r:
+            with urllib.request.urlopen(f"{base}/models", timeout=0.25) as r:
                 data = json.loads(r.read().decode("utf-8"))
-            return {"online": True, "base_url": base, "loaded": [m.get("id") for m in data.get("data", [])]}
+            res = {"online": True, "base_url": base, "loaded": [m.get("id") for m in data.get("data", [])]}
         except Exception as exc:
-            return {"online": False, "base_url": base, "loaded": [], "error": str(exc)}
+            res = {"online": False, "base_url": base, "loaded": [], "error": str(exc)}
+        self._llm_status_cache = (now, res)
+        return res
 
     def start_llm(self, model_id: str = "") -> Dict[str, Any]:
         """Start LM Studio's local server and load the chosen (or best) LLM via the official `lms` CLI."""
