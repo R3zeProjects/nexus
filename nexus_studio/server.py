@@ -339,7 +339,15 @@ def create_server(cfg: StudioConfig) -> ThreadingHTTPServer:
                 if path == "/api/models/download":
                     return self._send_json(ctx.registry.download(body.get("catalog_id", "")))
                 if path == "/api/models/llm/start":
-                    return self._send_json(ctx.registry.start_llm(body.get("model_id", ""), body.get("mode", "auto"), body.get("thinking", "auto")))
+                    return self._send_json(
+                        ctx.registry.start_llm(
+                            body.get("model_id", ""),
+                            body.get("mode", "auto"),
+                            body.get("thinking", "auto"),
+                            body.get("max_vram_gb"),
+                            body.get("max_ram_gb"),
+                        )
+                    )
                 if path == "/api/models/recommend":
                     return self._send_json(ctx.registry.recommend_for_task(body.get("task", "")))
 

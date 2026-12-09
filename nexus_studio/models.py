@@ -745,7 +745,14 @@ class ModelRegistry:
             else:
                 eff_mode = "balanced"
 
-        if eff_mode == "economy":
+        if eff_mode == "nano":
+            nano_vram_mb = min(3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
+            flags = (
+                [*base_perf, "--cpu-moe", "--mmap", "--fit", "on", "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                if is_moe
+                else [*base_perf, "--mmap", "--fit", "on", "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+            )
+        elif eff_mode == "economy":
             eco_lim = min(6144 if is_giant_nvme else 3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
             flags = (
                 [*base_perf, "--cpu-moe", "--mmap", "--fit", "on", "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
@@ -764,15 +771,22 @@ class ModelRegistry:
         th = (thinking or "auto").strip().lower()
         if th in ("off", "false", "0", "fast"):
             flags.extend(["--reasoning", "off", "--reasoning-budget", "0"])
-        elif th == "low" or (th == "auto" and is_moe and eff_mode == "economy"):
+        elif th == "low" or (th == "auto" and is_moe and eff_mode in ("economy", "nano")):
             flags.extend(["--reasoning-budget", "256"])
 
         mmproj = m.extra.get("mmproj")
-        if mmproj and Path(mmproj).is_file() and eff_mode != "economy":
+        if mmproj and Path(mmproj).is_file() and eff_mode not in ("economy", "nano"):
             flags.extend(["--mmproj", str(mmproj)])
         return eff_mode, flags
 
-    def start_llm(self, model_id: str = "", mode: str = "auto", thinking: str = "auto") -> Dict[str, Any]:
+    def start_llm(
+        self,
+        model_id: str = "",
+        mode: str = "auto",
+        thinking: str = "auto",
+        max_vram_gb: Optional[float] = None,
+        max_ram_gb: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
         if model_id:
@@ -807,15 +821,22 @@ class ModelRegistry:
                 stderr=subprocess.DEVNULL,
             )
             self._spawned_llm_proc = proc
-            # v0.5.4: Hard OS-level RAM Working Set cap so mmap MoE models NEVER breach the 4.0 GB free RAM reserve!
+            # v0.5.4: Hard OS-level RAM Working Set cap (nano=4GB, economy<=12GB, performance<=avail-4.5GB)
             ram_cap_gb = 0.0
             try:
                 from nexus_simple.runtimes.bus_io import enforce_process_ram_cap, get_safe_memory_budgets
 
                 bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.5)
-                if bud["safe_ram_budget_gb"] >= 2.0:
-                    if enforce_process_ram_cap(proc.pid, bud["safe_ram_budget_gb"]):
-                        ram_cap_gb = bud["safe_ram_budget_gb"]
+                target_cap = bud["safe_ram_budget_gb"]
+                if eff_mode == "nano":
+                    target_cap = min(target_cap, 4.0)
+                elif eff_mode == "economy":
+                    target_cap = min(target_cap, 12.0)
+                if max_ram_gb is not None and float(max_ram_gb) > 0:
+                    target_cap = min(target_cap, float(max_ram_gb))
+                if target_cap >= 1.5:
+                    if enforce_process_ram_cap(proc.pid, target_cap):
+                        ram_cap_gb = round(target_cap, 2)
             except Exception:
                 pass
             for _ in range(90):
