@@ -63,7 +63,6 @@ from .retrieval.vector_store import (
 from .memory_core.store import FactStore, Fact, CapacityError, ConflictError
 from .memory_core.session import Session, Result
 from .retrieval.evidence import EvidenceIndex
-from .runtimes.moe_compress import MoEDeltaBank, MoELowRankBank, TieredMoECompressor
 from .runtimes.weight_compression import WeightOptClient, compress_weights, restore_weights, inspect_weights
 from .memory_core.system import SVYAZ
 
@@ -76,7 +75,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
@@ -193,6 +192,9 @@ _LAZY_RUNTIME_EXPORTS = frozenset({
     "accelerate_neural_model",
     "save_universal_slab",
     "load_universal_slab",
+    "MoEDeltaBank",
+    "MoELowRankBank",
+    "TieredMoECompressor",
 })
 
 

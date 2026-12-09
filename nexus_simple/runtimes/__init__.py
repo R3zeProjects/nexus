@@ -28,6 +28,9 @@ __all__ = [
     "accelerate_neural_model",
     "save_universal_slab",
     "load_universal_slab",
+    "MoEDeltaBank",
+    "MoELowRankBank",
+    "TieredMoECompressor",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -46,8 +49,17 @@ _UNIVERSAL_EXPORTS = frozenset({
     "load_universal_slab",
 })
 
+_MOE_COMPRESS_EXPORTS = frozenset({
+    "MoEDeltaBank",
+    "MoELowRankBank",
+    "TieredMoECompressor",
+})
+
 
 def __getattr__(name: str):
+    if name in _MOE_COMPRESS_EXPORTS:
+        from . import moe_compress
+        return getattr(moe_compress, name)
     if name in _TITAN_EXPORTS:
         from . import titan_120b
         return getattr(titan_120b, name)

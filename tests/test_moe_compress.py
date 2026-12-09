@@ -85,6 +85,58 @@ class MoECompressV060Tests(unittest.TestCase):
                 cos = float(torch.nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item())
                 self.assertGreater(cos, 0.975)
 
+    def test_04_spectral_quality_auto_gate_selects_and_falls_back(self) -> None:
+        # 1) Correlated low-rank MoE experts -> auto gate MUST pick lowrank_svd
+        corr = _make_correlated_moe_experts(num_experts=10, dim=256, rank=16)
+        comp_lr, rep_lr = TieredMoECompressor.from_experts(
+            corr, hot_ratio=0.2, warm_ratio=0.2, cold_mode="auto", cold_rank=16, min_cold_cos=0.90
+        )
+        self.assertEqual(rep_lr["cold_gate_selected"], "lowrank_svd")
+        self.assertFalse(rep_lr["cold_gate_fallback"])
+        self.assertGreaterEqual(rep_lr["cold_svd_probe_cos"], 0.90)
+
+        # 2) Full-rank independent weights -> auto gate MUST fall back to delta_ternary5
+        torch.manual_seed(77)
+        full_rank = []
+        for _ in range(10):
+            lin = nn.Linear(256, 256, bias=False)
+            with torch.no_grad():
+                lin.weight.copy_(torch.randn(256, 256) * 0.05)
+            full_rank.append(lin.eval())
+        comp_fb, rep_fb = TieredMoECompressor.from_experts(
+            full_rank, hot_ratio=0.2, warm_ratio=0.2, cold_mode="auto", cold_rank=16, min_cold_cos=0.90
+        )
+        self.assertEqual(rep_fb["cold_gate_selected"], "delta_ternary5")
+        self.assertTrue(rep_fb["cold_gate_fallback"])
+        self.assertLess(rep_fb["cold_svd_probe_cos"], 0.90)
+        x = torch.randn(4, 256)
+        with torch.inference_mode():
+            cold_id = next(iter(comp_fb.cold_remap.keys()))
+            cos = float(
+                torch.nn.functional.cosine_similarity(
+                    full_rank[cold_id](x).flatten(), comp_fb.forward_expert(cold_id, x).flatten(), dim=0
+                ).item()
+            )
+        self.assertGreater(cos, 0.88)
+
+    def test_05_moe_delta_bank_nf3_high_fidelity(self) -> None:
+        torch.manual_seed(99)
+        experts = []
+        for _ in range(8):
+            lin = nn.Linear(256, 256, bias=False)
+            with torch.no_grad():
+                lin.weight.copy_(torch.randn(256, 256) * 0.04)
+            experts.append(lin.eval())
+        bank = MoEDeltaBank.from_experts(experts, delta_scheme="nf3", delta_outlier_cols=16)
+        x = torch.randn(4, 256)
+        with torch.inference_mode():
+            cos = float(
+                torch.nn.functional.cosine_similarity(
+                    experts[2](x).flatten(), bank.forward_expert(2, x).flatten(), dim=0
+                ).item()
+            )
+        self.assertGreater(cos, 0.97)
+
 
 if __name__ == "__main__":
     unittest.main()

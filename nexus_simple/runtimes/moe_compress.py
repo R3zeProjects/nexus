@@ -1,4 +1,4 @@
-"""MoE-Aware Compression & Acceleration Engine for nexus-simple v0.6.0.
+"""MoE-Aware Compression & Acceleration Engine for nexus-simple v0.6.2.
 
 Synthesizes WeightOpt 1.4 research (shared-base delta coding, truncated SVD low-rank experts,
 affine residual compensation, and WOT1 hot/warm/cold Zipf tiering) with NEXUS Spec §09 / H03 / H05
@@ -6,14 +6,12 @@ to compress and accelerate sparse Mixture-of-Experts layers (e.g. Qwen4-35B-A3B,
 
 1. ``MoELowRankBank``: W_e ≈ W_shared + U_e V_e^T (INT8 quantized rank-r factors).
    Computes W_shared @ x ONCE per token across all active experts, then adds tiny rank-r deltas.
-   Achieves 10x–25x compression vs BF16 and 3x–8x faster batched multi-expert execution.
-2. ``MoEDeltaBank``: W_e ≈ W_shared + Q_ternary5(W_e - W_shared) with WeightOpt v0.6 closed-form
-   per-row affine compensation folded into scale (0 extra bytes, ~9.5x compression vs BF16,
-   drastically higher cosine similarity than standalone ternary5 on correlated MoE experts).
-3. ``TieredMoECompressor``: Zipf-law Hot/Warm/Cold precision tiering (WOT1 / H03):
-   - Hot experts (top 20%): FP8 / NF4:hq
-   - Warm experts (next 30%): NF3:hq
-   - Cold experts (bottom 50%): Shared-Base + Ternary5 or Low-Rank SVD
+   Achieves 10x–49x compression vs BF16 and 3x–8x faster batched multi-expert execution on low-rank deltas.
+2. ``MoEDeltaBank``: W_e ≈ W_shared + Q(W_e - W_shared) (``ternary5``, ``nf3``, or ``nf4``) with
+   WeightOpt v0.6 closed-form per-row affine compensation folded into scale (0 extra bytes).
+3. ``TieredMoECompressor``: Zipf-law Hot/Warm/Cold precision tiering (WOT1 / H03) with v0.6.2
+   Spectral Quality Auto-Gate (``cold_mode="auto"``): probes real SVD reconstruction cosine before
+   committing to ``MoELowRankBank`` and automatically falls back to ``MoEDeltaBank`` on full-rank matrices.
 """
 from __future__ import annotations
 
@@ -135,6 +133,43 @@ class MoELowRankBank(nn.Module):
             torch.stack(v_s_list, dim=0).contiguous(),
         )
 
+    @classmethod
+    @torch.no_grad()
+    def probe_svd_cosine(
+        cls,
+        experts: Sequence[nn.Linear],
+        *,
+        rank: int = 32,
+        sample_count: int = 3,
+    ) -> float:
+        """Fast O(sample_count) spectral gate: estimates real cosine similarity of rank-r SVD deltas (v0.6.2)."""
+        if not experts:
+            return 0.0
+        out_f, in_f = experts[0].weight.shape
+        dev = experts[0].weight.device
+        num_e = len(experts)
+        eff_rank = max(4, min(int(rank), min(out_f, in_f) // 2))
+
+        w_sum = torch.zeros((out_f, in_f), device=dev, dtype=torch.float32)
+        for e in experts:
+            w_sum.add_(e.weight.detach().to(device=dev, dtype=torch.float32))
+        w_bar = w_sum / float(num_e)
+        del w_sum
+
+        step = max(1, num_e // max(1, sample_count))
+        sample_ids = list(range(0, num_e, step))[: max(1, sample_count)]
+        cos_vals: List[float] = []
+        for idx in sample_ids:
+            w_e = experts[idx].weight.detach().to(device=dev, dtype=torch.float32)
+            delta = w_e - w_bar
+            u, s, v = torch.svd_lowrank(delta, q=eff_rank, niter=2)
+            w_hat = w_bar + (u * s.unsqueeze(0)) @ v.t()
+            cos = float(F.cosine_similarity(w_e.flatten(), w_hat.flatten(), dim=0).item())
+            cos_vals.append(cos)
+            del w_e, delta, u, s, v, w_hat
+        del w_bar
+        return sum(cos_vals) / max(1, len(cos_vals))
+
     def forward_expert(self, expert_idx: int, x: torch.Tensor, base_out: Optional[torch.Tensor] = None) -> torch.Tensor:
         dt = x.dtype
         out = self.shared_base(x) if base_out is None else base_out
@@ -207,7 +242,7 @@ class MoEDeltaBank(nn.Module):
         cls,
         experts: Sequence[nn.Linear],
         *,
-        delta_bits: int = 2,
+        delta_bits: Optional[int] = None,
         delta_scheme: str = "ternary5",
         delta_outlier_cols: int = 8,
         base_bits: int = 4,
@@ -215,6 +250,9 @@ class MoEDeltaBank(nn.Module):
     ) -> "MoEDeltaBank":
         if not experts:
             raise ValueError("experts must be non-empty")
+        if delta_bits is None:
+            scheme_l = str(delta_scheme).strip().lower()
+            delta_bits = {"fp8": 8, "nf4": 4, "nf3": 3, "ternary5": 2, "nf2": 2}.get(scheme_l, 2)
         out_f, in_f = experts[0].weight.shape
         dev = experts[0].weight.device
         num_e = len(experts)
@@ -328,8 +366,9 @@ class TieredMoECompressor(nn.Module):
         routing_freqs: Optional[Sequence[float]] = None,
         hot_ratio: float = 0.20,
         warm_ratio: float = 0.30,
-        cold_mode: str = "delta_ternary5",  # "delta_ternary5" | "lowrank_svd"
+        cold_mode: str = "auto",  # "auto" | "delta_ternary5" | "delta_nf3" | "lowrank_svd"
         cold_rank: int = 32,
+        min_cold_cos: float = 0.90,
     ) -> Tuple["TieredMoECompressor", Dict[str, Any]]:
         n = len(experts)
         raw_bf16_bytes = sum(e.weight.numel() * 2 for e in experts)
@@ -362,15 +401,37 @@ class TieredMoECompressor(nn.Module):
 
         cold_bank: Optional[nn.Module] = None
         cold_remap: Dict[int, int] = {}
+        cold_gate_selected = cold_mode
+        cold_svd_probe_cos: Optional[float] = None
+        cold_gate_fallback = False
+
         if cold_ids:
             cold_linears = [experts[i] for i in cold_ids]
             cold_remap = {orig_i: local_i for local_i, orig_i in enumerate(cold_ids)}
-            if cold_mode == "lowrank_svd":
+            eff_cold_mode = str(cold_mode).strip().lower()
+            if eff_cold_mode == "auto":
+                cold_svd_probe_cos = round(MoELowRankBank.probe_svd_cosine(cold_linears, rank=cold_rank), 4)
+                if cold_svd_probe_cos >= float(min_cold_cos):
+                    eff_cold_mode = "lowrank_svd"
+                else:
+                    eff_cold_mode = "delta_ternary5"
+                    cold_gate_fallback = True
+            cold_gate_selected = eff_cold_mode
+
+            if eff_cold_mode == "lowrank_svd":
                 cold_bank = MoELowRankBank.from_experts(cold_linears, rank=cold_rank)
                 for i in cold_ids:
                     labels[i] = f"cold:svd_r{cold_rank}"
+            elif eff_cold_mode == "delta_nf3":
+                cold_bank = MoEDeltaBank.from_experts(
+                    cold_linears, delta_bits=3, delta_scheme="nf3", delta_outlier_cols=16
+                )
+                for i in cold_ids:
+                    labels[i] = "cold:delta_nf3"
             else:
-                cold_bank = MoEDeltaBank.from_experts(cold_linears, delta_bits=2, delta_scheme="ternary5", delta_outlier_cols=8)
+                cold_bank = MoEDeltaBank.from_experts(
+                    cold_linears, delta_bits=2, delta_scheme="ternary5", delta_outlier_cols=16
+                )
                 for i in cold_ids:
                     labels[i] = "cold:delta_ternary5"
 
@@ -383,6 +444,9 @@ class TieredMoECompressor(nn.Module):
             "warm_count": len(warm_set),
             "cold_count": len(cold_ids),
             "cold_mode": cold_mode,
+            "cold_gate_selected": cold_gate_selected,
+            "cold_svd_probe_cos": cold_svd_probe_cos,
+            "cold_gate_fallback": cold_gate_fallback,
             "raw_bf16_mb": round(raw_bf16_bytes / (1024 ** 2), 2),
             "packed_mb": round(packed_bytes / (1024 ** 2), 2),
             "compression_vs_bf16": round(raw_bf16_bytes / max(1, packed_bytes), 2),
