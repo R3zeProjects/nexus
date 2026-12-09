@@ -182,7 +182,12 @@ jobs:
       - name: pytest with coverage
         run: pytest tests/ -q --cov=nexus_simple --cov-report=xml
       - name: diff-cover
-        run: diff-cover coverage.xml --compare-branch=origin/${{ github.base_ref || 'main' }} --fail-under=70
+        run: |
+          if [[ -n "${{ github.base_ref }}" ]]; then
+            diff-cover coverage.xml --compare-branch="origin/${{ github.base_ref }}" --fail-under=70
+          else
+            diff-cover coverage.xml --compare-branch="$(git rev-parse HEAD^)" --fail-under=70
+          fi
 
   sbom:
     name: sbom
