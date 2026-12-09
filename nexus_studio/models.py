@@ -758,21 +758,23 @@ class ModelRegistry:
                 eff_mode = "balanced"
 
         if eff_mode == "nano":
+            # v0.6.4: Compact -b 256 -ub 128 trims ~200 MB CUDA compute-graph scratch so more weights fit in <= 3.8 GB VRAM
             nano_vram_mb = min(3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
             flags = [
-                *base_perf, "-b", "512", "-ub", "256", "--mmap", "--fit", "on",
+                *base_perf, "-b", "256", "-ub", "128", "--mmap", "--fit", "on",
                 "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
             ]
         elif eff_mode == "economy":
+            # v0.6.4: Compact -b 512 -ub 256 trims ~350 MB compute-graph scratch inside <= 3.9 GB VRAM budget
             eco_lim = min(6144 if is_giant_nvme else 3840, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
             extra_giant = ["--cpu-moe"] if is_giant_nvme else []
             flags = [
-                *base_perf, "-b", "1024", "-ub", "512", *extra_giant, "--mmap", "--fit", "on",
+                *base_perf, "-b", "512", "-ub", "256", *extra_giant, "--mmap", "--fit", "on",
                 "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
             ]
         elif eff_mode == "performance":
-            # v0.6.3: Live multi-process VRAM probe (nvidia-smi + torch) with 2.8 GB CUDA+reserve margin -> maximizes GPU offload while keeping >= 2.0 GB VRAM free
-            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.8) * 1024))
+            # v0.6.4: Live multi-process VRAM probe (nvidia-smi + torch) with 2.6 GB CUDA+reserve margin
+            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.6) * 1024))
             flags = [
                 *base_perf, "-b", "1024", "-ub", "512", "--mmap", "--fit", "on",
                 "--fit-device-limit", str(safe_vram_mb),
@@ -781,6 +783,9 @@ class ModelRegistry:
         else:
             eff_mode = "balanced"
             flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            # v0.6.4: Free lossless n-gram self-speculative decoding by default for dense models in balanced mode (0 extra VRAM!)
+            if not is_moe and not draft_model_path:
+                flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
 
         # Qwen4 / thinking-model TTFT control: prevent runaway internal monologue on CPU-offloaded MoE
         th = (thinking or "auto").strip().lower()
@@ -789,10 +794,10 @@ class ModelRegistry:
         elif th == "low" or (th == "auto" and is_moe and eff_mode in ("economy", "nano")):
             flags.extend(["--reasoning-budget", "256"])
 
-        # v0.5.7: Lossless n-gram self-speculative decoding ONLY for dense models (on 256-expert MoE, batch-6 activates 48 experts -> 2x slower!)
+        # v0.5.7 / v0.6.4: Lossless n-gram self-speculative decoding ONLY for dense models (avoid duplicate flags in balanced)
         if draft_model_path and Path(draft_model_path).is_file():
             flags.extend(["--spec-draft-model", str(draft_model_path), "--spec-draft-n-max", "6", "--spec-draft-ngl", "99"])
-        elif speculative and not is_moe:
+        elif speculative and not is_moe and "--spec-type" not in flags:
             flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
 
         # v0.5.5: Only attach --mmproj when vision=True (prevents ~10 GB RAM regression & --fit fallback in text chat!)
