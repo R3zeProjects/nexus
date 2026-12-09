@@ -7,8 +7,6 @@ import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
-from sklearn.datasets import load_digits
-from sklearn.model_selection import train_test_split
 
 VARIANTS = ('dense', 'dense_budget', 'static', 'develop', 'state_static', 'state_develop', 'gru_budget')
 
@@ -23,6 +21,8 @@ def delay_data(n, seed, length=20):
 
 def data(task):
     if task == 'digits':
+        from sklearn.datasets import load_digits
+        from sklearn.model_selection import train_test_split
         d = load_digits()
         x = torch.tensor(d.images / 16., dtype=torch.float32)
         y = torch.tensor(d.target, dtype=torch.long)
