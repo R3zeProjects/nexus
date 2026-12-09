@@ -36,7 +36,7 @@ class _ToyDiT(nn.Module):
 
 class NexusImageV040Tests(unittest.TestCase):
     def test_version_is_050(self) -> None:
-        self.assertEqual(nexus_image.__version__, "0.6.3")
+        self.assertEqual(nexus_image.__version__, "0.6.4")
 
     def test_hq_outlier_slab_roundtrip_and_v2_backwards_compat(self) -> None:
         torch.manual_seed(404)

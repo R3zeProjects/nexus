@@ -84,7 +84,7 @@ from .z_image_backend import (
     register_post_hook,
 )
 
-__version__ = "0.6.3"
+__version__ = "0.6.4"
 
 __all__ = [
     "AI_COMPOSER_SYS_PROMPT",

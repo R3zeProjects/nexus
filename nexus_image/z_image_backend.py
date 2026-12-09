@@ -265,6 +265,9 @@ def _dit_first_block_cache(
                 resident_indices.add(idx_l)
                 res_used_b += layer_b
         stats["blocks_resident"] = len(resident_indices)
+        first_stream_idx = next((i for i in range(num_layers) if i not in resident_indices), -1)
+    else:
+        first_stream_idx = -1
 
     def _prefetch_block(idx: int) -> None:
         if not do_stream or idx < 0 or idx >= num_layers or idx in gpu_slots or idx in resident_indices:
@@ -331,9 +334,9 @@ def _dit_first_block_cache(
             and state["cached_deep"] is not None
         )
         _activate_block(0)
-        # v0.5.0: When this step cannot skip, overlap PCIe prefetch of block 1 with GPU compute of block 0!
+        # v0.6.4: Overlap PCIe prefetch of the first non-resident block (e.g. block 25) with all 25 resident blocks!
         if do_stream and not can_skip:
-            _prefetch_block(1)
+            _prefetch_block(first_stream_idx if first_stream_idx >= 0 else 1)
         h0 = orig_layers[0](unified, *args, **kwargs)
         _release_block(0)
         r0 = h0 - unified
