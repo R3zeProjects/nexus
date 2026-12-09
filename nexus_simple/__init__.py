@@ -63,6 +63,7 @@ from .retrieval.vector_store import (
 from .memory_core.store import FactStore, Fact, CapacityError, ConflictError
 from .memory_core.session import Session, Result
 from .retrieval.evidence import EvidenceIndex
+from .runtimes.moe_compress import MoEDeltaBank, MoELowRankBank, TieredMoECompressor
 from .runtimes.weight_compression import WeightOptClient, compress_weights, restore_weights, inspect_weights
 from .memory_core.system import SVYAZ
 
@@ -75,7 +76,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.5.7"
+__version__ = "0.6.0"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
