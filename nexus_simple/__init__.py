@@ -31,6 +31,7 @@ from .runtimes.bus_io import (
     benchmark_bus_paths,
     detect_bus_topology,
     detect_cpu_topology,
+    enforce_process_ram_cap,
     get_safe_memory_budgets,
     write_aligned_slab,
 )

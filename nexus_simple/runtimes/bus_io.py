@@ -231,6 +231,40 @@ def get_safe_memory_budgets(
     }
 
 
+def enforce_process_ram_cap(pid: int, max_ram_gb: float) -> bool:
+    """Enforce a kernel-level hard RAM working-set cap on a child process (Windows Win32) so mmap never starves OS RAM."""
+    if not _SYS_IS_WINDOWS or pid <= 0 or max_ram_gb <= 0.0:
+        return False
+    try:
+        k32 = ctypes.windll.kernel32
+        PROCESS_SET_QUOTA = 0x0100
+        PROCESS_QUERY_INFORMATION = 0x0400
+        QUOTA_LIMITS_HARDWS_MIN_DISABLE = 0x00000002
+        QUOTA_LIMITS_HARDWS_MAX_ENABLE = 0x00000004
+        k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.SetProcessWorkingSetSizeEx.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_ulong]
+        k32.SetProcessWorkingSetSizeEx.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, int(pid))
+        if not h:
+            return False
+        try:
+            max_bytes = max(256 * 1024 * 1024, int(float(max_ram_gb) * (1024 ** 3)))
+            min_bytes = min(64 * 1024 * 1024, max_bytes // 4)
+            ok = k32.SetProcessWorkingSetSizeEx(
+                h,
+                ctypes.c_size_t(min_bytes),
+                ctypes.c_size_t(max_bytes),
+                QUOTA_LIMITS_HARDWS_MAX_ENABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+            )
+            return bool(ok)
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return False
+
+
 def prefetch_mmap_region(mm: mmap.mmap, length: int, offset: int = 0) -> bool:
     """Hint the OS kernel to prefetch mapped SSD pages asynchronously via DMA."""
     if length <= 0:
