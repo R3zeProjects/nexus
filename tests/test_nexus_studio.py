@@ -397,7 +397,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.engines.video_engine import temporal_cosine_dissolve
         from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
 
-        self.assertEqual(__version__, "0.6.2")
+        self.assertEqual(__version__, "0.6.3")
 
         # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
         class _DummyBackbone(nn.Module):
@@ -477,7 +477,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.models import LocalModel
         from nexus_studio.neural_bridge import resolve_studio_spec
 
-        self.assertEqual(__version__, "0.6.2")
+        self.assertEqual(__version__, "0.6.3")
         reg = self.server.studio_ctx.registry
         reg.hw = {"vram_total_gb": 16.0, "ram_total_gb": 32.0}
 

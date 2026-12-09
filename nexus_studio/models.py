@@ -717,6 +717,15 @@ class ModelRegistry:
         """
         if free_vram_gb is None:
             try:
+                from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
+
+                bud_v = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)
+                if bud_v.get("vram_free_gb", 0.0) > 0.0:
+                    free_vram_gb = float(bud_v["vram_free_gb"])
+            except Exception:
+                free_vram_gb = None
+        if free_vram_gb is None:
+            try:
                 import torch
                 if torch.cuda.is_available():
                     free_vram_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
@@ -762,8 +771,8 @@ class ModelRegistry:
                 "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
             ]
         elif eff_mode == "performance":
-            # v0.6.2: Account for ~1.6 GB CUDA context/cuBLAS scratch + 2.0 GB hard VRAM reserve (no --fit-target, which pushes layers to CPU!)
-            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 3.6) * 1024))
+            # v0.6.3: Live multi-process VRAM probe (nvidia-smi + torch) with 2.8 GB CUDA+reserve margin -> maximizes GPU offload while keeping >= 2.0 GB VRAM free
+            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.8) * 1024))
             flags = [
                 *base_perf, "-b", "1024", "-ub", "512", "--mmap", "--fit", "on",
                 "--fit-device-limit", str(safe_vram_mb),
