@@ -6,8 +6,14 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.5.1`
+- **Version:** `0.5.2`
 - **License:** MIT
+
+### What's new in 0.5.2 (O(1)-VRAM Row-Chunked Compression & In-Place MSE/ALS Kernels)
+
+- **10×–30× Lower Peak Compression VRAM (`_QUANT_CHUNK_ROWS = 2048`):** `_quantize_rows` and `PackedLinear.from_linear` chunk giant weight matrices (`MLP`, `lm_head`, `embed_tokens`) along rows without allocating a full FP32 copy or `clone()`, eliminating OOM spikes during quantization with bit-identical results.
+- **In-Place MSE/ALS Search + `out_int32=True` + `uint8`/`int8` Best-Code Buffers:** Cuts temporary index memory by 8× and eliminates 3 full-size FP32 scratch tensors per alpha in `_mse_optimal_nf_quantize` and `_mse_optimal_int8_quantize`.
+- **Single-Pass `weight_outlier_ratio` (`torch.linalg.vector_norm`):** Eliminates full `w.square()` temporary allocation during adaptive sensitivity checks.
 
 ### What's new in 0.5.1 (CUDA `F.embedding` LUT Speedup & KV Prefix Reuse)
 

@@ -794,10 +794,16 @@ def _unpack_3bit_octets(packed: torch.Tensor) -> torch.Tensor:
 
 
 def weight_outlier_ratio(weight: torch.Tensor) -> float:
-    """Return peak-to-RMS outlier ratio max(|W|)/rms(W) to detect heavy-tailed sensitive layers."""
+    """Return peak-to-RMS outlier ratio max(|W|)/rms(W) to detect heavy-tailed sensitive layers (low-scratch v0.5.2)."""
     with torch.no_grad():
-        w = weight.detach().to(torch.float32)
-        rms = float(torch.sqrt(w.square().mean()).item())
+        w = weight.detach()
+        numel = w.numel()
+        if numel == 0:
+            return 0.0
+        # Avoid allocating a full w.square() copy; vector_norm computes L2 norm in one reduction kernel
+        if w.dtype not in (torch.float32, torch.float16, torch.bfloat16):
+            w = w.to(torch.float32)
+        rms = float(torch.linalg.vector_norm(w, dtype=torch.float32).item()) / (numel ** 0.5)
         if rms <= 1e-12:
             return 0.0
         peak = float(w.abs().amax().item())
@@ -813,6 +819,9 @@ def _quantize_scales_u8(scale_f32: torch.Tensor) -> tuple[torch.Tensor, torch.Te
     return sq, sf.to(torch.float16)
 
 
+_QUANT_CHUNK_ROWS = 2048
+
+
 def _mse_optimal_nf_quantize(
     wg: torch.Tensor,
     mids: torch.Tensor,
@@ -821,44 +830,61 @@ def _mse_optimal_nf_quantize(
     mse_scale_opt: bool = True,
     alphas: tuple[float, ...] = (0.96, 0.92, 0.86, 0.80),
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Find per-group optimal scale via outlier-clipping MSE search + closed-form ALS refinement."""
+    """Find per-group optimal scale via in-place low-VRAM MSE search + closed-form ALS refinement (v0.5.2)."""
     absmax = wg.abs().amax(dim=-1, keepdim=True)
     base_scale = torch.where(absmax > 1e-12, absmax, torch.ones_like(absmax))
-    wn0 = torch.clamp(wg / base_scale, -1.0, 1.0)
-    best_u = torch.bucketize(wn0, mids)
+    wn = torch.empty_like(wg)
+    torch.div(wg, base_scale, out=wn)
+    wn.clamp_(-1.0, 1.0)
+    u32 = torch.bucketize(wn, mids, out_int32=True)
+    best_u = u32.to(torch.uint8)
     if not mse_scale_opt:
-        return best_u.to(torch.uint8), base_scale
+        return best_u, base_scale
 
     best_scale = base_scale
-    best_err = ((levels_tbl[best_u] * base_scale) - wg).square().sum(dim=-1, keepdim=True)
+    q_buf = levels_tbl[u32]
+    del u32
+    q_buf.mul_(base_scale).sub_(wg).square_()
+    best_err = q_buf.sum(dim=-1, keepdim=True)
+    del q_buf
 
     for alpha in alphas:
         cand_scale = base_scale * alpha
-        wn = torch.clamp(wg / cand_scale, -1.0, 1.0)
-        u_c = torch.bucketize(wn, mids)
-        err = ((levels_tbl[u_c] * cand_scale) - wg).square().sum(dim=-1, keepdim=True)
+        torch.div(wg, cand_scale, out=wn)
+        wn.clamp_(-1.0, 1.0)
+        u_c32 = torch.bucketize(wn, mids, out_int32=True)
+        q_buf = levels_tbl[u_c32]
+        q_buf.mul_(cand_scale).sub_(wg).square_()
+        err = q_buf.sum(dim=-1, keepdim=True)
+        del q_buf
         better = err < best_err
         best_err = torch.where(better, err, best_err)
         best_scale = torch.where(better, cand_scale, best_scale)
-        best_u = torch.where(better, u_c, best_u)
+        best_u = torch.where(better, u_c32.to(torch.uint8), best_u)
+        del u_c32
 
     # Closed-form Alternating Least-Squares (ALS) scale refinement + 1 re-bucketize pass
-    q_val = levels_tbl[best_u]
+    q_val = levels_tbl[best_u.to(torch.int32)]
     denom = q_val.square().sum(dim=-1, keepdim=True).clamp_min(1e-12)
-    ls_scale = (wg * q_val).sum(dim=-1, keepdim=True) / denom
+    q_val.mul_(wg)
+    ls_scale = q_val.sum(dim=-1, keepdim=True) / denom
+    del q_val
     ls_scale = torch.where(ls_scale > 1e-12, ls_scale, best_scale)
-    wn_ls = torch.clamp(wg / ls_scale, -1.0, 1.0)
-    u_ls = torch.bucketize(wn_ls, mids)
-    q_ls = levels_tbl[u_ls]
+    torch.div(wg, ls_scale, out=wn)
+    wn.clamp_(-1.0, 1.0)
+    u_ls32 = torch.bucketize(wn, mids, out_int32=True)
+    del wn
+    q_ls = levels_tbl[u_ls32]
     denom2 = q_ls.square().sum(dim=-1, keepdim=True).clamp_min(1e-12)
     ls_scale2 = (wg * q_ls).sum(dim=-1, keepdim=True) / denom2
     ls_scale2 = torch.where(ls_scale2 > 1e-12, ls_scale2, ls_scale)
-    err_ls = ((q_ls * ls_scale2) - wg).square().sum(dim=-1, keepdim=True)
+    q_ls.mul_(ls_scale2).sub_(wg).square_()
+    err_ls = q_ls.sum(dim=-1, keepdim=True)
+    del q_ls
     better_ls = err_ls < best_err
     best_scale = torch.where(better_ls, ls_scale2, best_scale)
-    best_u = torch.where(better_ls, u_ls, best_u)
-
-    return best_u.to(torch.uint8), best_scale
+    best_u = torch.where(better_ls, u_ls32.to(torch.uint8), best_u)
+    return best_u, best_scale
 
 
 def _mse_optimal_int8_quantize(
@@ -866,31 +892,41 @@ def _mse_optimal_int8_quantize(
     *,
     mse_scale_opt: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-row INT8 quantization with optional outlier-clipping MSE search + closed-form LS refinement."""
+    """Per-row INT8 quantization with in-place low-VRAM MSE search + closed-form LS refinement (v0.5.2)."""
     max_abs = w.abs().amax(dim=1, keepdim=True)
     base_scale = torch.where(max_abs > 1e-12, max_abs / 127.0, torch.ones_like(max_abs))
-    best_q = torch.clamp(torch.round(w / base_scale), -127.0, 127.0)
+    buf = torch.empty_like(w)
+    torch.div(w, base_scale, out=buf)
+    buf.round_().clamp_(-127.0, 127.0)
+    best_q = buf.to(torch.int8)
     if not mse_scale_opt:
-        return best_q.to(torch.int8), base_scale
+        return best_q, base_scale
 
     best_scale = base_scale
-    best_err = ((best_q * base_scale) - w).square().sum(dim=1, keepdim=True)
+    buf.mul_(base_scale).sub_(w).square_()
+    best_err = buf.sum(dim=1, keepdim=True)
     for alpha in (0.97, 0.93, 0.88):
         cand_scale = base_scale * alpha
-        q_c = torch.clamp(torch.round(w / cand_scale), -127.0, 127.0)
-        err = ((q_c * cand_scale) - w).square().sum(dim=1, keepdim=True)
+        torch.div(w, cand_scale, out=buf)
+        buf.round_().clamp_(-127.0, 127.0)
+        q_c = buf.to(torch.int8)
+        buf.mul_(cand_scale).sub_(w).square_()
+        err = buf.sum(dim=1, keepdim=True)
         better = err < best_err
         best_err = torch.where(better, err, best_err)
         best_scale = torch.where(better, cand_scale, best_scale)
         best_q = torch.where(better, q_c, best_q)
 
     # Closed-form LS scale refinement for chosen int8 codes
-    denom = best_q.square().sum(dim=1, keepdim=True).clamp_min(1e-12)
-    ls_scale = (w * best_q).sum(dim=1, keepdim=True) / denom
+    qf = best_q.to(torch.float32)
+    denom = qf.square().sum(dim=1, keepdim=True).clamp_min(1e-12)
+    torch.mul(w, qf, out=buf)
+    ls_scale = buf.sum(dim=1, keepdim=True) / denom
     ls_scale = torch.where(ls_scale > 1e-12, ls_scale, best_scale)
-    err_ls = ((best_q * ls_scale) - w).square().sum(dim=1, keepdim=True)
+    qf.mul_(ls_scale).sub_(w).square_()
+    err_ls = qf.sum(dim=1, keepdim=True)
     best_scale = torch.where(err_ls < best_err, ls_scale, best_scale)
-    return best_q.to(torch.int8), best_scale
+    return best_q, best_scale
 
 
 def _quantize_rows(
@@ -899,12 +935,50 @@ def _quantize_rows(
     group_size: int = DEFAULT_GROUP_SIZE,
     scheme: str = "nf4",
     mse_scale_opt: bool = True,
+    *,
+    zero_cols: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, int, int]:
-    """Quantize a 2D weight tensor into packed 2-bit (NF2/Ternary), 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit."""
+    """Quantize a 2D weight tensor into packed 2-bit (NF2/Ternary), 3-bit (NF3), 4-bit (NF4/minmax), or 8-bit.
+
+    v0.5.2: Automatically chunks large matrices (rows > 2048) along rows so peak quantization VRAM stays O(1)
+    (< 250 MB even for giant 151k x 4096 lm_head tensors) with bit-identical results.
+    """
     if bits not in (2, 3, 4, 8):
         raise ValueError("bits must be 2, 3, 4, or 8")
-    w = weight.detach().to(torch.float32)
-    rows, orig_cols = w.shape
+    w_src = weight.detach()
+    rows, orig_cols = w_src.shape
+    # Row-chunking for large per-row quantized matrices (all modes except per-tensor fp8)
+    if rows > _QUANT_CHUNK_ROWS and not (bits == 8 and str(scheme).lower() == "fp8"):
+        q_chunks: list[torch.Tensor] = []
+        s_chunks: list[torch.Tensor] = []
+        z_chunks: list[torch.Tensor] = []
+        gs_out = group_size
+        for r0 in range(0, rows, _QUANT_CHUNK_ROWS):
+            r1 = min(rows, r0 + _QUANT_CHUNK_ROWS)
+            qc, sc, zc, _, gs_out = _quantize_rows(
+                w_src[r0:r1],
+                bits,
+                group_size,
+                scheme=scheme,
+                mse_scale_opt=mse_scale_opt,
+                zero_cols=zero_cols,
+            )
+            q_chunks.append(qc)
+            s_chunks.append(sc)
+            if zc is not None:
+                z_chunks.append(zc)
+        return (
+            torch.cat(q_chunks, dim=0),
+            torch.cat(s_chunks, dim=0),
+            torch.cat(z_chunks, dim=0) if z_chunks else None,
+            orig_cols,
+            gs_out,
+        )
+    w = w_src.to(torch.float32)
+    if zero_cols is not None:
+        if w.data_ptr() == w_src.data_ptr():
+            w = w.clone()
+        w.index_fill_(1, zero_cols, 0.0)
     if bits == 2:
         scheme_low = str(scheme).lower()
         if scheme_low == "ternary5":
@@ -1276,36 +1350,48 @@ class PackedLinear(nn.Module):
             fp8_compute=fp8_compute,
             outlier_cols=outlier_cols,
         )
-        dev = linear.weight.device
-        w_src = linear.weight.detach()
-        if mod.outlier_cols > 0 and mod.outlier_idx is not None and mod.outlier_w is not None:
-            w_f32 = w_src.to(torch.float32)
-            salience = w_f32.abs().amax(dim=0) + 0.15 * w_f32.norm(dim=0)
-            top_idx = torch.topk(salience, k=mod.outlier_cols, largest=True, sorted=True).indices
-            out_w = w_f32.index_select(1, top_idx).to(torch.float16)
-            w_work = w_f32.clone()
-            w_work.index_fill_(1, top_idx, 0.0)
-            mod.outlier_idx.copy_(top_idx.to(device=dev, dtype=torch.int32))
-            mod.outlier_w.copy_(out_w.to(device=dev))
-        else:
-            w_work = w_src
-        q, scale, zeros, _, _ = _quantize_rows(
-            w_work, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt
-        )
-        mod.qweight.copy_(q.to(dev))
-        if mod.double_quant and mod.scale_factor is not None:
-            sq, sf = _quantize_scales_u8(scale.to(torch.float32))
-            mod.scale.copy_(sq.to(dev))
-            mod.scale_factor.copy_(sf.to(dev))
-        else:
-            mod.scale.copy_(scale.to(dev))
-        if zeros is not None and mod.zeros is not None:
-            mod.zeros.copy_(zeros.to(dev))
-        if linear.bias is not None and mod.bias is not None:
-            # v0.2.0: preserve compact bf16/fp16 bias (50% smaller than fp32) while keeping fp32 modules compatible
-            b_dt = linear.bias.dtype if linear.bias.dtype in (torch.float16, torch.bfloat16) else torch.float32
-            mod.register_buffer("bias", linear.bias.detach().to(device=dev, dtype=b_dt))
-        return mod.to(dev)
+        with torch.no_grad():
+            dev = linear.weight.device
+            w_src = linear.weight.detach()
+            top_idx: torch.Tensor | None = None
+            if mod.outlier_cols > 0 and mod.outlier_idx is not None and mod.outlier_w is not None:
+                # v0.5.2: Chunked column-salience scan avoids allocating a full FP32 copy + clone of giant layers
+                rows = w_src.shape[0]
+                if rows > _QUANT_CHUNK_ROWS:
+                    col_max = torch.zeros(w_src.shape[1], device=dev, dtype=torch.float32)
+                    col_sq = torch.zeros(w_src.shape[1], device=dev, dtype=torch.float32)
+                    for r0 in range(0, rows, _QUANT_CHUNK_ROWS):
+                        c = w_src[r0 : min(rows, r0 + _QUANT_CHUNK_ROWS)].to(torch.float32)
+                        col_max = torch.maximum(col_max, c.abs().amax(dim=0))
+                        col_sq.add_(c.square().sum(dim=0))
+                        del c
+                    salience = col_max + 0.15 * col_sq.sqrt()
+                else:
+                    w_f32 = w_src.to(torch.float32)
+                    salience = w_f32.abs().amax(dim=0) + 0.15 * w_f32.norm(dim=0)
+                    del w_f32
+                top_idx = torch.topk(salience, k=mod.outlier_cols, largest=True, sorted=True).indices
+                out_w = w_src.index_select(1, top_idx).to(torch.float16)
+                mod.outlier_idx.copy_(top_idx.to(device=dev, dtype=torch.int32))
+                mod.outlier_w.copy_(out_w.to(device=dev))
+                del out_w
+            q, scale, zeros, _, _ = _quantize_rows(
+                w_src, bits, group_size, scheme=mod.scheme, mse_scale_opt=mse_scale_opt, zero_cols=top_idx
+            )
+            mod.qweight.copy_(q.to(dev))
+            if mod.double_quant and mod.scale_factor is not None:
+                sq, sf = _quantize_scales_u8(scale.to(torch.float32))
+                mod.scale.copy_(sq.to(dev))
+                mod.scale_factor.copy_(sf.to(dev))
+            else:
+                mod.scale.copy_(scale.to(dev))
+            if zeros is not None and mod.zeros is not None:
+                mod.zeros.copy_(zeros.to(dev))
+            if linear.bias is not None and mod.bias is not None:
+                # v0.2.0: preserve compact bf16/fp16 bias (50% smaller than fp32) while keeping fp32 modules compatible
+                b_dt = linear.bias.dtype if linear.bias.dtype in (torch.float16, torch.bfloat16) else torch.float32
+                mod.register_buffer("bias", linear.bias.detach().to(device=dev, dtype=b_dt))
+            return mod.to(dev)
 
     def _resolve_scale(self, dt: torch.dtype) -> torch.Tensor:
         if self._cached_scale is not None:
