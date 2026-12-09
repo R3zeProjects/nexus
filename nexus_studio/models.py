@@ -782,8 +782,8 @@ class ModelRegistry:
             ]
         else:
             eff_mode = "balanced"
-            flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
-            # v0.6.4: Free lossless n-gram self-speculative decoding by default for dense models in balanced mode (0 extra VRAM!)
+            # v0.6.5: q4_0 KV cache saves ~400-500 MB VRAM & speeds attention on 4096 ctx + lossless ngram-simple for dense
+            flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "4096"]
             if not is_moe and not draft_model_path:
                 flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
 
@@ -794,9 +794,20 @@ class ModelRegistry:
         elif th == "low" or (th == "auto" and is_moe and eff_mode in ("economy", "nano")):
             flags.extend(["--reasoning-budget", "256"])
 
-        # v0.5.7 / v0.6.4: Lossless n-gram self-speculative decoding ONLY for dense models (avoid duplicate flags in balanced)
-        if draft_model_path and Path(draft_model_path).is_file():
-            flags.extend(["--spec-draft-model", str(draft_model_path), "--spec-draft-n-max", "6", "--spec-draft-ngl", "99"])
+        # v0.6.5: Auto-discover same-family small draft GGUF (<= 3 GB) for lossless speculative speedup on large MoE/dense models
+        eff_draft = draft_model_path
+        if not eff_draft and m.size_gb >= 12.0:
+            fam = "qwen4" if "qwen4" in m.name.lower() else ("qwen3" if "qwen3" in m.name.lower() else "")
+            if fam:
+                for cand in self._models:
+                    if cand.kind == "llm" and cand.id != m.id and 0.2 <= cand.size_gb <= 3.0 and fam in cand.name.lower():
+                        if Path(cand.path).is_file():
+                            eff_draft = cand.path
+                            break
+
+        # v0.5.7 / v0.6.5: Lossless speculative decoding (draft model for MoE/dense, ngram-simple ONLY for dense)
+        if eff_draft and Path(eff_draft).is_file():
+            flags.extend(["--spec-draft-model", str(eff_draft), "--spec-draft-n-max", "6", "--spec-draft-ngl", "99"])
         elif speculative and not is_moe and "--spec-type" not in flags:
             flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
 
