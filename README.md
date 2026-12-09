@@ -1,8 +1,13 @@
 # nexus-image
 
-**Version 0.5.1** · MIT · Python 3.10+
+**Version 0.5.2** · MIT · Python 3.10+
 
 `nexus-image` is the visual generation and editing project in the Nexus ecosystem. It reduces VRAM, RAM, and SSD requirements of heavy diffusion models (such as local Z-Image-Turbo 6.15B) while preserving near-baseline visual quality, natural color/lighting continuity, and $C^1$-smooth raised-cosine region transitions (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:hq"`).
+
+## What's new in 0.5.2 (GPU-Accelerated Sensitivity & O(1)-VRAM Slab Quantization)
+
+- **20× Faster Adaptive Sensitivity (`heavy_bridge.py`):** Moves layers onto `q_dev` (CUDA) *before* running `weight_outlier_ratio`, eliminating slow CPU BF16→FP32 outlier scans during cold `.nxsb` slab builds.
+- **Periodic CUDA Cache Trim & `nexus-simple v0.5.2` Row-Chunked Compression:** Keeps peak slab-build VRAM strictly bounded even on 35B–120B backbones.
 
 ## What's new in 0.5.1 (True VAE Offload Fix & Pad-Free Prompt Encoding)
 

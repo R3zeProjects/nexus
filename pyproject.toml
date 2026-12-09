@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-image"
-version = "0.5.1"
+version = "0.5.2"
 description = "3-phase generative visual engine, loadable region micro-experts, and zero-rerender continuity addon expanding nexus-simple."
 readme = "README.md"
 license = { text = "MIT" }

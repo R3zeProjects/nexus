@@ -169,6 +169,8 @@ def quantize_module_to_device(
         for name, child in list(mod.named_children()):
             full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
+                if child.weight.device != q_dev:
+                    child = child.to(q_dev)
                 if q_mode == "mixed":
                     lowered = full_name.lower()
                     is_pattern_sensitive = any(p in lowered for p in sensitive_patterns)
@@ -191,8 +193,6 @@ def quantize_module_to_device(
                     layer_bits = 2
                 else:
                     layer_bits = bits
-                if child.weight.device != q_dev:
-                    child = child.to(q_dev)
                 if layer_bits == 8:
                     use_fp8_layer = (
                         q_mode == "fp8"
@@ -221,6 +221,8 @@ def quantize_module_to_device(
                 setattr(mod, name, packed)
                 del child
                 replaced += 1
+                if t_dev.type == "cpu" and has_cuda and (replaced & 31) == 0:
+                    torch.cuda.empty_cache()
                 if layer_bits == 8:
                     replaced_8 += 1
                 elif layer_bits == 4:
@@ -235,8 +237,6 @@ def quantize_module_to_device(
     _walk(module)
     if module is not None:
         # Move remaining lightweight norms/convs/embeddings cleanly
-        for p_or_b in list(module.parameters()) + list(module.buffers()):
-            pass
         for name, sub in list(module.named_children()):
             if not isinstance(sub, PackedLinear):
                 sub.to(device=t_dev)
