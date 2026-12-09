@@ -218,6 +218,22 @@ def get_safe_memory_budgets(
             vram_total_gb = total_b / (1024.0 ** 3)
     except Exception:
         pass
+    # v0.6.3: On Windows WDDM, torch.cuda.mem_get_info can be stale across processes; cross-check with nvidia-smi!
+    try:
+        smi = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.free,memory.total", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=2,
+            stderr=subprocess.DEVNULL,
+        ).strip().splitlines()[0]
+        parts = [p.strip() for p in smi.split(",")]
+        if len(parts) >= 2:
+            smi_free = float(parts[0]) / 1024.0
+            smi_total = float(parts[1]) / 1024.0
+            vram_free_gb = min(vram_free_gb, smi_free) if vram_free_gb > 0 else smi_free
+            vram_total_gb = smi_total if smi_total > 0 else vram_total_gb
+    except Exception:
+        pass
 
     return {
         "ram_total_gb": round(ram_total_gb, 2),

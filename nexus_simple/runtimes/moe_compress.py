@@ -170,6 +170,55 @@ class MoELowRankBank(nn.Module):
         del w_bar
         return sum(cos_vals) / max(1, len(cos_vals))
 
+    @classmethod
+    @torch.no_grad()
+    def find_optimal_rank(
+        cls,
+        experts: Sequence[nn.Linear],
+        *,
+        target_cos: float = 0.95,
+        candidate_ranks: Sequence[int] = (16, 32, 64, 128),
+        sample_count: int = 3,
+    ) -> Tuple[int, float]:
+        """Adaptive SVD rank search (v0.6.3): returns (best_rank, probe_cos) using a single SVD per sample."""
+        if not experts:
+            return 32, 0.0
+        out_f, in_f = experts[0].weight.shape
+        dev = experts[0].weight.device
+        num_e = len(experts)
+        max_r = min(max(candidate_ranks), min(out_f, in_f) // 2)
+        valid_ranks = sorted({max(4, min(int(r), max_r)) for r in candidate_ranks})
+
+        w_sum = torch.zeros((out_f, in_f), device=dev, dtype=torch.float32)
+        for e in experts:
+            w_sum.add_(e.weight.detach().to(device=dev, dtype=torch.float32))
+        w_bar = w_sum / float(num_e)
+        del w_sum
+
+        step = max(1, num_e // max(1, sample_count))
+        sample_ids = list(range(0, num_e, step))[: max(1, sample_count)]
+        rank_scores: Dict[int, List[float]] = {r: [] for r in valid_ranks}
+        for idx in sample_ids:
+            w_e = experts[idx].weight.detach().to(device=dev, dtype=torch.float32)
+            delta = w_e - w_bar
+            u, s, v = torch.svd_lowrank(delta, q=max_r, niter=2)
+            w_flat = w_e.flatten()
+            for r in valid_ranks:
+                w_hat = w_bar + (u[:, :r] * s[:r].unsqueeze(0)) @ v[:, :r].t()
+                cos = float(F.cosine_similarity(w_flat, w_hat.flatten(), dim=0).item())
+                rank_scores[r].append(cos)
+                del w_hat
+            del w_e, delta, u, s, v
+        del w_bar
+
+        best_r, best_cos = valid_ranks[-1], 0.0
+        for r in valid_ranks:
+            avg_c = sum(rank_scores[r]) / max(1, len(rank_scores[r]))
+            best_r, best_cos = r, avg_c
+            if avg_c >= float(target_cos):
+                return r, avg_c
+        return best_r, best_cos
+
     def forward_expert(self, expert_idx: int, x: torch.Tensor, base_out: Optional[torch.Tensor] = None) -> torch.Tensor:
         dt = x.dtype
         out = self.shared_base(x) if base_out is None else base_out
@@ -291,15 +340,21 @@ class MoEDeltaBank(nn.Module):
                 double_quant=True,
                 outlier_cols=delta_outlier_cols,
             )
-            # WeightOpt v0.6 closed-form per-row affine gain compensation folded into scale_factor (0 extra bytes!)
+            # WeightOpt v0.6 closed-form per-row affine gain compensation folded into scale_factor (v0.6.3: row-chunked O(1) VRAM!)
             if p_res.scale_factor is not None:
                 res_hat = p_res.weight.to(device=dev, dtype=torch.float32)
-                num = (res * res_hat).sum(dim=1, keepdim=True)
-                den = res_hat.square().sum(dim=1, keepdim=True).clamp_min(1e-12)
-                alpha = torch.clamp(num / den, 0.75, 1.35)
+                alpha = torch.ones((out_f, 1), device=dev, dtype=torch.float32)
+                chunk_r = 1024
+                for r0 in range(0, out_f, chunk_r):
+                    r1 = min(out_f, r0 + chunk_r)
+                    rc = res[r0:r1]
+                    rh = res_hat[r0:r1]
+                    num = (rc * rh).sum(dim=1, keepdim=True)
+                    den = rh.square().sum(dim=1, keepdim=True).clamp_min(1e-12)
+                    alpha[r0:r1] = torch.clamp(num / den, 0.75, 1.35)
                 p_res.scale_factor.copy_((p_res.scale_factor.to(torch.float32) * alpha).to(p_res.scale_factor.dtype))
                 p_res.clear_runtime_cache()
-                del res_hat
+                del res_hat, alpha
             delta_mods.append(p_res)
             del res
         del tmp_lin, w_bar_hat
@@ -369,6 +424,7 @@ class TieredMoECompressor(nn.Module):
         cold_mode: str = "auto",  # "auto" | "delta_ternary5" | "delta_nf3" | "lowrank_svd"
         cold_rank: int = 32,
         min_cold_cos: float = 0.90,
+        auto_rank: bool = True,
     ) -> Tuple["TieredMoECompressor", Dict[str, Any]]:
         n = len(experts)
         raw_bf16_bytes = sum(e.weight.numel() * 2 for e in experts)
@@ -409,8 +465,16 @@ class TieredMoECompressor(nn.Module):
             cold_linears = [experts[i] for i in cold_ids]
             cold_remap = {orig_i: local_i for local_i, orig_i in enumerate(cold_ids)}
             eff_cold_mode = str(cold_mode).strip().lower()
+            eff_cold_rank = int(cold_rank)
             if eff_cold_mode == "auto":
-                cold_svd_probe_cos = round(MoELowRankBank.probe_svd_cosine(cold_linears, rank=cold_rank), 4)
+                if auto_rank:
+                    cand = sorted({max(8, eff_cold_rank // 2), eff_cold_rank, min(128, eff_cold_rank * 2)})
+                    eff_cold_rank, probe_c = MoELowRankBank.find_optimal_rank(
+                        cold_linears, target_cos=max(float(min_cold_cos), 0.95), candidate_ranks=cand
+                    )
+                    cold_svd_probe_cos = round(probe_c, 4)
+                else:
+                    cold_svd_probe_cos = round(MoELowRankBank.probe_svd_cosine(cold_linears, rank=eff_cold_rank), 4)
                 if cold_svd_probe_cos >= float(min_cold_cos):
                     eff_cold_mode = "lowrank_svd"
                 else:
@@ -419,9 +483,9 @@ class TieredMoECompressor(nn.Module):
             cold_gate_selected = eff_cold_mode
 
             if eff_cold_mode == "lowrank_svd":
-                cold_bank = MoELowRankBank.from_experts(cold_linears, rank=cold_rank)
+                cold_bank = MoELowRankBank.from_experts(cold_linears, rank=eff_cold_rank)
                 for i in cold_ids:
-                    labels[i] = f"cold:svd_r{cold_rank}"
+                    labels[i] = f"cold:svd_r{eff_cold_rank}"
             elif eff_cold_mode == "delta_nf3":
                 cold_bank = MoEDeltaBank.from_experts(
                     cold_linears, delta_bits=3, delta_scheme="nf3", delta_outlier_cols=16
