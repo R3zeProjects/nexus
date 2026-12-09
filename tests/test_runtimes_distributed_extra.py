@@ -1,7 +1,7 @@
 """40 extra unit tests for StreamingThinkParser, AgentModes, Distributed policies, MappedSlab, and SQLite helpers."""
+
 from __future__ import annotations
 
-from dataclasses import dataclass
 import os
 import socket
 import sqlite3
@@ -20,8 +20,22 @@ from nexus_simple.distributed.optimization import (
     encode,
 )
 from nexus_simple.distributed.policies import NetworkPolicies
-from nexus_simple.distributed.transport import HELLO, REQUEST, Stream, Traffic, key_from_env, loopback, require_secure
-from nexus_simple.runtimes.agent_modes import PlanStep, TaskPlan, ToolRegistry, default_memory_tools, safe_math_eval
+from nexus_simple.distributed.transport import (
+    HELLO,
+    REQUEST,
+    Stream,
+    Traffic,
+    key_from_env,
+    loopback,
+    require_secure,
+)
+from nexus_simple.runtimes.agent_modes import (
+    PlanStep,
+    TaskPlan,
+    ToolRegistry,
+    default_memory_tools,
+    safe_math_eval,
+)
 from nexus_simple.runtimes.bus_io import MappedSlab, write_aligned_slab
 from nexus_simple.runtimes.local_llm import (
     LOCAL_LLM_PRESETS,
@@ -45,7 +59,9 @@ class TestStreamingThinkAndReasoning(unittest.TestCase):
 
     def test_03_resolve_reasoning_mode_auto_routes_complex_vs_simple(self) -> None:
         simple = resolve_reasoning_mode("auto", question="hi")
-        complex_q = resolve_reasoning_mode("auto", question="Please analyze and compare step by step why this fails")
+        complex_q = resolve_reasoning_mode(
+            "auto", question="Please analyze and compare step by step why this fails"
+        )
         self.assertEqual(simple, "fast")
         self.assertIn(complex_q, ("thinking", "extended"))
 
@@ -78,7 +94,9 @@ class TestStreamingThinkAndReasoning(unittest.TestCase):
         self.assertEqual(evs, [("answer", "Plain reply")])
 
     def test_08_thinking_event_fields_and_defaults(self) -> None:
-        ev = ThinkingEvent(stage="plan", kind="status", text="step 1", elapsed_ms=12.5, reasoning_mode="thinking")
+        ev = ThinkingEvent(
+            stage="plan", kind="status", text="step 1", elapsed_ms=12.5, reasoning_mode="thinking"
+        )
         self.assertEqual(ev.stage, "plan")
         self.assertEqual(ev.elapsed_ms, 12.5)
         self.assertEqual(ev.meta, {})
@@ -94,12 +112,17 @@ class TestAgentModesAndTools(unittest.TestCase):
         self.assertFalse(safe_math_eval("10 == 20"))
 
     def test_11_safe_math_eval_rejects_arbitrary_calls(self) -> None:
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             safe_math_eval("__import__('os').system('echo hi')")
 
     def test_12_tool_registry_register_execute_and_prompt_block(self) -> None:
         reg = ToolRegistry()
-        reg.register("add", "Add two integers", lambda a, b: a + b, parameters={"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}})
+        reg.register(
+            "add",
+            "Add two integers",
+            lambda a, b: a + b,
+            parameters={"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}},
+        )
         self.assertEqual(reg.names(), ["add"])
         self.assertIn("[AVAILABLE TOOLS]", reg.render_prompt_block())
         self.assertEqual(reg.execute("add", {"a": 3, "b": 4}), "7")
@@ -189,7 +212,7 @@ class TestDistributedPoliciesAndTransport(unittest.TestCase):
             rx = Stream(s2, key)
             ver = b"V" * 32
             tx.send(REQUEST, b"0123456789abcdef", 7, 2, ver, 16, 0, b"hello_frame")
-            kind, nonce, seq, expert, version, rows, flag, payload = rx.receive()
+            kind, _nonce, seq, expert, version, rows, _flag, payload = rx.receive()
             self.assertEqual(kind, REQUEST)
             self.assertEqual(seq, 7)
             self.assertEqual(expert, 2)
