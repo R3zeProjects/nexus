@@ -784,12 +784,13 @@ class ModelRegistry:
             free_vram_gb = float(self.hw.get("vram_total_gb") or 16.0)
 
         is_moe = self._is_moe_llm(m)
+        gl_full = (m.name + " " + Path(m.path).name).lower()
         t_dec, t_bat = self._physical_cpu_cores()
         base_perf = [
             "-t", str(t_dec),
             "-tb", str(t_bat),
             "-np", "1",
-            "--cache-reuse", "256",
+            *([] if "qwen4" in gl_full else ["--cache-reuse", "256"]),
             "--no-warmup",
         ]
 

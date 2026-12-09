@@ -1,0 +1,21 @@
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial
+
+Copyright (c) 2026 r3ze (r3ze.projects) <r3ze.projects@gmail.com>
+
+VERSION BOUNDARY:
+- Versions <= 0.3.0 remain available under the historical MIT License.
+- Starting from version 0.3.1 (>= 0.3.1), this software is DUAL-LICENSED:
+
+1. NONCOMMERCIAL & OPEN PERSONAL USE (FREE):
+   Permitted strictly for noncommercial use under the PolyForm Noncommercial
+   License 1.0.0 (official full text:
+   https://polyformproject.org/licenses/noncommercial/1.0.0).
+   Personal projects, academic research, hobbyist usage, and noncommercial
+   open-source work are free of charge, provided copyright and license notices
+   are preserved.
+
+2. COMMERCIAL & COMPANY USE (REQUIRES COMMERCIAL LICENSE):
+   Any use by or on behalf of a commercial entity, company, solo enterprise,
+   commercial contractor, SaaS operator, or internal corporate workflow —
+   even without external distribution — strictly requires a separate written
+   Commercial License from the copyright holder (see COMMERCIAL-LICENSE.md).
