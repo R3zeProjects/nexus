@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import socket
 import sqlite3
 import tempfile
@@ -307,7 +308,8 @@ class TestMappedSlabAndSqlite(unittest.TestCase):
             try:
                 configure_sqlite_conn(conn, db_path=dbp, synchronous="NORMAL")
                 mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-                self.assertEqual(str(mode).lower(), "memory")
+                expected_mode = "memory" if os.name == "nt" else "wal"
+                self.assertEqual(str(mode).lower(), expected_mode)
             finally:
                 close_sqlite_conn(conn)
 
