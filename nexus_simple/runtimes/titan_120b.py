@@ -733,3 +733,189 @@ def estimate_giant_model_plan(
         "est_speculative_tok_s": round(base_tps * speculative_gain, 2),
         "fits_safely": True,
     }
+
+
+class OnDemandHeadOffload(nn.Module):
+    """Port of nexus-image's on-demand ``vae_offload`` to giant LLM ``lm_head`` / output projections (v0.5.6).
+
+    Keeps a heavy output head (e.g. Qwen3/Qwen4 151k x 4096 = 1.24 GB BF16) in pinned host RAM
+    during transformer block execution and stages it to CUDA strictly inside ``forward()``.
+    """
+
+    def __init__(self, head: nn.Module, *, device: str | torch.device = "cuda") -> None:
+        super().__init__()
+        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+        self.head = head.to("cpu")
+        if self.device.type == "cuda":
+            for p in self.head.parameters():
+                if p.numel() > 0:
+                    try:
+                        p.data = p.data.pin_memory()
+                    except Exception:
+                        pass
+        self.calls = 0
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        self.calls += 1
+        if self.device.type != "cuda":
+            return self.head(x)
+        self.head.to(self.device, non_blocking=True)
+        try:
+            return self.head(x.to(self.device))
+        finally:
+            self.head.to("cpu")
+            if hasattr(self.head, "clear_runtime_cache"):
+                self.head.clear_runtime_cache()
+
+
+class AdaptiveLayerSkipper:
+    """Port of nexus-image's First-Block TaylorSeer residual reuse to deep LLM middle layers (v0.5.6).
+
+    Tracks relative L1 hidden-state drift after ``layers[start]``. When consecutive step drift
+    is below ``threshold`` (default 0.0 = lossless disabled), reuses a 2nd-order Adams-Bashforth
+    residual estimate ``d_prev + 0.25 * (d_prev - d_prev2)`` and skips redundant middle layers.
+    """
+
+    def __init__(
+        self,
+        layers: nn.ModuleList | Sequence[nn.Module],
+        *,
+        threshold: float = 0.0,
+        start_idx: int = 1,
+        end_idx: Optional[int] = None,
+    ) -> None:
+        self.layers = list(layers)
+        self.threshold = max(0.0, float(threshold))
+        self.start_idx = max(0, int(start_idx))
+        self.end_idx = len(self.layers) - 1 if end_idx is None else min(len(self.layers), int(end_idx))
+        self._prev_in: Optional[torch.Tensor] = None
+        self._prev_delta: Optional[torch.Tensor] = None
+        self._prev2_delta: Optional[torch.Tensor] = None
+        self.stats = {"passes": 0, "skipped_passes": 0}
+
+    def run_layers(self, x: torch.Tensor) -> torch.Tensor:
+        self.stats["passes"] += 1
+        h = x
+        for i in range(0, min(self.start_idx, len(self.layers))):
+            h = self.layers[i](h)
+
+        can_skip = (
+            self.threshold > 0.0
+            and self.end_idx > self.start_idx
+            and self._prev_in is not None
+            and self._prev_delta is not None
+            and self._prev_in.shape == h.shape
+        )
+        if can_skip:
+            denom = self._prev_in.abs().mean().clamp_min(1e-6)
+            drift = float((h - self._prev_in).abs().mean().item() / denom.item())
+            if drift < self.threshold:
+                self.stats["skipped_passes"] += 1
+                delta = self._prev_delta
+                if self._prev2_delta is not None and self._prev2_delta.shape == delta.shape:
+                    delta = delta + 0.25 * (delta - self._prev2_delta)
+                h = h + delta.to(device=h.device, dtype=h.dtype)
+                for i in range(self.end_idx, len(self.layers)):
+                    h = self.layers[i](h)
+                return h
+
+        h_mid_in = h.detach()
+        for i in range(self.start_idx, self.end_idx):
+            h = self.layers[i](h)
+        if self.threshold > 0.0 and self.end_idx > self.start_idx:
+            self._prev2_delta = self._prev_delta
+            self._prev_delta = (h.detach() - h_mid_in)
+            self._prev_in = h_mid_in
+
+        for i in range(self.end_idx, len(self.layers)):
+            h = self.layers[i](h)
+        return h
+
+
+def accelerate_llm_zimage_style(
+    model: nn.Module,
+    *,
+    spec: str = "nano:hq",
+    max_vram_gb: Optional[float] = None,
+    max_ram_gb: Optional[float] = None,
+    offload_lm_head: bool = True,
+    slab_dir: str | Path | None = None,
+    device: str = "auto",
+) -> Tuple[nn.Module, Dict[str, Any]]:
+    """Apply the full nexus-image optimization stack (PackedLinear :hq + OnDemandHeadOffload + 3-tier NVMe streaming) to any PyTorch LLM (v0.5.6)."""
+    from .packed_layers import pack_module, pack_module_mixed, resolve_resource_profile
+
+    prof = resolve_resource_profile(spec)
+    raw_b = module_tensor_bytes(model)
+    target_dev = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+
+    # 1. Quantize Linear layers with salient-channel FP16 outlier protection (:hq) + O(1)-VRAM row-chunking
+    if prof.quant_mode == "mixed":
+        pack_module_mixed(
+            model,
+            sensitive_bits=prof.sensitive_bits,
+            default_bits=prof.quant_bits,
+            group_size=prof.group_size,
+            min_numel=prof.min_numel,
+            scheme=prof.quant_scheme,
+            mse_scale_opt=prof.mse_scale_opt,
+            double_quant=prof.double_quant,
+            adaptive_sensitivity=prof.adaptive_sensitivity,
+            fp8_compute=prof.fp8_compute,
+            outlier_cols=prof.outlier_cols,
+        )
+    else:
+        pack_module(
+            model,
+            bits=prof.quant_bits,
+            group_size=prof.group_size,
+            min_numel=prof.min_numel,
+            scheme=prof.quant_scheme,
+            mse_scale_opt=prof.mse_scale_opt,
+            double_quant=prof.double_quant,
+            fp8_compute=prof.fp8_compute,
+            outlier_cols=prof.outlier_cols,
+        )
+
+    # 2. Port of nexus-image vae_offload -> keep heavy lm_head on pinned CPU RAM until final logit projection
+    head_offloaded = False
+    if offload_lm_head and hasattr(model, "lm_head") and isinstance(getattr(model, "lm_head"), nn.Module):
+        setattr(model, "lm_head", OnDemandHeadOffload(getattr(model, "lm_head"), device=target_dev))
+        head_offloaded = True
+
+    # 3. 3-Tier VRAM -> Pinned RAM -> NVMe .nxsb streaming (strictly enforcing >= 2 GB VRAM & >= 4 GB RAM free)
+    streamer = None
+    layer_list = None
+    for attr in ("layers", "h", "blocks"):
+        cand = getattr(model, attr, None)
+        if isinstance(cand, nn.ModuleList) and len(cand) >= 2:
+            layer_list = cand
+            break
+    if layer_list is None and hasattr(model, "model"):
+        inner = getattr(model, "model")
+        for attr in ("layers", "h", "blocks"):
+            cand = getattr(inner, attr, None)
+            if isinstance(cand, nn.ModuleList) and len(cand) >= 2:
+                layer_list = cand
+                break
+
+    if layer_list is not None and (prof.stream_blocks or max_vram_gb is not None):
+        streamer = HybridResidentStreamer(
+            layer_list,
+            device=target_dev,
+            max_vram_gb=float(max_vram_gb if max_vram_gb is not None else (prof.max_vram_gb or 4.0)),
+            max_ram_gb=float(max_ram_gb if max_ram_gb is not None else (prof.max_ram_gb or 12.0)),
+            slab_dir=slab_dir,
+        )
+        setattr(model, "_nexus_streamer", streamer)
+
+    packed_b = module_tensor_bytes(model)
+    return model, {
+        "spec": spec,
+        "raw_mb": round(raw_b / (1024 ** 2), 2),
+        "packed_mb": round(packed_b / (1024 ** 2), 2),
+        "compression_ratio": round(raw_b / max(1, packed_b), 2),
+        "head_offloaded": head_offloaded,
+        "streaming": streamer is not None,
+        "disk_overflow_layers": streamer.plan.disk_overflow_layers if streamer is not None else 0,
+    }

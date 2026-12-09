@@ -104,6 +104,44 @@ class Titan500BTests(unittest.TestCase):
             self.assertGreater(plan["tier3_nvme_slab_gb"], 50.0, name)
             self.assertGreater(plan["est_speculative_tok_s"], plan["est_base_tok_s"], name)
 
+    def test_04_zimage_style_llm_acceleration_head_offload_and_layer_skipper(self) -> None:
+        from nexus_simple.runtimes.titan_120b import (
+            AdaptiveLayerSkipper,
+            OnDemandHeadOffload,
+            accelerate_llm_zimage_style,
+        )
+
+        class _MiniLLM(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.layers = nn.ModuleList([_TinyBlock(128) for _ in range(4)])
+                self.lm_head = nn.Linear(128, 256)
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                for lyr in self.layers:
+                    x = lyr(x)
+                return self.lm_head(x)
+
+        torch.manual_seed(11)
+        m = _MiniLLM().eval()
+        acc, info = accelerate_llm_zimage_style(m, spec="ultra:hq", offload_lm_head=True, device="cpu")
+        self.assertTrue(info["head_offloaded"])
+        self.assertIsInstance(acc.lm_head, OnDemandHeadOffload)
+        self.assertGreater(info["compression_ratio"], 2.0)
+        with torch.inference_mode():
+            out = acc(torch.randn(1, 4, 128))
+        self.assertEqual(tuple(out.shape), (1, 4, 256))
+        self.assertEqual(acc.lm_head.calls, 1)
+
+        # AdaptiveLayerSkipper (TaylorSeer port) skips when consecutive hidden drift < threshold
+        skipper = AdaptiveLayerSkipper(acc.layers, threshold=0.15, start_idx=1, end_idx=3)
+        x0 = torch.randn(1, 4, 128)
+        with torch.inference_mode():
+            y1 = skipper.run_layers(x0)
+            y2 = skipper.run_layers(x0 + 1e-3 * torch.randn_like(x0))
+        self.assertEqual(tuple(y1.shape), tuple(y2.shape))
+        self.assertEqual(skipper.stats["skipped_passes"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
