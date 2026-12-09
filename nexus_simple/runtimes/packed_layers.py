@@ -1785,11 +1785,13 @@ def auto_profile(**overrides) -> ResourceProfile:
 
         topo = detect_bus_topology()
         vram_gb = float(topo.get("cuda_total_vram_gb", topo.get("vram_gb", 0.0)) or 0.0)
-    if vram_gb >= 10.5:
+    # v0.5.3: Always reserve >= 2.0 GB free VRAM for OS/display stability
+    safe_vram = max(0.0, vram_gb - 2.0) if vram_gb > 0.0 else 0.0
+    if safe_vram >= 9.0:
         chosen = "fp8" if has_fp8_tensor_cores() else "zero"
-    elif vram_gb >= 6.5:
+    elif safe_vram >= 5.5:
         chosen = "mixed"
-    elif vram_gb >= 4.8:
+    elif safe_vram >= 3.5:
         chosen = "ultra"
     elif vram_gb > 0.0:
         chosen = "nano"

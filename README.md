@@ -6,8 +6,13 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.5.2`
+- **Version:** `0.5.3`
 - **License:** MIT
+
+### What's new in 0.5.3 (Large-Model Safety Guardrails: Always >= 4 GB RAM & >= 2 GB VRAM Free)
+
+- **Hardware Safety Floor (`get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)`):** Native Win32 (`GlobalMemoryStatusEx`) / Linux (`/proc/meminfo`) + CUDA memory probing guarantees giant 35B–120B models never starve the OS or display driver.
+- **Auto-Clamped `HybridResidentStreamer` & Reserve-Aware `auto_profile()`:** Clamps GPU-resident & pinned-RAM budgets to live safe headroom (`free_vram - 2.0 GB`, `avail_ram - 4.0 GB`) before streaming overflow layers.
 
 ### What's new in 0.5.2 (O(1)-VRAM Row-Chunked Compression & In-Place MSE/ALS Kernels)
 

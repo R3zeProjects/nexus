@@ -110,12 +110,27 @@ class HybridResidentStreamer:
         max_vram_gb: float = 13.5,
         max_ram_gb: float = 26.0,
         pin_host_memory: bool = True,
+        reserve_vram_gb: float = 2.0,
+        reserve_ram_gb: float = 4.0,
     ) -> None:
         self.layers = list(layers)
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         self.is_cuda = self.device.type == "cuda"
-        self.max_vram_bytes = int(max(0.0001, float(max_vram_gb)) * (1024 ** 3))
-        self.max_ram_bytes = int(max(0.001, float(max_ram_gb)) * (1024 ** 3))
+        # v0.5.3: Hardware safety clamp — always leave >= 2 GB VRAM and >= 4 GB RAM free for OS stability
+        eff_vram_gb = float(max_vram_gb)
+        eff_ram_gb = float(max_ram_gb)
+        try:
+            from .bus_io import get_safe_memory_budgets
+
+            b = get_safe_memory_budgets(reserve_vram_gb=reserve_vram_gb, reserve_ram_gb=reserve_ram_gb)
+            if self.is_cuda and b["vram_total_gb"] > 0.0 and eff_vram_gb > 0.5:
+                eff_vram_gb = min(eff_vram_gb, max(0.5, b["safe_vram_budget_gb"]))
+            if b["ram_total_gb"] > 0.0 and eff_ram_gb > 0.5:
+                eff_ram_gb = min(eff_ram_gb, max(0.5, b["safe_ram_budget_gb"]))
+        except Exception:
+            pass
+        self.max_vram_bytes = int(max(0.0001, eff_vram_gb) * (1024 ** 3))
+        self.max_ram_bytes = int(max(0.001, eff_ram_gb) * (1024 ** 3))
         self.pin_host_memory = bool(pin_host_memory and self.is_cuda)
 
         self._prefetch_stream = torch.cuda.Stream(device=self.device) if self.is_cuda else None

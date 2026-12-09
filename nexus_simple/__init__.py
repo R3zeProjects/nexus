@@ -24,11 +24,14 @@ from .media import (
     media_tools,
 )
 from .runtimes.bus_io import (
+    MIN_FREE_RAM_GB,
+    MIN_FREE_VRAM_GB,
     MappedSlab,
     PinnedBusStreamer,
     benchmark_bus_paths,
     detect_bus_topology,
     detect_cpu_topology,
+    get_safe_memory_budgets,
     write_aligned_slab,
 )
 from .runtimes.ops_modes import (
@@ -71,7 +74,7 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
                         NexusExtension, VectorRecord, RetrievalBudget, Chunker, FusionPolicy,
                         ContextBudgetPolicy, LongQueryBackend)
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 __all__ = [
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",

@@ -154,6 +154,83 @@ def detect_cpu_topology() -> dict[str, int | str]:
     return dict(_CPU_TOPO_CACHE)
 
 
+MIN_FREE_VRAM_GB = 2.0
+MIN_FREE_RAM_GB = 4.0
+
+
+def get_safe_memory_budgets(
+    *,
+    reserve_vram_gb: float = MIN_FREE_VRAM_GB,
+    reserve_ram_gb: float = MIN_FREE_RAM_GB,
+) -> dict[str, float]:
+    """Query live available RAM and free VRAM and return safe budgets that ALWAYS leave reserve_ram_gb & reserve_vram_gb free."""
+    ram_total_gb = 0.0
+    ram_avail_gb = 0.0
+    if _SYS_IS_WINDOWS:
+        try:
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                ram_total_gb = st.ullTotalPhys / (1024.0 ** 3)
+                ram_avail_gb = st.ullAvailPhys / (1024.0 ** 3)
+        except Exception:
+            pass
+    elif os.name == "posix":
+        try:
+            info: dict[str, int] = {}
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    info[parts[0].rstrip(":")] = int(parts[1])
+            if "MemTotal" in info:
+                ram_total_gb = info["MemTotal"] / (1024.0 ** 2)
+                ram_avail_gb = info.get("MemAvailable", info.get("MemFree", 0)) / (1024.0 ** 2)
+        except Exception:
+            pass
+    if ram_total_gb <= 0.0:
+        try:
+            import psutil  # type: ignore[import-not-found]
+            vm = psutil.virtual_memory()
+            ram_total_gb = vm.total / (1024.0 ** 3)
+            ram_avail_gb = vm.available / (1024.0 ** 3)
+        except Exception:
+            pass
+
+    vram_total_gb = 0.0
+    vram_free_gb = 0.0
+    try:
+        import torch
+        if torch.cuda.is_available():
+            free_b, total_b = torch.cuda.mem_get_info(0)
+            vram_free_gb = free_b / (1024.0 ** 3)
+            vram_total_gb = total_b / (1024.0 ** 3)
+    except Exception:
+        pass
+
+    return {
+        "ram_total_gb": round(ram_total_gb, 2),
+        "ram_avail_gb": round(ram_avail_gb, 2),
+        "safe_ram_budget_gb": round(max(0.0, ram_avail_gb - float(reserve_ram_gb)), 2),
+        "vram_total_gb": round(vram_total_gb, 2),
+        "vram_free_gb": round(vram_free_gb, 2),
+        "safe_vram_budget_gb": round(max(0.0, vram_free_gb - float(reserve_vram_gb)), 2),
+        "reserve_ram_gb": float(reserve_ram_gb),
+        "reserve_vram_gb": float(reserve_vram_gb),
+    }
+
+
 def prefetch_mmap_region(mm: mmap.mmap, length: int, offset: int = 0) -> bool:
     """Hint the OS kernel to prefetch mapped SSD pages asynchronously via DMA."""
     if length <= 0:
