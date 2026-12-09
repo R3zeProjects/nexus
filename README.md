@@ -1,10 +1,15 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.5.1** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.5.2** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.1`** and **`nexus-image v0.5.1`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.2`** and **`nexus-image v0.5.2`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
+
+## What's new in 0.5.2 (O(1)-VRAM Compression & Dynamic CPU Topology)
+
+- **⚡ Powered by `nexus-simple v0.5.2` & `nexus-image v0.5.2`:** Inherits 10×–30× lower peak quantization VRAM (`_QUANT_CHUNK_ROWS = 2048`, in-place MSE/ALS kernels) and GPU-accelerated adaptive sensitivity for instant, OOM-free neural model compression across all Studio modalities.
+- **🖥 Dynamic Physical CPU Core Detection (`detect_cpu_topology`):** Native Win32 (`GetLogicalProcessorInformationEx`), Linux `sysfs`/`/proc/cpuinfo`, and macOS `sysctl` topology detection automatically pins MoE decode/batch threads (`-t` / `-tb`) to the host CPU's exact physical cores.
 
 ## What's new in 0.5.1 (Qwen4-35B-A3B MoE Speed & VRAM Tuning)
 

@@ -169,7 +169,7 @@ def get_bridge_telemetry() -> Dict[str, Any]:
         items = list(_ACCELERATED_MODELS.values())
     saved_mb = sum(max(0.0, float(i.get("raw_mb", 0.0)) - float(i.get("packed_mb", 0.0))) for i in items)
     return {
-        "engine": "nexus-simple v0.5.1 Universal Neural Accelerator",
+        "engine": "nexus-simple v0.5.2 Universal Neural Accelerator",
         "accelerated_count": len(items),
         "memory_saved_mb": round(saved_mb, 2),
         "models": items,
