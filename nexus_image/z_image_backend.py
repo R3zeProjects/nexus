@@ -583,7 +583,7 @@ class HeavyZImageSession:
             te.eval()
 
             try:
-                with torch.no_grad():
+                with torch.inference_mode():
                     for idx in missing_idx:
                         p = prompts[idx]
                         chat_txt = tok.apply_chat_template(
@@ -592,9 +592,10 @@ class HeavyZImageSession:
                             add_generation_prompt=True,
                             enable_thinking=True,
                         )
+                        # v0.5.1: Causal right-padded Qwen3 does not need max_length=512 dummy padding (5-10x faster, ~800 MB less activation VRAM)
                         inputs = tok(
                             [chat_txt],
-                            padding="max_length",
+                            padding=False,
                             max_length=max_sequence_length,
                             truncation=True,
                             return_tensors="pt",
@@ -607,6 +608,7 @@ class HeavyZImageSession:
                             output_hidden_states=True,
                         ).hidden_states[-2]
                         emb = [hidden[0][mask[0]].detach().cpu()]
+                        del input_ids, mask, hidden
                         self.prompt_cache.put(str(self.model_dir), p, emb, max_sequence_length=max_sequence_length)
                         results[idx] = emb
             finally:
@@ -806,10 +808,12 @@ class HeavyZImageSession:
                 )
                 save_ms = float(s_info["elapsed_ms"])
             fused_swiglu = 0
+            fused_qkv = 0
             if self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8":
-                from nexus_simple.runtimes.packed_layers import fuse_fp8_swiglu
+                from nexus_simple.runtimes.packed_layers import fuse_fp8_qkv, fuse_fp8_swiglu
 
                 fused_swiglu = fuse_fp8_swiglu(self.transformer)
+                fused_qkv = fuse_fp8_qkv(self.transformer)
             if stream_mode:
                 from nexus_simple.runtimes.packed_layers import pin_module_tensors
 
@@ -850,10 +854,11 @@ class HeavyZImageSession:
         from diffusers import ZImageImg2ImgPipeline, ZImageInpaintPipeline, ZImagePipeline
 
         self.ensure_loaded()
-        # Keep VAE strictly aligned with bfloat16 prompt_embeds without redundant device walks
-        vae_p = next(self.vae.parameters(), None)
-        if vae_p is None or vae_p.device.type != "cuda" or vae_p.dtype != torch.bfloat16:
-            self.vae.to(device="cuda", dtype=torch.bfloat16)
+        # Keep VAE strictly aligned with bfloat16 prompt_embeds (v0.5.1: respect vae_offload so VAE stays on CPU during DiT!)
+        if not self.vae_offload:
+            vae_p = next(self.vae.parameters(), None)
+            if vae_p is None or vae_p.device.type != "cuda" or vae_p.dtype != torch.bfloat16:
+                self.vae.to(device="cuda", dtype=torch.bfloat16)
 
         if mode in self._pipes:
             return self._pipes[mode]

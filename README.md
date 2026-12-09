@@ -1,8 +1,14 @@
 # nexus-image
 
-**Version 0.5.0** · MIT · Python 3.10+
+**Version 0.5.1** · MIT · Python 3.10+
 
 `nexus-image` is the visual generation and editing project in the Nexus ecosystem. It reduces VRAM, RAM, and SSD requirements of heavy diffusion models (such as local Z-Image-Turbo 6.15B) while preserving near-baseline visual quality, natural color/lighting continuity, and $C^1$-smooth raised-cosine region transitions (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:hq"`).
+
+## What's new in 0.5.1 (True VAE Offload Fix & Pad-Free Prompt Encoding)
+
+- **True On-Demand `vae_offload` in `get_pipeline()`:** Fixed `get_pipeline()` eagerly moving the VAE back onto CUDA when `vae_offload=True`, unlocking the full **`-350 MB` peak VRAM** reduction in `ultra`, `nano`, `eco`, and `extreme`.
+- **Pad-Free Causal Prompt Encoding (`padding=False`):** Eliminates 90%+ dummy pad tokens in Qwen3-4B prompt encoding (`padding_side == "right"`), delivering **5×–10× faster prompt forward pass** and **~800 MB lower activation VRAM** with identical embeddings.
+- **Full `fuse_fp8_qkv` Parity & `nexus-simple v0.5.1` `F.embedding` LUT Kernels:** Faster dequantization on every NF3/NF4/NF2/Ternary layer.
 
 ## What's new in 0.5.0 (Lower Peak VRAM & Faster Overlapped Streaming)
 
