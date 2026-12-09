@@ -397,7 +397,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.engines.video_engine import temporal_cosine_dissolve
         from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
 
-        self.assertEqual(__version__, "0.5.0")
+        self.assertEqual(__version__, "0.5.1")
 
         # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
         class _DummyBackbone(nn.Module):
@@ -477,7 +477,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.models import LocalModel
         from nexus_studio.neural_bridge import resolve_studio_spec
 
-        self.assertEqual(__version__, "0.5.0")
+        self.assertEqual(__version__, "0.5.1")
         reg = self.server.studio_ctx.registry
         reg.hw = {"vram_total_gb": 16.0, "ram_total_gb": 32.0}
 
@@ -496,11 +496,16 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertEqual(m_eco, "economy")
         self.assertIn("--cpu-moe", args_eco)
         self.assertIn("q4_0", args_eco)
+        self.assertIn("--no-warmup", args_eco)
+        self.assertIn("--cache-reuse", args_eco)
+        self.assertIn("--reasoning-budget", args_eco)
 
-        m_perf, args_perf = reg.build_llm_launch_args(moe, mode="auto", free_vram_gb=15.0)
+        m_perf, args_perf = reg.build_llm_launch_args(moe, mode="auto", free_vram_gb=15.0, thinking="off")
         self.assertEqual(m_perf, "performance")
         self.assertIn("--fit", args_perf)
+        self.assertIn("--fit-target", args_perf)
         self.assertIn("q8_0", args_perf)
+        self.assertIn("--reasoning", args_perf)
 
         m_co, args_co = reg.build_llm_launch_args(moe, mode="auto", free_vram_gb=6.0)
         self.assertEqual(m_co, "economy")

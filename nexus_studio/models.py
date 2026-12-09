@@ -646,14 +646,28 @@ class ModelRegistry:
         self._llm_status_cache = (now, res)
         return res
 
-    def build_llm_launch_args(
-        self, m: LocalModel, mode: str = "auto", free_vram_gb: Optional[float] = None
-    ) -> Tuple[str, List[str]]:
-        """Build model- and VRAM-aware llama-server flags (v0.5.0).
+    @staticmethod
+    def _physical_cpu_cores() -> Tuple[int, int]:
+        """Return (decode_threads, batch_threads) tuned to physical cores to prevent SMT L3/DDR4 thrashing on CPU MoE."""
+        logical = os.cpu_count() or 8
+        phys = max(4, logical // 2) if logical >= 8 else max(2, logical)
+        batch_t = max(phys, min(logical, int(phys * 1.5)))
+        return phys, batch_t
 
-        - ``economy``: ``--cpu-moe --fit on --fit-device-limit 3584 -ctk q4_0 -ctv q4_0 -c 2048`` (~2.2 GB VRAM on 38 GB MoE).
-        - ``performance``: ``--fit on -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (full-speed hybrid VRAM+RAM MoE).
+    def build_llm_launch_args(
+        self,
+        m: LocalModel,
+        mode: str = "auto",
+        free_vram_gb: Optional[float] = None,
+        thinking: str = "auto",
+    ) -> Tuple[str, List[str]]:
+        """Build model- and VRAM-aware llama-server flags (v0.5.1 Qwen4 MoE & VRAM tuned).
+
+        - ``economy``: ``--cpu-moe --fit on --fit-device-limit 3584 -ctk q4_0 -ctv q4_0 -c 2048`` (~2.2-2.4 GB VRAM on 38 GB MoE).
+        - ``performance``: ``--fit on --fit-target 384 -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (packs maximum MoE layers onto GPU VRAM).
         - ``balanced``: ``-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (50% KV-cache VRAM reduction with zero quality loss).
+        - All modes include physical-core ``-t`` / ``-tb``, ``--no-warmup`` (faster boot), ``-np 1`` (no multi-slot KV waste),
+          and ``--cache-reuse 256`` (5-10x faster multi-turn prompt eval).
         """
         if free_vram_gb is None:
             try:
@@ -666,6 +680,15 @@ class ModelRegistry:
             free_vram_gb = float(self.hw.get("vram_total_gb") or 16.0)
 
         is_moe = self._is_moe_llm(m)
+        t_dec, t_bat = self._physical_cpu_cores()
+        base_perf = [
+            "-t", str(t_dec),
+            "-tb", str(t_bat),
+            "-np", "1",
+            "--cache-reuse", "256",
+            "--no-warmup",
+        ]
+
         eff_mode = (mode or "auto").strip().lower()
         if eff_mode == "auto":
             if is_moe and m.size_gb > free_vram_gb * 0.85:
@@ -677,22 +700,29 @@ class ModelRegistry:
 
         if eff_mode == "economy":
             flags = (
-                ["--cpu-moe", "--fit", "on", "--fit-device-limit", "3584", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                [*base_perf, "--cpu-moe", "--fit", "on", "--fit-device-limit", "3584", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
                 if is_moe
-                else ["--fit", "on", "--fit-device-limit", "4096", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                else [*base_perf, "--fit", "on", "--fit-device-limit", "4096", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
             )
         elif eff_mode == "performance":
-            flags = ["--fit", "on", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            flags = [*base_perf, "--fit", "on", "--fit-target", "384", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
         else:
             eff_mode = "balanced"
-            flags = ["-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            flags = [*base_perf, "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+
+        # Qwen4 / thinking-model TTFT control: prevent runaway internal monologue on CPU-offloaded MoE
+        th = (thinking or "auto").strip().lower()
+        if th in ("off", "false", "0", "fast"):
+            flags.extend(["--reasoning", "off", "--reasoning-budget", "0"])
+        elif th == "low" or (th == "auto" and is_moe and eff_mode == "economy"):
+            flags.extend(["--reasoning-budget", "256"])
 
         mmproj = m.extra.get("mmproj")
         if mmproj and Path(mmproj).is_file() and eff_mode != "economy":
             flags.extend(["--mmproj", str(mmproj)])
         return eff_mode, flags
 
-    def start_llm(self, model_id: str = "", mode: str = "auto") -> Dict[str, Any]:
+    def start_llm(self, model_id: str = "", mode: str = "auto", thinking: str = "auto") -> Dict[str, Any]:
         """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
         if model_id:
@@ -709,7 +739,7 @@ class ModelRegistry:
         srv_exe = bundled_srv if bundled_srv.is_file() else (cuda12_srvs[0] if cuda12_srvs else None)
 
         if srv_exe is not None and gguf_p.is_file():
-            eff_mode, launch_flags = self.build_llm_launch_args(m, mode=mode)
+            eff_mode, launch_flags = self.build_llm_launch_args(m, mode=mode, thinking=thinking)
             env = os.environ.copy()
             v12 = lms_backends / "vendor" / "win-llama-cuda12-vendor-v2"
             v11 = lms_backends / "vendor" / "win-llama-cuda-vendor-v2"

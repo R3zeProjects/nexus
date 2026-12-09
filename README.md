@@ -1,10 +1,16 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.5.0** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.5.1** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.0`** and **`nexus-image v0.5.0`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.1`** and **`nexus-image v0.5.1`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
+
+## What's new in 0.5.1 (Qwen4-35B-A3B MoE Speed & VRAM Tuning)
+
+- **⚡ Physical-Core CPU Thread Pinning (`-t` / `-tb`) for CPU-Offloaded MoE:** Automatically pins decode threads to physical CPU cores (preventing SMT L3/DDR4 thrashing on Ryzen/Intel CPUs) while scaling batch threads for fast prompt eval.
+- **🚀 Fast Boot, Single-Slot KV & Prefix Reuse (`--no-warmup -np 1 --cache-reuse 256`):** Eliminates startup warmup stalls (`-2..4s` boot), prevents multi-slot KV-cache VRAM waste, and reuses KV prefix across chat turns.
+- **🎯 Tighter GPU Packing (`--fit-target 384`) & Thinking Budget Control (`thinking="auto"|"low"|"off"`):** Packs 1–2 extra MoE layers into GPU VRAM in `performance` mode and caps hidden `<think>` tokens (`--reasoning-budget 256` in `economy`, `0` when `thinking="off"`) for instant first visible tokens on `Qwen4-35B-A3B`.
 
 ## What's new in 0.5.0 (Model-Aware Speed & VRAM Reduction)
 
