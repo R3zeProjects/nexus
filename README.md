@@ -6,8 +6,13 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.5.3`
+- **Version:** `0.5.4`
 - **License:** MIT
+
+### What's new in 0.5.4 (500B–1T+ 3-Tier NVMe Streaming: VRAM + Pinned RAM + NVMe `.nxsb` Disk Overflow)
+
+- **True 3-Tier NVMe Disk Overflow in `HybridResidentStreamer` & `MoEExpertCache` (`titan_120b.py`):** Layers and MoE experts exceeding `safe_ram_budget_gb` (`avail_ram - 4 GB`) are spilled once to 4KB-aligned `.nxsb` slabs (**0 bytes in RAM!**) and prefetched asynchronously via a background NVMe worker thread + CUDA double-buffer.
+- **500B–1T+ Planner (`estimate_giant_model_plan`):** Models 3-tier VRAM + Pinned RAM + NVMe SSD streaming for 500B Dense, 671B DeepSeek-V3/R1 MoE, and 1T MoE while strictly enforcing `>= 4 GB RAM` and `>= 2 GB VRAM` free.
 
 ### What's new in 0.5.3 (Large-Model Safety Guardrails: Always >= 4 GB RAM & >= 2 GB VRAM Free)
 

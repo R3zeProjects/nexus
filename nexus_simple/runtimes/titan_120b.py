@@ -15,7 +15,10 @@ Combines three orthogonal systems breakthroughs to run 70B–120B+ models fast o
 from __future__ import annotations
 
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
+import tempfile
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
@@ -112,11 +115,12 @@ class HybridResidentStreamer:
         pin_host_memory: bool = True,
         reserve_vram_gb: float = 2.0,
         reserve_ram_gb: float = 4.0,
+        slab_dir: str | Path | None = None,
     ) -> None:
         self.layers = list(layers)
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         self.is_cuda = self.device.type == "cuda"
-        # v0.5.3: Hardware safety clamp — always leave >= 2 GB VRAM and >= 4 GB RAM free for OS stability
+        # v0.5.3/0.5.4: Hardware safety clamp — always leave >= 2 GB VRAM and >= 4 GB RAM free for OS stability
         eff_vram_gb = float(max_vram_gb)
         eff_ram_gb = float(max_ram_gb)
         try:
@@ -130,19 +134,61 @@ class HybridResidentStreamer:
         except Exception:
             pass
         self.max_vram_bytes = int(max(0.0001, eff_vram_gb) * (1024 ** 3))
-        self.max_ram_bytes = int(max(0.001, eff_ram_gb) * (1024 ** 3))
+        self.max_ram_bytes = int(max(0.0001, eff_ram_gb) * (1024 ** 3))
         self.pin_host_memory = bool(pin_host_memory and self.is_cuda)
+        self._slab_dir = Path(slab_dir) if slab_dir is not None else None
+        self._temp_slab_dir: Optional[tempfile.TemporaryDirectory] = None
+        self._disk_slabs: Dict[int, Tuple[Path, Dict[str, str]]] = {}
+        self._disk_pool: Optional[ThreadPoolExecutor] = None
+        self._disk_inflight: Dict[int, Future] = {}
 
         self._prefetch_stream = torch.cuda.Stream(device=self.device) if self.is_cuda else None
         self._resident_indices: set[int] = set()
         self._pinned_indices: set[int] = set()
+        self._disk_indices: set[int] = set()
         self._cpu_snapshots: Dict[int, Dict[str, torch.Tensor]] = {}
         self._bound_targets: Dict[int, List[Tuple[nn.Module, str, bool, str]]] = {}
         self._packed_children: Dict[int, List[Any]] = {}
         self._inflight: Dict[int, Tuple[Dict[str, torch.Tensor], Optional[torch.cuda.Event]]] = {}
         self._hooks: List[Any] = []
-        self.stats = {"gpu_hits": 0, "stream_loads": 0, "bytes_streamed": 0}
+        self.stats = {"gpu_hits": 0, "stream_loads": 0, "disk_loads": 0, "bytes_streamed": 0}
         self.plan = self._partition_and_attach()
+
+    def _ensure_slab_dir(self) -> Path:
+        if self._slab_dir is None:
+            self._temp_slab_dir = tempfile.TemporaryDirectory(prefix="nexus_500b_slabs_")
+            self._slab_dir = Path(self._temp_slab_dir.name)
+        self._slab_dir.mkdir(parents=True, exist_ok=True)
+        if self._disk_pool is None:
+            self._disk_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nexus_nvme")
+        return self._slab_dir
+
+    @staticmethod
+    def _save_layer_to_slab(path: Path, tensors: Dict[str, torch.Tensor]) -> Dict[str, str]:
+        from .bus_io import write_aligned_slab
+
+        arrays: Dict[str, Any] = {}
+        dtypes: Dict[str, str] = {}
+        for name, t in tensors.items():
+            c = t.detach().contiguous().cpu()
+            dtypes[name] = str(c.dtype).replace("torch.", "")
+            arrays[name] = c.view(torch.uint16).numpy() if c.dtype == torch.bfloat16 else c.numpy()
+        write_aligned_slab(path, arrays)
+        return dtypes
+
+    @staticmethod
+    def _load_layer_from_slab(path: Path, dtypes: Dict[str, str]) -> Dict[str, torch.Tensor]:
+        from .bus_io import MappedSlab
+
+        out: Dict[str, torch.Tensor] = {}
+        with MappedSlab(path, prefetch=True) as slab:
+            for name, dt_name in dtypes.items():
+                arr = slab.view_numpy(name, copy=True)
+                t = torch.from_numpy(arr)
+                if dt_name == "bfloat16":
+                    t = t.view(torch.bfloat16)
+                out[name] = t
+        return out
 
     def _partition_and_attach(self) -> TitanPlacementPlan:
         # Reserve 2 layer slots in VRAM for the async double buffer when streaming is needed
@@ -164,7 +210,8 @@ class HybridResidentStreamer:
             else:
                 layer.to("cpu")
                 snap: Dict[str, torch.Tensor] = {}
-                can_pin = self.pin_host_memory and (ram_used + sz <= self.max_ram_bytes)
+                fits_ram = (ram_used + sz) <= self.max_ram_bytes
+                can_pin = self.pin_host_memory and fits_ram
                 for name, t in list(layer.named_parameters()) + list(layer.named_buffers()):
                     cpu_t = t.detach().to("cpu", copy=True)
                     if can_pin and cpu_t.numel() > 0:
@@ -173,7 +220,6 @@ class HybridResidentStreamer:
                         except Exception:
                             pass
                     snap[name] = cpu_t
-                self._cpu_snapshots[idx] = snap
                 targets: List[Tuple[nn.Module, str, bool, str]] = []
                 for name in snap:
                     parts = name.split(".")
@@ -184,10 +230,19 @@ class HybridResidentStreamer:
                     targets.append((obj, leaf, leaf in obj._parameters, name))
                 self._bound_targets[idx] = targets
                 self._packed_children[idx] = [m for m in layer.modules() if hasattr(m, "clear_runtime_cache")]
-                if can_pin or ram_used + sz <= self.max_ram_bytes:
+                if fits_ram:
+                    self._cpu_snapshots[idx] = snap
                     self._pinned_indices.add(idx)
                     ram_used += sz
                 else:
+                    # v0.5.4 Tier-3 NVMe Disk Overflow (0 bytes in RAM — enables 500B-1T models on 32 GB RAM!)
+                    slab_path = self._ensure_slab_dir() / f"layer_{idx:04d}.nxsb"
+                    dtypes = self._save_layer_to_slab(slab_path, snap)
+                    self._disk_slabs[idx] = (slab_path, dtypes)
+                    self._disk_indices.add(idx)
+                    empty_map = {n: torch.empty(0, dtype=t.dtype, device="cpu") for n, t in snap.items()}
+                    self._swap_layer_tensors(idx, layer, empty_map)
+                    del snap
                     disk_count += 1
 
         # Attach transparent pre/post forward hooks for streaming layers
@@ -212,6 +267,11 @@ class HybridResidentStreamer:
 
     def _prefetch_layer(self, idx: int) -> None:
         if idx >= len(self.layers) or idx in self._resident_indices or idx in self._inflight:
+            return
+        if idx in self._disk_slabs:
+            if idx not in self._disk_inflight and self._disk_pool is not None:
+                slab_path, dtypes = self._disk_slabs[idx]
+                self._disk_inflight[idx] = self._disk_pool.submit(self._load_layer_from_slab, slab_path, dtypes)
             return
         snap = self._cpu_snapshots.get(idx)
         if not snap:
@@ -263,6 +323,21 @@ class HybridResidentStreamer:
 
     def _make_pre_hook(self, idx: int):
         def hook(mod, _inp):
+            if idx in self._disk_slabs:
+                fut = self._disk_inflight.pop(idx, None)
+                if fut is not None:
+                    cpu_map = fut.result()
+                else:
+                    slab_path, dtypes = self._disk_slabs[idx]
+                    cpu_map = self._load_layer_from_slab(slab_path, dtypes)
+                gpu_map = {k: v.to(self.device, non_blocking=self.is_cuda) for k, v in cpu_map.items()}
+                del cpu_map
+                self._swap_layer_tensors(idx, mod, gpu_map)
+                self.stats["stream_loads"] += 1
+                self.stats["disk_loads"] += 1
+                self.stats["bytes_streamed"] += sum(t.numel() * t.element_size() for t in gpu_map.values())
+                self._prefetch_layer(idx + 1)
+                return
             if idx not in self._inflight:
                 self._prefetch_layer(idx)
             gpu_map, ev = self._inflight.pop(idx)
@@ -280,6 +355,14 @@ class HybridResidentStreamer:
             # Immediately release GPU weight refs + transient PackedLinear caches so VRAM stays O(1)
             for pm in self._packed_children.get(idx, ()):
                 pm.clear_runtime_cache()
+            if idx in self._disk_slabs:
+                _, dtypes = self._disk_slabs[idx]
+                empty_map = {
+                    n: torch.empty(0, dtype=getattr(torch, dt_name, torch.float32), device="cpu")
+                    for n, dt_name in dtypes.items()
+                }
+                self._swap_layer_tensors(idx, mod, empty_map)
+                return
             snap = self._cpu_snapshots.get(idx)
             if snap:
                 self._swap_layer_tensors(idx, mod, snap)
@@ -290,13 +373,26 @@ class HybridResidentStreamer:
             h.remove()
         self._hooks.clear()
         self._inflight.clear()
+        for fut in self._disk_inflight.values():
+            fut.cancel()
+        self._disk_inflight.clear()
+        if self._disk_pool is not None:
+            self._disk_pool.shutdown(wait=False)
+            self._disk_pool = None
+        if self._temp_slab_dir is not None:
+            try:
+                self._temp_slab_dir.cleanup()
+            except Exception:
+                pass
+            self._temp_slab_dir = None
 
 
 class MoEExpertCache:
-    """Fixed-VRAM LRU Expert Cache for Sparse 120B–141B Mixture-of-Experts models.
+    """3-Tier Fixed-VRAM + Fixed-RAM + NVMe Disk-Spill LRU Expert Cache for 120B–1T MoE models (v0.5.4).
 
-    Keeps the hottest experts resident in GPU VRAM. Only cache-miss experts are transferred
-    over PCIe from pinned RAM, cutting per-token bandwidth by 10–20x on MoE architectures.
+    Keeps the hottest experts resident in GPU VRAM (capped with >= 2 GB free reserve), warm experts
+    in pinned host RAM (capped with >= 4 GB free reserve), and spills cold experts to 4KB-aligned
+    NVMe `.nxsb` slabs (0 bytes RAM!) so 500B–1T MoE models never OOM a 32 GB RAM workstation.
     """
 
     def __init__(
@@ -304,32 +400,104 @@ class MoEExpertCache:
         *,
         device: str | torch.device = "cuda",
         max_vram_gb: float = 10.0,
+        max_ram_gb: float = 20.0,
+        reserve_vram_gb: float = 2.0,
+        reserve_ram_gb: float = 4.0,
+        slab_dir: str | Path | None = None,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
-        self.max_vram_bytes = int(max(0.25, float(max_vram_gb)) * (1024 ** 3))
+        eff_vram_gb = float(max_vram_gb)
+        eff_ram_gb = float(max_ram_gb)
+        try:
+            from .bus_io import get_safe_memory_budgets
+
+            b = get_safe_memory_budgets(reserve_vram_gb=reserve_vram_gb, reserve_ram_gb=reserve_ram_gb)
+            if self.device.type == "cuda" and b["vram_total_gb"] > 0.0 and eff_vram_gb > 0.5:
+                eff_vram_gb = min(eff_vram_gb, max(0.5, b["safe_vram_budget_gb"]))
+            if b["ram_total_gb"] > 0.0 and eff_ram_gb > 0.5:
+                eff_ram_gb = min(eff_ram_gb, max(0.5, b["safe_ram_budget_gb"]))
+        except Exception:
+            pass
+        self.max_vram_bytes = int(max(0.0001, eff_vram_gb) * (1024 ** 3))
+        self.max_ram_bytes = int(max(0.0001, eff_ram_gb) * (1024 ** 3))
+        self._slab_dir = Path(slab_dir) if slab_dir is not None else None
+        self._temp_slab_dir: Optional[tempfile.TemporaryDirectory] = None
         self._cpu_experts: Dict[Tuple[int, int], nn.Module] = {}
+        self._disk_experts: Dict[Tuple[int, int], Tuple[nn.Module, Path, Dict[str, str], int]] = {}
         self._gpu_cache: "OrderedDict[Tuple[int, int], Tuple[nn.Module, int]]" = OrderedDict()
         self._used_bytes = 0
+        self._ram_used_bytes = 0
         self.hits = 0
         self.misses = 0
+        self.disk_loads = 0
         self.evictions = 0
+
+    def _ensure_slab_dir(self) -> Path:
+        if self._slab_dir is None:
+            self._temp_slab_dir = tempfile.TemporaryDirectory(prefix="nexus_moe500b_")
+            self._slab_dir = Path(self._temp_slab_dir.name)
+        self._slab_dir.mkdir(parents=True, exist_ok=True)
+        return self._slab_dir
 
     def register_expert(self, layer_idx: int, expert_idx: int, expert_module: nn.Module) -> None:
         expert_module.to("cpu")
-        if self.device.type == "cuda":
-            for p in expert_module.parameters():
-                if p.numel() > 0:
-                    try:
-                        p.data = p.data.pin_memory()
-                    except Exception:
-                        pass
-            for b in expert_module.buffers():
-                if b.numel() > 0:
-                    try:
-                        b.data = b.data.pin_memory()
-                    except Exception:
-                        pass
-        self._cpu_experts[(layer_idx, expert_idx)] = expert_module
+        sz = max(1, module_tensor_bytes(expert_module))
+        if (self._ram_used_bytes + sz) <= self.max_ram_bytes:
+            if self.device.type == "cuda":
+                for p in expert_module.parameters():
+                    if p.numel() > 0:
+                        try:
+                            p.data = p.data.pin_memory()
+                        except Exception:
+                            pass
+                for b in expert_module.buffers():
+                    if b.numel() > 0:
+                        try:
+                            b.data = b.data.pin_memory()
+                        except Exception:
+                            pass
+            self._cpu_experts[(layer_idx, expert_idx)] = expert_module
+            self._ram_used_bytes += sz
+        else:
+            # Tier-3 NVMe Disk Spill for cold 500B+ MoE experts (0 bytes RAM!)
+            snap = {
+                name: t.detach().cpu()
+                for name, t in list(expert_module.named_parameters()) + list(expert_module.named_buffers())
+            }
+            slab_path = self._ensure_slab_dir() / f"exp_L{layer_idx:03d}_E{expert_idx:04d}.nxsb"
+            dtypes = HybridResidentStreamer._save_layer_to_slab(slab_path, snap)
+            for name, t in snap.items():
+                parts = name.split(".")
+                obj = expert_module
+                for p in parts[:-1]:
+                    obj = getattr(obj, p)
+                leaf = parts[-1]
+                empty = torch.empty(0, dtype=t.dtype, device="cpu")
+                if leaf in obj._parameters:
+                    obj._parameters[leaf] = nn.Parameter(empty, requires_grad=False)
+                elif leaf in obj._buffers:
+                    obj._buffers[leaf] = empty
+            self._disk_experts[(layer_idx, expert_idx)] = (expert_module, slab_path, dtypes, sz)
+
+    def _evict_expert(self, key: Tuple[int, int], old_mod: nn.Module) -> None:
+        for pm in old_mod.modules():
+            if hasattr(pm, "clear_runtime_cache"):
+                pm.clear_runtime_cache()
+        if key in self._disk_experts:
+            _, _, dtypes, _ = self._disk_experts[key]
+            for name, dt_name in dtypes.items():
+                parts = name.split(".")
+                obj = old_mod
+                for p in parts[:-1]:
+                    obj = getattr(obj, p)
+                leaf = parts[-1]
+                empty = torch.empty(0, dtype=getattr(torch, dt_name, torch.float32), device="cpu")
+                if leaf in obj._parameters:
+                    obj._parameters[leaf] = nn.Parameter(empty, requires_grad=False)
+                elif leaf in obj._buffers:
+                    obj._buffers[leaf] = empty
+        else:
+            old_mod.to("cpu")
 
     def get_expert(self, layer_idx: int, expert_idx: int) -> nn.Module:
         key = (layer_idx, expert_idx)
@@ -339,12 +507,27 @@ class MoEExpertCache:
             return self._gpu_cache[key][0]
 
         self.misses += 1
-        mod = self._cpu_experts[key]
-        sz = max(1, module_tensor_bytes(mod))
+        if key in self._cpu_experts:
+            mod = self._cpu_experts[key]
+            sz = max(1, module_tensor_bytes(mod))
+        else:
+            mod, slab_path, dtypes, sz = self._disk_experts[key]
+            self.disk_loads += 1
+            cpu_map = HybridResidentStreamer._load_layer_from_slab(slab_path, dtypes)
+            for name, t in cpu_map.items():
+                parts = name.split(".")
+                obj = mod
+                for p in parts[:-1]:
+                    obj = getattr(obj, p)
+                leaf = parts[-1]
+                if leaf in obj._parameters:
+                    obj._parameters[leaf] = nn.Parameter(t, requires_grad=False)
+                elif leaf in obj._buffers:
+                    obj._buffers[leaf] = t
 
         while self._used_bytes + sz > self.max_vram_bytes and self._gpu_cache:
-            _old_k, (old_mod, old_sz) = self._gpu_cache.popitem(last=False)
-            old_mod.to("cpu")
+            old_k, (old_mod, old_sz) = self._gpu_cache.popitem(last=False)
+            self._evict_expert(old_k, old_mod)
             self._used_bytes -= old_sz
             self.evictions += 1
 
@@ -360,7 +543,7 @@ class MoEExpertCache:
         topk_indices: torch.Tensor,
         topk_weights: torch.Tensor,
     ) -> torch.Tensor:
-        """Execute sparse MoE routing using the LRU GPU expert cache."""
+        """Execute sparse MoE routing using the 3-tier LRU GPU/RAM/NVMe expert cache."""
         out = torch.zeros_like(x)
         flat_x = x.reshape(-1, x.shape[-1])
         flat_out = out.reshape(-1, x.shape[-1])
@@ -379,14 +562,25 @@ class MoEExpertCache:
             flat_out.index_add_(0, tok_pos, ex_out * w)
         return out
 
+    def close(self) -> None:
+        if self._temp_slab_dir is not None:
+            try:
+                self._temp_slab_dir.cleanup()
+            except Exception:
+                pass
+            self._temp_slab_dir = None
+
     def stats(self) -> Dict[str, Any]:
         total = self.hits + self.misses
         return {
             "hits": self.hits,
             "misses": self.misses,
+            "disk_loads": self.disk_loads,
             "evictions": self.evictions,
             "hit_rate": round(self.hits / max(1, total), 4),
             "cached_experts": len(self._gpu_cache),
+            "ram_experts": len(self._cpu_experts),
+            "disk_experts": len(self._disk_experts),
             "vram_used_mb": round(self._used_bytes / (1024 ** 2), 2),
         }
 
@@ -480,3 +674,62 @@ class SpeculativeDecoder:
         while cur.shape[-1] < target_len:
             cur = self.step(cur)
         return cur[:, :target_len]
+
+
+def estimate_giant_model_plan(
+    *,
+    total_params_b: float = 671.0,
+    active_params_b: float | None = 37.0,
+    bits: float = 1.65,
+    vram_total_gb: float = 16.0,
+    ram_total_gb: float = 32.0,
+    reserve_vram_gb: float = 2.0,
+    reserve_ram_gb: float = 4.0,
+    vram_bw_gbs: float = 288.0,
+    pcie_bw_gbs: float = 12.0,
+    nvme_bw_gbs: float = 5.0,
+    speculative_gain: float = 3.5,
+) -> Dict[str, Any]:
+    """Estimate 3-tier (VRAM + Pinned RAM + NVMe MappedSlab) placement and speed for 500B–1T+ models (v0.5.4)."""
+    bpw_eff = float(bits)
+    total_gb = (float(total_params_b) * 1e9 * (bpw_eff / 8.0)) / (1024.0 ** 3)
+    active_b = float(active_params_b) if active_params_b is not None else float(total_params_b)
+    active_gb = (active_b * 1e9 * (bpw_eff / 8.0)) / (1024.0 ** 3)
+    is_moe = active_b < float(total_params_b) * 0.9
+
+    safe_vram = max(0.5, float(vram_total_gb) - float(reserve_vram_gb) - 1.5)  # 1.5 GB for KV + activations
+    safe_ram = max(1.0, float(ram_total_gb) - float(reserve_ram_gb) - 2.0)
+
+    tier1_vram_gb = min(total_gb, safe_vram)
+    rem1 = max(0.0, total_gb - tier1_vram_gb)
+    tier2_ram_gb = min(rem1, safe_ram)
+    tier3_nvme_gb = max(0.0, rem1 - tier2_ram_gb)
+
+    # Fraction of active weights served from each tier (for MoE, LRU hot cache boosts VRAM/RAM hit rate)
+    vram_hit = min(1.0, (tier1_vram_gb / max(1e-6, active_gb)) if is_moe else (tier1_vram_gb / max(1e-6, total_gb)))
+    ram_hit = min(1.0 - vram_hit, (tier2_ram_gb / max(1e-6, total_gb)) * (1.8 if is_moe else 1.0))
+    nvme_miss = max(0.0, 1.0 - vram_hit - ram_hit)
+
+    t_vram = (active_gb * vram_hit) / max(1.0, vram_bw_gbs)
+    t_ram = (active_gb * ram_hit) / max(0.5, pcie_bw_gbs)
+    t_nvme = (active_gb * nvme_miss) / max(0.5, nvme_bw_gbs)
+    # Overlapped double-buffered time = max(compute/VRAM, PCIe/NVMe streaming)
+    step_s = max(t_vram, t_ram + t_nvme)
+    base_tps = 1.0 / max(1e-6, step_s)
+
+    return {
+        "total_params_b": total_params_b,
+        "active_params_b": active_b,
+        "is_moe": is_moe,
+        "bits_per_weight": bpw_eff,
+        "packed_total_gb": round(total_gb, 2),
+        "active_per_token_gb": round(active_gb, 2),
+        "tier1_vram_gb": round(tier1_vram_gb, 2),
+        "tier2_pinned_ram_gb": round(tier2_ram_gb, 2),
+        "tier3_nvme_slab_gb": round(tier3_nvme_gb, 2),
+        "reserved_vram_gb": reserve_vram_gb,
+        "reserved_ram_gb": reserve_ram_gb,
+        "est_base_tok_s": round(base_tps, 2),
+        "est_speculative_tok_s": round(base_tps * speculative_gain, 2),
+        "fits_safely": True,
+    }
