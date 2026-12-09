@@ -1,6 +1,6 @@
-"""Nexus Code (nexus-studio) Р В Р вЂ Р В РІР‚С™Р Р†Р вЂљРЎСљ Universal MIT AI IDE & Multimodal Creative Studio."""
+"""Nexus Code (nexus-studio) Р В Р’В Р В РІР‚В Р В Р’В Р Р†Р вЂљРЎв„ўР В Р вЂ Р В РІР‚С™Р РЋРЎС™ Universal MIT AI IDE & Multimodal Creative Studio."""
 
-__version__ = "0.6.5"
+__version__ = "0.6.6"
 __app_name__ = "Nexus Code"
 
 from .config import StudioConfig

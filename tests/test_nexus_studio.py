@@ -397,7 +397,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.engines.video_engine import temporal_cosine_dissolve
         from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
 
-        self.assertEqual(__version__, "0.6.5")
+        self.assertEqual(__version__, "0.6.6")
 
         # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
         class _DummyBackbone(nn.Module):
@@ -477,7 +477,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.models import LocalModel
         from nexus_studio.neural_bridge import resolve_studio_spec
 
-        self.assertEqual(__version__, "0.6.5")
+        self.assertEqual(__version__, "0.6.6")
         reg = self.server.studio_ctx.registry
         reg.hw = {"vram_total_gb": 16.0, "ram_total_gb": 32.0}
 
@@ -518,8 +518,17 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         m_bal, args_bal = reg.build_llm_launch_args(dense, mode="auto", free_vram_gb=15.0)
         self.assertEqual(m_bal, "balanced")
         self.assertIn("-ngl", args_bal)
-        self.assertIn("q4_0", args_bal)
+        self.assertIn("q8_0", args_bal)
         self.assertIn("ngram-simple", args_bal)
+
+        q3_dense = LocalModel(
+            id="lms:qwen3-8b", kind="llm", name="Qwen3-8B-Q4_K_M",
+            path="qwen3-8b-q4_k_m.gguf", size_gb=4.68, backend="nexus-simple+lmstudio",
+        )
+        m_q3, args_q3 = reg.build_llm_launch_args(q3_dense, mode="auto", free_vram_gb=15.0)
+        self.assertEqual(m_q3, "balanced")
+        self.assertIn("q4_0", args_q3)
+        self.assertIn("ngram-simple", args_q3)
 
         # 3. Dynamic physical CPU core topology detection (no hardcoded //2)
         import os

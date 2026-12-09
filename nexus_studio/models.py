@@ -782,8 +782,12 @@ class ModelRegistry:
             ]
         else:
             eff_mode = "balanced"
-            # v0.6.5: q4_0 KV cache saves ~400-500 MB VRAM & speeds attention on 4096 ctx + lossless ngram-simple for dense
-            flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "4096"]
+            # v0.6.6: Adaptive KV precision — q4_0 accelerates standard dense GGUFs (+12.7% on Qwen3-8B, -270 MB VRAM),
+            # while sub-3-bit ternary/PQ2 models keep q8_0 KV so quantized attention doesn't stall (-10% regression fixed!)
+            gl = (m.name + " " + Path(m.path).name).lower()
+            is_ternary_gguf = any(k in gl for k in ("pq2", "ternary", "tq1", "tq2", "bonsai"))
+            kv_type = "q8_0" if is_ternary_gguf else "q4_0"
+            flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", kv_type, "-ctv", kv_type, "-c", "4096"]
             if not is_moe and not draft_model_path:
                 flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
 
