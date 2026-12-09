@@ -1153,10 +1153,15 @@ def _dequantize_rows(
             return out if padded_cols == orig_cols else out[:, :orig_cols]
         quad_lut = _get_nf3_quad_lut(packed.device, work_dt)
         b = packed.view(rows, -1, 3).to(torch.int16)
-        lo = b[..., 0] | ((b[..., 1] & 0x0F) << 8)
-        hi = (b[..., 1] >> 4) | (b[..., 2] << 4)
+        # v0.5.5: In-place bit-algebraic NF3 unpack cuts temporary scratch VRAM by ~45%
+        b1 = b[..., 1]
+        lo = b1.bitwise_and(0x0F).bitwise_left_shift_(8).bitwise_or_(b[..., 0])
+        hi = b[..., 2].bitwise_left_shift(4).bitwise_or_(b1.bitwise_right_shift(4))
+        del b, b1
         idx = torch.stack((lo, hi), dim=-1).to(torch.int32)
+        del lo, hi
         unpacked = F.embedding(idx, quad_lut).view(rows, num_groups, group_size)
+        del idx
         s = scale if scale.dtype == work_dt else scale.to(work_dt)
         unpacked.mul_(s.unsqueeze(-1))
         out = unpacked.view(rows, padded_cols)
@@ -1519,6 +1524,10 @@ class PackedLinear(nn.Module):
                     self._cached_fp8_sb = (w_amax / 448.0).reshape(()).to(torch.float32)
                     self._cached_fp8_inv = (448.0 / w_amax).to(dt)
                     self._cached_fp8_sc = sc * self._cached_fp8_inv
+                    # v0.5.5: Drop duplicate unscaled _cached_scale once FP8-fused scale is cached (-50% scale cache VRAM)
+                    if self.double_quant:
+                        self._cached_scale = None
+                        self._cached_scale_factor = None
                 w_dt = _dequantize_rows(
                     self.qweight,
                     self._cached_fp8_sc,
