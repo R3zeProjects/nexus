@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus-image"
-version = "0.6.7"
+version = "0.6.8"
 description = "3-phase generative visual engine, loadable region micro-experts, and zero-rerender continuity addon expanding nexus-simple."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial" }
 authors = [
     { name = "r3ze", email = "r3ze.projects@gmail.com" }
 ]

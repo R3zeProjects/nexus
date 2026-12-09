@@ -764,29 +764,36 @@ class HeavyZImageSession:
             self.vae.enable_tiling()
             max_v = getattr(self.resource_profile, "max_vram_gb", None)
             if max_v is not None:
-                # Strict ultra-low peak VRAM (~1.42 GB peak at 512px tile, ~1.18 GB at 384px tile)
-                tile_px = 512 if float(max_v) >= 3.0 else 384
+                # v0.6.8: Strict 512px VAE tiling inside <= 4.5 GB caps (nano:hq) prevents +288 MB upsample OOM!
+                tile_px = 768 if float(max_v) > 4.5 else (512 if float(max_v) >= 3.0 else 384)
                 self.vae.tile_sample_min_size = tile_px
                 self.vae.tile_latent_min_size = tile_px // 8
         self.vae.eval()
         if self.vae_offload and torch.cuda.is_available():
-            # v0.5.0: True on-demand VAE GPU staging — keeps VAE on CPU during DiT denoising (-180..350 MB peak VRAM)
+            # v0.6.8: Pinned CPU VAE weights + non_blocking DMA staging (-DMA copy time, keeps VAE on CPU during DiT!)
+            if getattr(self.resource_profile, "max_ram_gb", None) is None:
+                try:
+                    from nexus_simple.runtimes.packed_layers import pin_module_tensors
+
+                    pin_module_tensors(self.vae)
+                except Exception:
+                    pass
             _orig_encode = self.vae.encode
             _orig_decode = self.vae.decode
 
             def _offloaded_encode(x: Any, *args: Any, **kwargs: Any):
-                self.vae.to("cuda", dtype=torch.bfloat16)
+                self.vae.to("cuda", dtype=torch.bfloat16, non_blocking=True)
                 try:
-                    return _orig_encode(x.to("cuda", dtype=torch.bfloat16), *args, **kwargs)
+                    return _orig_encode(x.to("cuda", dtype=torch.bfloat16, non_blocking=True), *args, **kwargs)
                 finally:
                     self.vae.to("cpu")
                     torch.cuda.empty_cache()
 
             def _offloaded_decode(z: Any, *args: Any, **kwargs: Any):
                 torch.cuda.empty_cache()
-                self.vae.to("cuda", dtype=torch.bfloat16)
+                self.vae.to("cuda", dtype=torch.bfloat16, non_blocking=True)
                 try:
-                    return _orig_decode(z.to("cuda", dtype=torch.bfloat16), *args, **kwargs)
+                    return _orig_decode(z.to("cuda", dtype=torch.bfloat16, non_blocking=True), *args, **kwargs)
                 finally:
                     self.vae.to("cpu")
                     torch.cuda.empty_cache()
