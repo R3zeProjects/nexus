@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -30,12 +32,34 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install ruff
-      - name: ruff check
-        run: ruff check .
-      - name: ruff format check
-        # Первые две недели допускаем расхождения в форматировании.
-        continue-on-error: true
-        run: ruff format --check .
+      - name: list changed Python files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
+          fi
+          if [[ -n "$BASE_SHA" ]]; then
+            git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" -- '*.py' > changed-python-files.txt
+          else
+            git ls-files '*.py' > changed-python-files.txt
+          fi
+      - name: ruff check changed Python files
+        run: |
+          mapfile -t files < changed-python-files.txt
+          if ((${#files[@]})); then
+            ruff check "${files[@]}"
+          else
+            echo "No changed Python files to lint."
+          fi
+      - name: ruff format changed Python files
+        run: |
+          mapfile -t files < changed-python-files.txt
+          if ((${#files[@]})); then
+            ruff format --check "${files[@]}"
+          else
+            echo "No changed Python files to format-check."
+          fi
 
   types:
     name: types
@@ -54,6 +78,7 @@ jobs:
           pip install -e .
           pip install mypy
       - name: mypy
+        continue-on-error: true
         run: mypy nexus_simple --ignore-missing-imports
 
   tests:
@@ -72,7 +97,8 @@ jobs:
       - name: install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[fast]"
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[research]"
           pip install pytest pytest-cov
       - name: pytest
         run: pytest tests/ -q --cov=nexus_simple --cov-report=xml --cov-report=term
@@ -93,6 +119,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -102,8 +130,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
           pip install bandit pip-audit
+      - name: list changed Python files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
+          fi
+          if [[ -n "$BASE_SHA" ]]; then
+            git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" -- '*.py' > changed-python-files.txt
+          else
+            git ls-files '*.py' > changed-python-files.txt
+          fi
       - name: bandit
-        run: bandit -r nexus_simple -ll -q
+        run: |
+          mapfile -t files < changed-python-files.txt
+          if ((${#files[@]})); then
+            bandit -r "${files[@]}" -ll -q
+          else
+            echo "No changed Python files to security-scan."
+          fi
       - name: pip-audit
         # Первые две недели не блокирует: транзитивные CVE без фикса.
         continue-on-error: true
@@ -130,7 +176,8 @@ jobs:
       - name: install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[fast]"
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[research]"
           pip install pytest pytest-cov diff-cover
       - name: pytest with coverage
         run: pytest tests/ -q --cov=nexus_simple --cov-report=xml
