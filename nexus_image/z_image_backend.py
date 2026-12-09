@@ -177,6 +177,7 @@ def _dit_first_block_cache(
     total_steps: int = 9,
     stream_blocks: bool = False,
     max_vram_gb: float | None = None,
+    vae_offload: bool = False,
 ):
     """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Hybrid Resident/Double-Buffered Block Streamer (v0.5.7)."""
     import torch
@@ -221,8 +222,20 @@ def _dit_first_block_cache(
     if do_stream:
         from nexus_simple.runtimes.packed_layers import PackedLinear
 
-        # v0.5.7 (#5): Hybrid resident blocks inside max_vram_gb budget (leaves 2.2 GB headroom for activations + VAE)
-        res_budget_b = int(max(0.0, float(max_vram_gb) - 2.2) * (1024 ** 3)) if (max_vram_gb is not None and float(max_vram_gb) >= 2.8) else 0
+        # v0.6.3: Dynamic hybrid resident packing — when vae_offload=True, VAE is on CPU during DiT so 1.75 GB
+        # activation + allocator headroom suffices (fits ~25/30 blocks inside < 3.65 GB VRAM!) while clamping to live free VRAM - 2.0 GB.
+        headroom_gb = 1.75 if vae_offload else 2.2
+        eff_vram_cap = float(max_vram_gb) if (max_vram_gb is not None and float(max_vram_gb) >= 2.2) else 0.0
+        if eff_vram_cap > 0.0:
+            try:
+                from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
+
+                live_bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)
+                if live_bud.get("safe_vram_budget_gb", 0.0) > 0.0:
+                    eff_vram_cap = min(eff_vram_cap, float(live_bud["safe_vram_budget_gb"]))
+            except Exception:
+                pass
+        res_budget_b = int(max(0.0, eff_vram_cap - headroom_gb) * (1024 ** 3)) if eff_vram_cap > headroom_gb else 0
         res_used_b = 0
 
         for idx_l, layer in enumerate(orig_layers):
@@ -1132,6 +1145,7 @@ def run_z_image_inprocess(
         total_steps=max(2, int(steps)),
         stream_blocks=bool(getattr(session.resource_profile, "stream_blocks", False)),
         max_vram_gb=getattr(session.resource_profile, "max_vram_gb", None),
+        vae_offload=bool(session.vae_offload),
     ) as step_cache_stats:
         if base_image is not None and (mask_image is not None or bbox is not None):
             mode = "inpaint"
