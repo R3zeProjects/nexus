@@ -807,6 +807,17 @@ class ModelRegistry:
                 stderr=subprocess.DEVNULL,
             )
             self._spawned_llm_proc = proc
+            # v0.5.4: Hard OS-level RAM Working Set cap so mmap MoE models NEVER breach the 4.0 GB free RAM reserve!
+            ram_cap_gb = 0.0
+            try:
+                from nexus_simple.runtimes.bus_io import enforce_process_ram_cap, get_safe_memory_budgets
+
+                bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.5)
+                if bud["safe_ram_budget_gb"] >= 2.0:
+                    if enforce_process_ram_cap(proc.pid, bud["safe_ram_budget_gb"]):
+                        ram_cap_gb = bud["safe_ram_budget_gb"]
+            except Exception:
+                pass
             for _ in range(90):
                 if proc.poll() is not None:
                     break
@@ -815,7 +826,7 @@ class ModelRegistry:
                     self.cfg.llm_model = gguf_p.stem
                     self.cfg.llm_base_url = "http://127.0.0.1:1234/v1"
                     self.cfg.save()
-                    return {"ok": True, "model": gguf_p.stem, "mode": eff_mode, "args": launch_flags, "engine": str(srv_exe.name), "status": st}
+                    return {"ok": True, "model": gguf_p.stem, "mode": eff_mode, "ram_cap_gb": ram_cap_gb, "args": launch_flags, "engine": str(srv_exe.name), "status": st}
                 time.sleep(0.4)
 
         if not LMS_EXE.exists():
