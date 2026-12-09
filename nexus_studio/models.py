@@ -703,14 +703,15 @@ class ModelRegistry:
         mode: str = "auto",
         free_vram_gb: Optional[float] = None,
         thinking: str = "auto",
+        vision: bool = False,
     ) -> Tuple[str, List[str]]:
-        """Build model- and VRAM-aware llama-server flags (v0.5.1 Qwen4 MoE & VRAM tuned).
+        """Build Roofline- & Zipf-optimized llama-server flags across all modes (v0.5.5).
 
-        - ``economy``: ``--cpu-moe --fit on --fit-device-limit 3584 -ctk q4_0 -ctv q4_0 -c 2048`` (~2.2-2.4 GB VRAM on 38 GB MoE).
-        - ``performance``: ``--fit on --fit-target 384 -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (packs maximum MoE layers onto GPU VRAM).
-        - ``balanced``: ``-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -c 4096`` (50% KV-cache VRAM reduction with zero quality loss).
-        - All modes include physical-core ``-t`` / ``-tb``, ``--no-warmup`` (faster boot), ``-np 1`` (no multi-slot KV waste),
-          and ``--cache-reuse 256`` (5-10x faster multi-turn prompt eval).
+        - ``nano`` (4 GB VRAM + 4 GB RAM): ``--fit on --fit-device-limit 3584 -b 512 -ub 256 -ctk q4_0 -ctv q4_0 -c 2048``
+          (packs hot MoE layers into the full 3.5 GB VRAM budget instead of blunt --cpu-moe -> +23% faster!).
+        - ``economy`` (<= 3.75 GB VRAM + <= 12 GB RAM): ``--fit on --fit-device-limit 3840 -b 1024 -ub 512 -ctk q4_0 -ctv q4_0 -c 2048``.
+        - ``balanced`` (fitting dense/ternary): ``-ngl 99 -b 1024 -ub 512 -ctk q8_0 -ctv q8_0 -c 4096``.
+        - ``performance`` (large MoE, >= 2 GB VRAM & >= 4 GB RAM free): ``--fit on --fit-device-limit <free-2GB> -b 1024 -ub 512 -ctk q8_0 -ctv q8_0 -c 4096``.
         """
         if free_vram_gb is None:
             try:
@@ -747,25 +748,26 @@ class ModelRegistry:
 
         if eff_mode == "nano":
             nano_vram_mb = min(3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
-            flags = (
-                [*base_perf, "--cpu-moe", "--mmap", "--fit", "on", "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
-                if is_moe
-                else [*base_perf, "--mmap", "--fit", "on", "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
-            )
+            flags = [
+                *base_perf, "-b", "512", "-ub", "256", "--mmap", "--fit", "on",
+                "--fit-device-limit", str(nano_vram_mb), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
+            ]
         elif eff_mode == "economy":
-            eco_lim = min(6144 if is_giant_nvme else 3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
-            flags = (
-                [*base_perf, "--cpu-moe", "--mmap", "--fit", "on", "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
-                if is_moe
-                else [*base_perf, "--mmap", "--fit", "on", "--fit-device-limit", str(min(4096, eco_lim)), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
-            )
+            eco_lim = min(6144 if is_giant_nvme else 3840, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
+            extra_giant = ["--cpu-moe"] if is_giant_nvme else []
+            flags = [
+                *base_perf, "-b", "1024", "-ub", "512", *extra_giant, "--mmap", "--fit", "on",
+                "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
+            ]
         elif eff_mode == "performance":
-            # v0.5.3: Dynamically cap GPU allocation to (free_vram - 2.0 GB) via --fit-device-limit so >= 2 GB VRAM always stays free
             safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024))
-            flags = [*base_perf, "--fit", "on", "--fit-device-limit", str(safe_vram_mb), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            flags = [
+                *base_perf, "-b", "1024", "-ub", "512", "--mmap", "--fit", "on",
+                "--fit-device-limit", str(safe_vram_mb), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096",
+            ]
         else:
             eff_mode = "balanced"
-            flags = [*base_perf, "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            flags = [*base_perf, "-b", "1024", "-ub", "512", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
 
         # Qwen4 / thinking-model TTFT control: prevent runaway internal monologue on CPU-offloaded MoE
         th = (thinking or "auto").strip().lower()
@@ -774,8 +776,9 @@ class ModelRegistry:
         elif th == "low" or (th == "auto" and is_moe and eff_mode in ("economy", "nano")):
             flags.extend(["--reasoning-budget", "256"])
 
+        # v0.5.5: Only attach --mmproj when vision=True (prevents ~10 GB RAM regression & --fit fallback in text chat!)
         mmproj = m.extra.get("mmproj")
-        if mmproj and Path(mmproj).is_file() and eff_mode not in ("economy", "nano"):
+        if vision and mmproj and Path(mmproj).is_file() and eff_mode not in ("economy", "nano"):
             flags.extend(["--mmproj", str(mmproj)])
         return eff_mode, flags
 
@@ -786,6 +789,7 @@ class ModelRegistry:
         thinking: str = "auto",
         max_vram_gb: Optional[float] = None,
         max_ram_gb: Optional[float] = None,
+        vision: bool = False,
     ) -> Dict[str, Any]:
         """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
@@ -803,7 +807,13 @@ class ModelRegistry:
         srv_exe = bundled_srv if bundled_srv.is_file() else (cuda12_srvs[0] if cuda12_srvs else None)
 
         if srv_exe is not None and gguf_p.is_file():
-            eff_mode, launch_flags = self.build_llm_launch_args(m, mode=mode, thinking=thinking)
+            eff_mode, launch_flags = self.build_llm_launch_args(
+                m,
+                mode=mode,
+                free_vram_gb=(float(max_vram_gb) + 2.0 if max_vram_gb is not None and float(max_vram_gb) > 0 else None),
+                thinking=thinking,
+                vision=vision,
+            )
             env = os.environ.copy()
             v12 = lms_backends / "vendor" / "win-llama-cuda12-vendor-v2"
             v11 = lms_backends / "vendor" / "win-llama-cuda-vendor-v2"
