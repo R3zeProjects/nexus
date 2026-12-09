@@ -762,10 +762,12 @@ class ModelRegistry:
                 "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048",
             ]
         elif eff_mode == "performance":
-            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024))
+            # v0.6.2: Account for ~1.6 GB CUDA context/cuBLAS scratch + 2.0 GB hard VRAM reserve (no --fit-target, which pushes layers to CPU!)
+            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 3.6) * 1024))
             flags = [
                 *base_perf, "-b", "1024", "-ub", "512", "--mmap", "--fit", "on",
-                "--fit-device-limit", str(safe_vram_mb), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096",
+                "--fit-device-limit", str(safe_vram_mb),
+                "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096",
             ]
         else:
             eff_mode = "balanced"
@@ -848,7 +850,8 @@ class ModelRegistry:
             try:
                 from nexus_simple.runtimes.bus_io import enforce_process_ram_cap, get_safe_memory_budgets
 
-                bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.5)
+                # v0.6.2: 5.0 GB RAM reserve absorbs ~0.5-1.0 GB pinned CUDA host buffers so free RAM stays >= 4.0 GB
+                bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=5.0)
                 target_cap = bud["safe_ram_budget_gb"]
                 if eff_mode == "nano":
                     target_cap = min(target_cap, 4.0)
