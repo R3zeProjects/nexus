@@ -208,6 +208,7 @@ def _dit_first_block_cache(
         "prev_r0": None,
         "cached_deep": None,
         "prev_cached_deep": None,
+        "prev_prev_cached_deep": None,
         "step_h0": None,
         "step_r0": None,
     }
@@ -357,8 +358,15 @@ def _dit_first_block_cache(
                 state["consec_skips"] = int(state["consec_skips"]) + 1
                 stats["steps_cached"] += 1
                 prev_deep = state["prev_cached_deep"]
+                prev2_deep = state["prev_prev_cached_deep"]
                 if prev_deep is not None and prev_deep.shape == cached_deep.shape:
-                    pred_deep = cached_deep + 0.45 * (cached_deep - prev_deep)
+                    d1 = cached_deep - prev_deep
+                    if prev2_deep is not None and prev2_deep.shape == cached_deep.shape:
+                        # v0.6.5: 2nd-order TaylorSeer polynomial compensation (d1 + 0.15*d2)
+                        d2 = d1 - (prev_deep - prev2_deep)
+                        pred_deep = cached_deep + 0.45 * d1 + 0.15 * d2
+                    else:
+                        pred_deep = cached_deep + 0.45 * d1
                 else:
                     pred_deep = cached_deep
                 if do_stream and (step_idx + 1) < int(total_steps):
@@ -398,6 +406,7 @@ def _dit_first_block_cache(
         if do_stream:
             _release_block(num_layers - 1)
         if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
+            state["prev_prev_cached_deep"] = state["prev_cached_deep"]
             state["prev_cached_deep"] = state["cached_deep"]
             state["cached_deep"] = (h_end - state["step_h0"]).detach()
             state["prev_r0"] = state["step_r0"].detach()
@@ -1009,6 +1018,7 @@ def get_heavy_zimage_session(
             for old_sess in list(_SESSION_CACHE.values()):
                 old_sess.transformer = None
                 old_sess.vae = None
+                old_sess._cached_te = None
                 old_sess._pipes.clear()
             _SESSION_CACHE.clear()
             gc.collect()
