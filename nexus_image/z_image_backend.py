@@ -176,12 +176,13 @@ def _dit_first_block_cache(
     threshold: float = 0.0,
     total_steps: int = 9,
     stream_blocks: bool = False,
+    max_vram_gb: float | None = None,
 ):
-    """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Async Double-Buffered Block Streamer."""
+    """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Hybrid Resident/Double-Buffered Block Streamer (v0.5.7)."""
     import torch
     import torch.nn as _nn
 
-    stats: dict[str, int] = {"steps_cached": 0, "steps_total": 0, "blocks_streamed": 0}
+    stats: dict[str, int] = {"steps_cached": 0, "steps_total": 0, "blocks_streamed": 0, "blocks_resident": 0}
     has_layers = transformer is not None and hasattr(transformer, "layers") and len(transformer.layers) >= 4
     do_stream = bool(stream_blocks and has_layers and torch.cuda.is_available())
     if not has_layers or (threshold <= 0.0 and not do_stream):
@@ -215,27 +216,45 @@ def _dit_first_block_cache(
     packed_mods_per_layer: list[list[Any]] = []
     prefetch_stream = torch.cuda.Stream() if do_stream else None
     gpu_slots: dict[int, tuple[list[Any], Any]] = {}
+    resident_indices: set[int] = set()
 
     if do_stream:
         from nexus_simple.runtimes.packed_layers import PackedLinear
 
-        for layer in orig_layers:
+        # v0.5.7 (#5): Hybrid resident blocks inside max_vram_gb budget (leaves 2.2 GB headroom for activations + VAE)
+        res_budget_b = int(max(0.0, float(max_vram_gb) - 2.2) * (1024 ** 3)) if (max_vram_gb is not None and float(max_vram_gb) >= 2.8) else 0
+        res_used_b = 0
+
+        for idx_l, layer in enumerate(orig_layers):
             snap: list[tuple[Any, bool, str, Any]] = []
             pmods: list[Any] = []
+            layer_b = 0
             for m in layer.modules():
                 if isinstance(m, PackedLinear):
                     pmods.append(m)
                 for pname, p in list(m._parameters.items()):
                     if p is not None:
                         snap.append((m, True, pname, p))
+                        layer_b += p.numel() * p.element_size()
                 for bname, b in list(m._buffers.items()):
                     if b is not None:
                         snap.append((m, False, bname, b))
+                        layer_b += b.numel() * b.element_size()
             pinned_snapshots.append(snap)
             packed_mods_per_layer.append(pmods)
+            if res_budget_b > 0 and (res_used_b + layer_b) <= res_budget_b:
+                for m, is_param, name, t in snap:
+                    gt = t.to("cuda", non_blocking=True)
+                    if is_param:
+                        m._parameters[name] = _nn.Parameter(gt, requires_grad=False)
+                    else:
+                        m._buffers[name] = gt
+                resident_indices.add(idx_l)
+                res_used_b += layer_b
+        stats["blocks_resident"] = len(resident_indices)
 
     def _prefetch_block(idx: int) -> None:
-        if not do_stream or idx < 0 or idx >= num_layers or idx in gpu_slots:
+        if not do_stream or idx < 0 or idx >= num_layers or idx in gpu_slots or idx in resident_indices:
             return
         assert prefetch_stream is not None
         gpu_tensors: list[Any] = []
@@ -248,7 +267,7 @@ def _dit_first_block_cache(
         gpu_slots[idx] = (gpu_tensors, ev)
 
     def _activate_block(idx: int) -> None:
-        if not do_stream:
+        if not do_stream or idx in resident_indices:
             return
         if idx not in gpu_slots:
             _prefetch_block(idx)
@@ -264,7 +283,7 @@ def _dit_first_block_cache(
         stats["blocks_streamed"] += 1
 
     def _release_block(idx: int) -> None:
-        if not do_stream:
+        if not do_stream or idx in resident_indices:
             return
         for m, is_param, name, orig_t in pinned_snapshots[idx]:
             if is_param:
@@ -401,6 +420,16 @@ def _dit_first_block_cache(
             for idx in list(gpu_slots.keys()):
                 _release_block(idx)
             gpu_slots.clear()
+            for idx in list(resident_indices):
+                for m, is_param, name, orig_t in pinned_snapshots[idx]:
+                    if is_param:
+                        m._parameters[name] = orig_t
+                    else:
+                        m._buffers[name] = orig_t
+                for pm in packed_mods_per_layer[idx]:
+                    if hasattr(pm, "clear_runtime_cache"):
+                        pm.clear_runtime_cache()
+            resident_indices.clear()
         transformer._modules["layers"] = orig_layers
         state.clear()
         try:
@@ -485,6 +514,7 @@ class HeavyZImageSession:
         self.vae: Any = None
         self.scheduler: Any = None
         self.tokenizer: Any = None
+        self._cached_te: Any = None
         self._pipes: dict[str, Any] = {}
         self.load_telemetry: dict[str, Any] = {}
 
@@ -544,7 +574,11 @@ class HeavyZImageSession:
                 if free_vram >= int(4.2 * (1024 ** 3)):
                     te_dev = "cuda"
 
-            if self.use_slab_cache and te_slab.is_file() and te_meta.is_file():
+            # v0.5.7 (#4): Reuse RAM-resident quantized Qwen3-4B text encoder on cache misses (-3.5s/prompt!)
+            te = self._cached_te
+            if te is not None:
+                te.to(te_dev)
+            elif self.use_slab_cache and te_slab.is_file() and te_meta.is_file():
                 from accelerate import init_empty_weights
 
                 te_cfg = AutoConfig.from_pretrained(str(self.model_dir / "text_encoder"))
@@ -613,12 +647,28 @@ class HeavyZImageSession:
                         self.prompt_cache.put(str(self.model_dir), p, emb, max_sequence_length=max_sequence_length)
                         results[idx] = emb
             finally:
-                del te
+                # Keep quantized Qwen3-4B (2.1 GB) in CPU RAM ONLY when max_ram_gb is unset and >= 10 GB RAM is free
+                keep_te = False
+                if getattr(self.resource_profile, "max_ram_gb", None) is None:
+                    try:
+                        from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
+
+                        if get_safe_memory_budgets(reserve_ram_gb=4.0)["ram_avail_gb"] >= 10.0:
+                            keep_te = True
+                    except Exception:
+                        pass
+                if keep_te:
+                    te.to("cpu")
+                    self._cached_te = te
+                else:
+                    self._cached_te = None
+                    del te
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                from .heavy_bridge import _trim_process_ram
+                if not keep_te:
+                    from .heavy_bridge import _trim_process_ram
 
-                _trim_process_ram()
+                    _trim_process_ram()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return [r for r in results if r is not None], {
@@ -1081,6 +1131,7 @@ def run_z_image_inprocess(
         threshold=float(getattr(session.resource_profile, "step_cache_threshold", 0.0)),
         total_steps=max(2, int(steps)),
         stream_blocks=bool(getattr(session.resource_profile, "stream_blocks", False)),
+        max_vram_gb=getattr(session.resource_profile, "max_vram_gb", None),
     ) as step_cache_stats:
         if base_image is not None and (mask_image is not None or bbox is not None):
             mode = "inpaint"
