@@ -648,10 +648,42 @@ class ModelRegistry:
 
     @staticmethod
     def _physical_cpu_cores() -> Tuple[int, int]:
-        """Return (decode_threads, batch_threads) tuned to physical cores to prevent SMT L3/DDR4 thrashing on CPU MoE."""
-        logical = os.cpu_count() or 8
-        phys = max(4, logical // 2) if logical >= 8 else max(2, logical)
-        batch_t = max(phys, min(logical, int(phys * 1.5)))
+        """Dynamically detect real physical CPU cores (Win32 / Linux sysfs / macOS sysctl) for optimal MoE threads."""
+        try:
+            from nexus_simple.runtimes.bus_io import detect_cpu_topology
+
+            topo = detect_cpu_topology()
+            return int(topo["decode_threads"]), int(topo["batch_threads"])
+        except Exception:
+            pass
+        logical = max(1, os.cpu_count() or 8)
+        phys: Optional[int] = None
+        if os.name == "nt":
+            try:
+                import ctypes, struct
+                k32 = ctypes.windll.kernel32
+                buf_len = ctypes.c_ulong(0)
+                k32.GetLogicalProcessorInformationEx(0, None, ctypes.byref(buf_len))
+                if buf_len.value > 0:
+                    buf = ctypes.create_string_buffer(buf_len.value)
+                    if k32.GetLogicalProcessorInformationEx(0, buf, ctypes.byref(buf_len)):
+                        raw = buf.raw[: buf_len.value]
+                        off = cores = 0
+                        while off + 8 <= len(raw):
+                            rel, sz = struct.unpack_from("<II", raw, off)
+                            if sz == 0:
+                                break
+                            if rel == 0:
+                                cores += 1
+                            off += sz
+                        if cores > 0:
+                            phys = cores
+            except Exception:
+                pass
+        if phys is None:
+            phys = max(2, logical // 2) if logical >= 8 else logical
+        phys = max(1, min(phys, logical))
+        batch_t = min(logical, max(phys, int(phys * 1.5))) if logical > phys else phys
         return phys, batch_t
 
     def build_llm_launch_args(

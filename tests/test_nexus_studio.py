@@ -520,7 +520,15 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         self.assertIn("-ngl", args_bal)
         self.assertIn("q8_0", args_bal)
 
-        # 3. Free-VRAM-aware resolve_studio_spec steps down to nano:hq when < 5 GB free
+        # 3. Dynamic physical CPU core topology detection (no hardcoded //2)
+        import os
+        t_dec, t_bat = reg._physical_cpu_cores()
+        logical = os.cpu_count() or 4
+        self.assertGreaterEqual(t_dec, 1)
+        self.assertLessEqual(t_dec, t_bat)
+        self.assertLessEqual(t_bat, logical)
+
+        # 4. Free-VRAM-aware resolve_studio_spec steps down to nano:hq when < 5 GB free
         spec_tight = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=3.2)
         self.assertEqual(spec_tight, "nano:hq")
         spec_roomy = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=12.0)
