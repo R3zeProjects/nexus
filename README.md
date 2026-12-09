@@ -1,10 +1,15 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.5.2** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.5.3** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.2`** and **`nexus-image v0.5.2`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.3`** and **`nexus-image v0.5.3`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
+
+## What's new in 0.5.3 (Large-Model Safety Guardrails: >= 4 GB RAM & >= 2 GB VRAM Free)
+
+- **🛡 Strict 2 GB VRAM / 4 GB RAM Reserve for 35B–120B Models (`models.py`, `image_engine.py`, `neural_bridge.py`):** Upgrades MoE `performance` mode to `--fit-target 2048` (always keeping `>= 2.0 GB` VRAM free for Windows/DWM and co-resident tools) and uses mmap streaming so giant models (`Qwen4-35B-A3B`, etc.) never exhaust the `4.0 GB` system RAM safety floor.
+- **🎯 Reserve-Aware Auto Spec Selection:** `ImageStudioEngine` and `resolve_studio_spec()` respect the 2 GB VRAM reserve when auto-selecting `fp8` / `ultra` / `nano`.
 
 ## What's new in 0.5.2 (O(1)-VRAM Compression & Dynamic CPU Topology)
 

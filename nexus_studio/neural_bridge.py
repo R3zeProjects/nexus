@@ -50,7 +50,7 @@ def resolve_studio_spec(
                     free_vram_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
             except Exception:
                 free_vram_gb = None
-        if free_vram_gb is not None and free_vram_gb < 5.0 and raw.lower() not in ("nano", "nano:hq", "zero"):
+        if free_vram_gb is not None and free_vram_gb < 6.0 and raw.lower() not in ("nano", "nano:hq", "zero"):
             return "nano:hq"
     # Ensure low-bit profiles carry :hq outlier protection by default unless user explicitly disabled it
     low = raw.lower()
@@ -169,7 +169,7 @@ def get_bridge_telemetry() -> Dict[str, Any]:
         items = list(_ACCELERATED_MODELS.values())
     saved_mb = sum(max(0.0, float(i.get("raw_mb", 0.0)) - float(i.get("packed_mb", 0.0))) for i in items)
     return {
-        "engine": "nexus-simple v0.5.2 Universal Neural Accelerator",
+        "engine": "nexus-simple v0.5.3 Universal Neural Accelerator",
         "accelerated_count": len(items),
         "memory_saved_mb": round(saved_mb, 2),
         "models": items,

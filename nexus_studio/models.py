@@ -737,7 +737,9 @@ class ModelRegistry:
                 else [*base_perf, "--fit", "on", "--fit-device-limit", "4096", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
             )
         elif eff_mode == "performance":
-            flags = [*base_perf, "--fit", "on", "--fit-target", "384", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
+            # v0.5.3: Dynamically cap GPU allocation to (free_vram - 2.0 GB) via --fit-device-limit so >= 2 GB VRAM always stays free
+            safe_vram_mb = max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024))
+            flags = [*base_perf, "--fit", "on", "--fit-device-limit", str(safe_vram_mb), "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]
         else:
             eff_mode = "balanced"
             flags = [*base_perf, "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-c", "4096"]

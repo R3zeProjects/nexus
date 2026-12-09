@@ -47,9 +47,10 @@ class ImageStudioEngine:
             import torch
             if torch.cuda.is_available():
                 free_gb = torch.cuda.mem_get_info(0)[0] / (1024 ** 3)
-                if free_gb >= 10.0:
+                # v0.5.3: Always preserve >= 2.0 GB free VRAM headroom
+                if free_gb >= 11.0:
                     return "fp8"
-                if free_gb >= 5.5:
+                if free_gb >= 6.5:
                     return "ultra"
                 return "nano"
         except Exception:
