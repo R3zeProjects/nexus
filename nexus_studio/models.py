@@ -704,6 +704,8 @@ class ModelRegistry:
         free_vram_gb: Optional[float] = None,
         thinking: str = "auto",
         vision: bool = False,
+        speculative: bool = True,
+        draft_model_path: str = "",
     ) -> Tuple[str, List[str]]:
         """Build Roofline- & Zipf-optimized llama-server flags across all modes (v0.5.5).
 
@@ -776,6 +778,12 @@ class ModelRegistry:
         elif th == "low" or (th == "auto" and is_moe and eff_mode in ("economy", "nano")):
             flags.extend(["--reasoning-budget", "256"])
 
+        # v0.5.7: Zero-VRAM/RAM lossless n-gram self-speculative decoding (or external draft model) across all modes!
+        if draft_model_path and Path(draft_model_path).is_file():
+            flags.extend(["--spec-draft-model", str(draft_model_path), "--spec-draft-n-max", "6", "--spec-draft-ngl", "99"])
+        elif speculative:
+            flags.extend(["--spec-type", "ngram-simple", "--spec-draft-n-max", "6"])
+
         # v0.5.5: Only attach --mmproj when vision=True (prevents ~10 GB RAM regression & --fit fallback in text chat!)
         mmproj = m.extra.get("mmproj")
         if vision and mmproj and Path(mmproj).is_file() and eff_mode not in ("economy", "nano"):
@@ -790,6 +798,8 @@ class ModelRegistry:
         max_vram_gb: Optional[float] = None,
         max_ram_gb: Optional[float] = None,
         vision: bool = False,
+        speculative: bool = True,
+        draft_model_path: str = "",
     ) -> Dict[str, Any]:
         """Start local CUDA LLM server (`llama-server.exe` with CUDA12 vendor DLLs or `lms` CLI) on port 1234."""
         m = None
@@ -813,6 +823,8 @@ class ModelRegistry:
                 free_vram_gb=(float(max_vram_gb) + 2.0 if max_vram_gb is not None and float(max_vram_gb) > 0 else None),
                 thinking=thinking,
                 vision=vision,
+                speculative=speculative,
+                draft_model_path=draft_model_path,
             )
             env = os.environ.copy()
             v12 = lms_backends / "vendor" / "win-llama-cuda12-vendor-v2"
