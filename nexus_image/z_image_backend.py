@@ -406,10 +406,23 @@ def _dit_first_block_cache(
         if do_stream:
             _release_block(num_layers - 1)
         if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
-            state["prev_prev_cached_deep"] = state["prev_cached_deep"]
-            state["prev_cached_deep"] = state["cached_deep"]
-            state["cached_deep"] = (h_end - state["step_h0"]).detach()
-            state["prev_r0"] = state["step_r0"].detach()
+            if int(state["step_idx"]) >= int(total_steps):
+                # v0.6.7: Free TaylorSeer latent history + FP8 act cache BEFORE VAE decode starts (-150..250 MB VRAM!)
+                state["prev_prev_cached_deep"] = None
+                state["prev_cached_deep"] = None
+                state["cached_deep"] = None
+                state["prev_r0"] = None
+                try:
+                    from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
+
+                    clear_fp8_activation_cache()
+                except Exception:
+                    pass
+            else:
+                state["prev_prev_cached_deep"] = state["prev_cached_deep"]
+                state["prev_cached_deep"] = state["cached_deep"]
+                state["cached_deep"] = (h_end - state["step_h0"]).detach()
+                state["prev_r0"] = state["step_r0"].detach()
         state["step_h0"] = None
         state["step_r0"] = None
         return h_end
