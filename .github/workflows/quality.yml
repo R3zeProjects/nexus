@@ -1,0 +1,179 @@
+name: quality
+
+on:
+  pull_request:
+  push:
+    branches:
+      - nexus-simple
+      - main
+      - opt/qwen4-compress-speed
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff
+      - name: ruff check
+        run: ruff check .
+      - name: ruff format check
+        # Первые две недели допускаем расхождения в форматировании.
+        continue-on-error: true
+        run: ruff format --check .
+
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    # Включается как блокирующий гейт после стабилизации аннотаций.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install mypy
+      - name: mypy
+        run: mypy nexus_simple --ignore-missing-imports
+
+  tests:
+    name: tests-${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[fast]"
+          pip install pytest pytest-cov
+      - name: pytest
+        run: pytest tests/ -q --cov=nexus_simple --cov-report=xml --cov-report=term
+
+  stability:
+    name: stability
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: check stability coverage
+        run: python scripts/check_stability_coverage.py
+
+  security:
+    name: security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install bandit pip-audit
+      - name: bandit
+        run: bandit -r nexus_simple -ll -q
+      - name: pip-audit
+        # Первые две недели не блокирует: транзитивные CVE без фикса.
+        continue-on-error: true
+        run: pip-audit --strict
+      - name: gitleaks
+        # Для публичных репозиториев лицензия не требуется.
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  coverage-gate:
+    name: coverage-gate
+    runs-on: ubuntu-latest
+    # Включается как блокирующий после появления базового покрытия.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[fast]"
+          pip install pytest pytest-cov diff-cover
+      - name: pytest with coverage
+        run: pytest tests/ -q --cov=nexus_simple --cov-report=xml
+      - name: diff-cover
+        run: diff-cover coverage.xml --compare-branch=origin/${{ github.base_ref || 'main' }} --fail-under=70
+
+  sbom:
+    name: sbom
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[fast]"
+          pip install cyclonedx-bom
+      - name: generate sbom
+        run: cyclonedx-py environment -o sbom.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.json
+          if-no-files-found: error
+
+  release-check:
+    name: release-check
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+      - name: release check
+        run: python scripts/release_check.py --tag "${GITHUB_REF_NAME}"

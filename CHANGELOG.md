@@ -2,7 +2,20 @@
 
 ## [Unreleased]
 
-### Performance
+## [0.6.8] - 2026-12-09
+
+### Security & Governance
+- Added `SECURITY.md`, `CONTRIBUTING.md`, `.github/CODEOWNERS` (`@R3zeProjects`), `docs/STABILITY.md`, `docs/THREAT_MODEL.md`, `.github/workflows/quality.yml`, `scripts/check_stability_coverage.py`, `scripts/release_check.py`, and offline retrieval harness `benchmarks/repro/run.py`.
+- Added `.safetensors` zero-pickle support in `nexus_simple.vendor.weightopt.adapters.load_reference` while keeping strict `weights_only=True` across `.pt` checkpoint loaders.
+- Changed licensing starting from `v0.3.1` to Dual License (`PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial`); versions `<= 0.3.0` remain under legacy MIT terms.
+
+### Performance & Memory (`v0.5.5` – `v0.6.8`)
+- `MoELowRankBank`, `MoEDeltaBank`, `TieredMoECompressor` (with `cold_mode="auto"` spectral quality gate and `find_optimal_rank`), and `MoEHybridBank` (SVD + affine-compensated residual), plus cached activation-dtype scale views in `MoELowRankBank.forward_topk`.
+- Row-chunked O(1)-VRAM quantization (`_QUANT_CHUNK_ROWS = 2048`), CUDA `F.embedding` LUT dequantization, and hardware safety guardrails (`get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)`, Win32 `enforce_process_ram_cap`, `nvidia-smi` WDDM cross-check).
+- Lazy exports of `MoE*` classes in `nexus_simple` and lazy `sklearn` import in `nexus_simple.bpcn.vendor.reference_v01` so stdlib imports succeed without PyTorch or `scikit-learn`.
+- Tuned `nano`/`ultra`/`eco` TaylorSeer-2 `step_cache_threshold = 0.34` and added universal packed QKV/SwiGLU utilities (`fuse_packed_qkv`, `fuse_packed_swiglu`).
+
+### Performance (legacy entry)
 - Optional fused Triton NF3 dequantization kernel (`runtimes/triton_dequant.py`): unpacks 3-bit indices, applies the level table and group scale in one pass. Output is bit-identical to the PyTorch path, so compression ratio and accuracy are unchanged. Measured on RTX 4060 Ti with real Qwen4-35B-A3B tensors: NF3 `PackedLinear` forward 2.3-2.8x faster; an 8-expert NF3 MoE block 3.1x (decode) to 3.6x (batch 64) faster. Falls back automatically when Triton/CUDA is unavailable or for fp32; set `NEXUS_NO_TRITON=1` to force the PyTorch path.
 
 ### Added

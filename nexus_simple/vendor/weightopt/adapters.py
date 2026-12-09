@@ -21,5 +21,13 @@ def reference(model):
     return m.eval().requires_grad_(False)
 
 def load_reference(path):
-    with torch.random.fork_rng(devices=[]):m=SplitLM()
-    sd=torch.load(Path(path),map_location='cpu',weights_only=True);m.load_state_dict(sd,strict=True);return reference(m)
+    p = Path(path)
+    with torch.random.fork_rng(devices=[]):
+        m = SplitLM()
+        if p.suffix.lower() == '.safetensors':
+            from safetensors.torch import load_file
+            sd = load_file(str(p), device='cpu')
+        else:
+            sd = torch.load(p, map_location='cpu', weights_only=True)
+        m.load_state_dict(sd, strict=True)
+        return reference(m)
