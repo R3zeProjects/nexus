@@ -28,6 +28,7 @@ from .runtimes.bus_io import (
     PinnedBusStreamer,
     benchmark_bus_paths,
     detect_bus_topology,
+    detect_cpu_topology,
     write_aligned_slab,
 )
 from .runtimes.ops_modes import (

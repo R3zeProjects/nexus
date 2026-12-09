@@ -33,6 +33,127 @@ def _align_up(value: int, align: int = _PAGE_ALIGN) -> int:
     return ((value + align - 1) // align) * align
 
 
+_CPU_TOPO_CACHE: dict[str, int | str] | None = None
+
+
+def detect_cpu_topology() -> dict[str, int | str]:
+    """Detect real physical, performance (P-core), and logical CPU cores dynamically across OSes (< 1 ms, cached)."""
+    global _CPU_TOPO_CACHE
+    if _CPU_TOPO_CACHE is not None:
+        return dict(_CPU_TOPO_CACHE)
+
+    logical = max(1, int(os.cpu_count() or 4))
+    physical: int | None = None
+    perf_cores: int | None = None
+    source = "fallback"
+
+    if _SYS_IS_WINDOWS:
+        try:
+            k32 = ctypes.windll.kernel32
+            rel_core = 0  # RelationProcessorCore
+            buf_len = ctypes.c_ulong(0)
+            k32.GetLogicalProcessorInformationEx(rel_core, None, ctypes.byref(buf_len))
+            if buf_len.value > 0:
+                buf = ctypes.create_string_buffer(buf_len.value)
+                if k32.GetLogicalProcessorInformationEx(rel_core, buf, ctypes.byref(buf_len)):
+                    raw = buf.raw[: buf_len.value]
+                    offset = 0
+                    eff_classes: list[int] = []
+                    while offset + 10 <= len(raw):
+                        rel, size = struct.unpack_from("<II", raw, offset)
+                        if size == 0:
+                            break
+                        if rel == rel_core:
+                            eff_classes.append(raw[offset + 9])
+                        offset += size
+                    if eff_classes:
+                        physical = len(eff_classes)
+                        max_eff = max(eff_classes)
+                        perf_cores = sum(1 for e in eff_classes if e == max_eff) if len(set(eff_classes)) > 1 else physical
+                        source = "win32_ex"
+        except Exception:
+            pass
+    elif os.name == "posix":
+        # Linux sysfs topology
+        try:
+            cpu_root = Path("/sys/devices/system/cpu")
+            if cpu_root.is_dir():
+                siblings: set[str] = set()
+                for d in cpu_root.glob("cpu[0-9]*"):
+                    for fname in ("core_cpus_list", "thread_siblings_list"):
+                        p = d / "topology" / fname
+                        if p.is_file():
+                            siblings.add(p.read_text(encoding="utf-8").strip())
+                            break
+                if siblings:
+                    physical = len(siblings)
+                    source = "linux_sysfs"
+        except Exception:
+            pass
+        # macOS sysctl (including Apple Silicon P-cores)
+        if physical is None and os.uname().sysname == "Darwin":  # type: ignore[attr-defined]
+            try:
+                out = subprocess.check_output(["sysctl", "-n", "hw.physicalcpu"], text=True, timeout=2).strip()
+                if out.isdigit() and int(out) > 0:
+                    physical = int(out)
+                    source = "macos_sysctl"
+                try:
+                    p_out = subprocess.check_output(["sysctl", "-n", "hw.perflevel0.physicalcpu"], text=True, timeout=2).strip()
+                    if p_out.isdigit() and int(p_out) > 0:
+                        perf_cores = int(p_out)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        # Linux /proc/cpuinfo fallback
+        if physical is None:
+            try:
+                txt = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore")
+                pairs: set[tuple[str, str]] = set()
+                pid = cid = ""
+                for line in txt.splitlines():
+                    if line.startswith("physical id"):
+                        pid = line.split(":", 1)[1].strip()
+                    elif line.startswith("core id"):
+                        cid = line.split(":", 1)[1].strip()
+                        pairs.add((pid, cid))
+                if pairs:
+                    physical = len(pairs)
+                    source = "linux_proc_cpuinfo"
+            except Exception:
+                pass
+
+    if physical is None:
+        try:
+            import psutil  # type: ignore[import-not-found]
+            c = psutil.cpu_count(logical=False)
+            if c and int(c) > 0:
+                physical = int(c)
+                source = "psutil"
+        except Exception:
+            pass
+
+    if physical is None or physical <= 0:
+        physical = max(2, logical // 2) if logical >= 8 else logical
+        source = "heuristic"
+
+    physical = max(1, min(physical, logical))
+    perf = max(1, min(perf_cores if perf_cores else physical, physical))
+    decode_threads = physical
+    batch_threads = min(logical, max(physical, int(physical * 1.5))) if logical > physical else physical
+
+    _CPU_TOPO_CACHE = {
+        "physical_cores": physical,
+        "perf_cores": perf,
+        "logical_cores": logical,
+        "smt": int(logical > physical),
+        "decode_threads": decode_threads,
+        "batch_threads": batch_threads,
+        "source": source,
+    }
+    return dict(_CPU_TOPO_CACHE)
+
+
 def prefetch_mmap_region(mm: mmap.mmap, length: int, offset: int = 0) -> bool:
     """Hint the OS kernel to prefetch mapped SSD pages asynchronously via DMA."""
     if length <= 0:
