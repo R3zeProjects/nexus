@@ -540,7 +540,8 @@ class HeavyZImageSession:
             te_dev = "cpu"
             if torch.cuda.is_available():
                 free_vram, _ = torch.cuda.mem_get_info()
-                if free_vram >= int(2.8 * (1024 ** 3)):
+                # v0.5.3: Keep >= 2.0 GB VRAM free even while staging the 2.1 GB Qwen3-4B text encoder
+                if free_vram >= int(4.2 * (1024 ** 3)):
                     te_dev = "cuda"
 
             if self.use_slab_cache and te_slab.is_file() and te_meta.is_file():

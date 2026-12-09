@@ -1,8 +1,13 @@
 # nexus-image
 
-**Version 0.5.2** · MIT · Python 3.10+
+**Version 0.5.3** · MIT · Python 3.10+
 
 `nexus-image` is the visual generation and editing project in the Nexus ecosystem. It reduces VRAM, RAM, and SSD requirements of heavy diffusion models (such as local Z-Image-Turbo 6.15B) while preserving near-baseline visual quality, natural color/lighting continuity, and $C^1$-smooth raised-cosine region transitions (`spec="nano"`, `spec="fp8:5s"`, `spec="ultra:hq"`).
+
+## What's new in 0.5.3 (2 GB VRAM / 4 GB RAM Safety Floor)
+
+- **Reserve-Aware Text Encoder Staging:** Keeps `>= 2.0 GB` VRAM free even while staging the 2.1 GB Qwen3-4B prompt encoder onto CUDA (`free_vram >= 4.2 GB` threshold, otherwise CPU).
+- **Powered by `nexus-simple v0.5.3`:** Inherits automatic 2 GB VRAM / 4 GB RAM hardware safety guardrails for large models.
 
 ## What's new in 0.5.2 (GPU-Accelerated Sensitivity & O(1)-VRAM Slab Quantization)
 
