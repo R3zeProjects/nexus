@@ -65,6 +65,16 @@ class MoELowRankBank(nn.Module):
         self.register_buffer("u_s", u_s)
         self.register_buffer("v_q", v_q)
         self.register_buffer("v_s", v_s)
+        self._cached_s_dt: Optional[torch.dtype] = None
+        self._cached_v_s: Optional[torch.Tensor] = None
+        self._cached_u_s: Optional[torch.Tensor] = None
+
+    def _get_scales(self, dt: torch.dtype) -> Tuple[torch.Tensor, torch.Tensor]:
+        if self._cached_s_dt != dt or self._cached_v_s is None or self._cached_v_s.device != self.v_s.device:
+            self._cached_v_s = self.v_s if self.v_s.dtype == dt else self.v_s.to(dt)
+            self._cached_u_s = self.u_s if self.u_s.dtype == dt else self.u_s.to(dt)
+            self._cached_s_dt = dt
+        return self._cached_v_s, self._cached_u_s  # type: ignore[return-value]
 
     @classmethod
     @torch.no_grad()
@@ -220,14 +230,14 @@ class MoELowRankBank(nn.Module):
         return best_r, best_cos
 
     def forward_expert(self, expert_idx: int, x: torch.Tensor, base_out: Optional[torch.Tensor] = None) -> torch.Tensor:
-        # v0.6.4: Exact algebraic scale associativity: (diag(s) @ Q) @ x == s * (Q @ x)
-        # Eliminates (r * in_f) and (out_f * r) elementwise weight-scaling passes!
+        # v0.6.4 / v0.6.8: Algebraic scale associativity + cached activation-dtype scale views
         dt = x.dtype
         out = self.shared_base(x) if base_out is None else base_out
+        vs, us = self._get_scales(dt)
         v_q = self.v_q[expert_idx].to(dt)
         u_q = self.u_q[expert_idx].to(dt)
-        h = F.linear(x, v_q) * self.v_s[expert_idx].squeeze(-1).to(dt)        # (..., r)
-        delta = F.linear(h, u_q) * self.u_s[expert_idx].squeeze(-1).to(dt)    # (..., out_f)
+        h = F.linear(x, v_q) * vs[expert_idx].squeeze(-1)        # (..., r)
+        delta = F.linear(h, u_q) * us[expert_idx].squeeze(-1)    # (..., out_f)
         return out + delta
 
     def forward_topk(
@@ -236,7 +246,7 @@ class MoELowRankBank(nn.Module):
         topk_indices: torch.Tensor,
         topk_weights: torch.Tensor,
     ) -> torch.Tensor:
-        """Zero-loop batched Tensor-Core bmm with v0.6.4 post-GEMM scale associativity (no full-matrix mul_!)."""
+        """Zero-loop batched Tensor-Core bmm with post-GEMM scale associativity & cached dtype scales (v0.6.8)."""
         orig_shape = x.shape
         flat_x = x.reshape(-1, self.in_features)
         t_total = flat_x.shape[0]
@@ -244,6 +254,7 @@ class MoELowRankBank(nn.Module):
         flat_idx = topk_indices.reshape(t_total, k)
         flat_w = topk_weights.reshape(t_total, k)
         dt = flat_x.dtype
+        vs, us = self._get_scales(dt)
 
         # Shared base computed ONCE per token (saves (k-1)x base GEMMs!)
         base_all = self.shared_base(flat_x)
@@ -259,8 +270,8 @@ class MoELowRankBank(nn.Module):
             v_sel = self.v_q.index_select(0, idx_c).to(dt)
             u_sel = self.u_q.index_select(0, idx_c).to(dt)
             x_rep = flat_x[t0:t1].unsqueeze(1).expand(ct, k, self.in_features).reshape(ct * k, self.in_features, 1)
-            h = torch.bmm(v_sel, x_rep) * self.v_s.index_select(0, idx_c).to(dt)              # (ct*k, r, 1)
-            delta = (torch.bmm(u_sel, h) * self.u_s.index_select(0, idx_c).to(dt)).squeeze(-1).view(ct, k, self.out_features)
+            h = torch.bmm(v_sel, x_rep) * vs.index_select(0, idx_c)              # (ct*k, r, 1)
+            delta = (torch.bmm(u_sel, h) * us.index_select(0, idx_c)).squeeze(-1).view(ct, k, self.out_features)
             w_c = flat_w[t0:t1].unsqueeze(-1).to(delta.dtype)
             flat_out[t0:t1].add_((delta * w_c).sum(dim=1))
 
