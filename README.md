@@ -1,10 +1,14 @@
 # Nexus Code (`nexus-studio`)
 
-**Version 0.5.3** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
+**Version 0.5.4** · **MIT License (100% Free for Commercial Use)** · Python 3.10+ · English UI
 
-**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.3`** and **`nexus-image v0.5.3`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
+**Nexus Code** (`nexus-studio`) is a complete, zero-bloat, VS Code-inspired **Universal AI IDE & Multimodal Creative Studio** powered by **`nexus-simple v0.5.4`** and **`nexus-image v0.5.4`**. Nexus libraries strictly reduce VRAM, RAM, and SSD requirements of real neural models while preserving near-baseline quality and natural transitions across 3D, Video, Audio, Voice, Image, and Code.
 
 ---
+
+## What's new in 0.5.4 (500B–1T+ MoE 3-Tier NVMe Streaming)
+
+- **🚀 500B–1T+ MoE Auto-Discovery & Safe NVMe `mmap` Streaming (`models.py`):** Automatically recognizes giant 480B–1T MoE models (`DeepSeek-V3/R1 671B`, `Kimi-K2 1T`, `Qwen3-480B`, `500B+`) and launches them in safe 3-tier `--cpu-moe --mmap --fit-device-limit` mode while strictly keeping `>= 4 GB RAM` and `>= 2 GB VRAM` free.
 
 ## What's new in 0.5.3 (Large-Model Safety Guardrails: >= 4 GB RAM & >= 2 GB VRAM Free)
 

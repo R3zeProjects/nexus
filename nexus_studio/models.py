@@ -271,7 +271,13 @@ class ModelRegistry:
     @staticmethod
     def _is_moe_llm(m: LocalModel) -> bool:
         low = f"{m.name} {m.id}".lower()
-        return m.kind == "llm" and any(k in low for k in ("a3b", "a2b", "moe", "qwen4", "mixtral"))
+        return m.kind == "llm" and any(
+            k in low
+            for k in (
+                "a3b", "a2b", "a22b", "a35b", "a37b", "moe", "qwen4", "mixtral",
+                "deepseek-v3", "deepseek-r1", "kimi-k2", "480b", "500b", "671b", "1t",
+            )
+        )
 
     def _fit(self, m: LocalModel) -> None:
         vram = float(self.hw.get("vram_total_gb") or 0.0)
@@ -285,6 +291,11 @@ class ModelRegistry:
                     if m.size_gb > vram * 0.90
                     else "fits this machine"
                 )
+                return
+            if ram >= 16.0:
+                # v0.5.4: 500B-1T MoE models (> VRAM+RAM) stream safely via 3-tier VRAM+RAM+NVMe mmap
+                m.fits = True
+                m.fit_reason = "fits via 3-tier VRAM+RAM+NVMe mmap MoE streaming"
                 return
         if m.min_vram_gb > 0 and vram and vram < m.min_vram_gb:
             reasons.append(f"needs ≥{m.min_vram_gb} GB VRAM (have {vram})")
@@ -722,8 +733,12 @@ class ModelRegistry:
         ]
 
         eff_mode = (mode or "auto").strip().lower()
+        ram_total = float(self.hw.get("ram_total_gb") or 32.0)
+        is_giant_nvme = is_moe and m.size_gb > (free_vram_gb + ram_total) * 0.90
         if eff_mode == "auto":
-            if is_moe and m.size_gb > free_vram_gb * 0.85:
+            if is_giant_nvme:
+                eff_mode = "economy"
+            elif is_moe and m.size_gb > free_vram_gb * 0.85:
                 eff_mode = "economy" if free_vram_gb < 8.0 else "performance"
             elif m.size_gb > free_vram_gb * 0.90:
                 eff_mode = "economy"
@@ -731,10 +746,11 @@ class ModelRegistry:
                 eff_mode = "balanced"
 
         if eff_mode == "economy":
+            eco_lim = min(6144 if is_giant_nvme else 3584, max(2048, int(max(2.0, free_vram_gb - 2.0) * 1024)))
             flags = (
-                [*base_perf, "--cpu-moe", "--fit", "on", "--fit-device-limit", "3584", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                [*base_perf, "--cpu-moe", "--mmap", "--fit", "on", "--fit-device-limit", str(eco_lim), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
                 if is_moe
-                else [*base_perf, "--fit", "on", "--fit-device-limit", "4096", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
+                else [*base_perf, "--mmap", "--fit", "on", "--fit-device-limit", str(min(4096, eco_lim)), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0", "-c", "2048"]
             )
         elif eff_mode == "performance":
             # v0.5.3: Dynamically cap GPU allocation to (free_vram - 2.0 GB) via --fit-device-limit so >= 2 GB VRAM always stays free

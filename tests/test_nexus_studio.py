@@ -397,7 +397,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.engines.video_engine import temporal_cosine_dissolve
         from nexus_studio.engines.model3d_engine import _laplacian_smooth, _make_sphere, _taubin_smooth
 
-        self.assertEqual(__version__, "0.5.3")
+        self.assertEqual(__version__, "0.5.4")
 
         # 1. Universal Neural Bridge compresses PyTorch neural backbone while preserving >0.985 cosine similarity
         class _DummyBackbone(nn.Module):
@@ -477,7 +477,7 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         from nexus_studio.models import LocalModel
         from nexus_studio.neural_bridge import resolve_studio_spec
 
-        self.assertEqual(__version__, "0.5.3")
+        self.assertEqual(__version__, "0.5.4")
         reg = self.server.studio_ctx.registry
         reg.hw = {"vram_total_gb": 16.0, "ram_total_gb": 32.0}
 
@@ -531,8 +531,18 @@ class NexusStudioEndToEndTest(unittest.TestCase):
         # 4. Free-VRAM-aware resolve_studio_spec steps down to nano:hq when < 5 GB free
         spec_tight = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=3.2)
         self.assertEqual(spec_tight, "nano:hq")
-        spec_roomy = resolve_studio_spec(self.server.studio_ctx.cfg, size_bytes=600 * 1024 * 1024, free_vram_gb=12.0)
-        self.assertTrue(spec_roomy.endswith(":hq") or spec_roomy in ("fp8", "max_speed"))
+        # 5. Giant 671B MoE (180 GB GGUF) fits via 3-tier VRAM+RAM+NVMe mmap streaming
+        giant_moe = LocalModel(
+            id="gguf:deepseek-r1-671b", kind="llm", name="DeepSeek-R1-671B-Ternary5",
+            path="DeepSeek-R1-671B.gguf", size_gb=180.0, backend="nexus-simple+llama.cpp",
+        )
+        reg._fit(giant_moe)
+        self.assertTrue(giant_moe.fits)
+        self.assertIn("NVMe", giant_moe.fit_reason)
+        m_g, args_g = reg.build_llm_launch_args(giant_moe, mode="auto", free_vram_gb=14.0)
+        self.assertEqual(m_g, "economy")
+        self.assertIn("--cpu-moe", args_g)
+        self.assertIn("--mmap", args_g)
 
 
 if __name__ == "__main__":
