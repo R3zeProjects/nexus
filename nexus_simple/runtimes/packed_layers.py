@@ -2021,6 +2021,114 @@ def fuse_fp8_qkv(module: nn.Module) -> int:
     return fused
 
 
+def _concat_packed_linears(mods: Sequence[PackedLinear]) -> PackedLinear | None:
+    """Bit-exact vertical concatenation of compatible PackedLinear layers (NF3/NF4/INT4/Ternary5/FP8, v0.6.5)."""
+    if len(mods) < 2:
+        return None
+    m0 = mods[0]
+    if m0.scheme not in ("nf3", "nf4", "int4", "nf2", "ternary5", "fp8"):
+        return None
+    if any(getattr(m, "sparse_out_rows", None) is not None for m in mods):
+        return None
+    for m in mods[1:]:
+        if (
+            m.scheme != m0.scheme
+            or m.bits != m0.bits
+            or m.in_features != m0.in_features
+            or m.group_size != m0.group_size
+            or m.double_quant != m0.double_quant
+            or (m.bias is None) != (m0.bias is None)
+            or (m.scale_factor is None) != (m0.scale_factor is None)
+            or m.qweight.device != m0.qweight.device
+        ):
+            return None
+    if m0.scheme == "fp8":
+        return None  # Handled by fuse_fp8_* with per-tensor scale harmonization
+
+    dev = m0.qweight.device
+    total_out = sum(m.out_features for m in mods)
+    has_bias = m0.bias is not None
+
+    # Union outlier column indices across fused projections (100% bit-exact!)
+    has_out = any(m.outlier_idx is not None and m.outlier_w is not None and m.outlier_idx.numel() > 0 for m in mods)
+    union_idx: torch.Tensor | None = None
+    union_w: torch.Tensor | None = None
+    if has_out:
+        all_idx = torch.cat([m.outlier_idx for m in mods if m.outlier_idx is not None and m.outlier_idx.numel() > 0])
+        union_idx = torch.unique(all_idx, sorted=True).to(device=dev, dtype=torch.int64)
+        idx_map = {int(c): pos for pos, c in enumerate(union_idx.tolist())}
+        odtype = next(m.outlier_w.dtype for m in mods if m.outlier_w is not None)
+        union_w = torch.zeros((total_out, int(union_idx.numel())), device=dev, dtype=odtype)
+        row_off = 0
+        for m in mods:
+            if m.outlier_idx is not None and m.outlier_w is not None and m.outlier_idx.numel() > 0:
+                cols = torch.tensor([idx_map[int(c)] for c in m.outlier_idx.tolist()], device=dev, dtype=torch.long)
+                union_w[row_off : row_off + m.out_features, cols] = m.outlier_w.to(device=dev, dtype=odtype)
+            row_off += m.out_features
+
+    fused = PackedLinear(
+        m0.in_features,
+        total_out,
+        bits=m0.bits,
+        bias=has_bias,
+        group_size=m0.group_size,
+        scheme=m0.scheme,
+        double_quant=m0.double_quant,
+        fp8_compute=m0.fp8_compute,
+        outlier_cols=int(union_idx.numel()) if union_idx is not None else 0,
+    ).to(dev)
+    fused.qweight.copy_(torch.cat([m.qweight for m in mods], dim=0))
+    fused.scale.copy_(torch.cat([m.scale for m in mods], dim=0))
+    if m0.scale_factor is not None and fused.scale_factor is not None:
+        fused.scale_factor.copy_(torch.cat([m.scale_factor for m in mods], dim=0))  # type: ignore[arg-type]
+    if has_bias:
+        fused.register_buffer("bias", torch.cat([m.bias.detach() for m in mods], dim=0).to(dev))  # type: ignore[union-attr]
+    if union_idx is not None and union_w is not None:
+        fused.outlier_idx.copy_(union_idx)
+        fused.outlier_w.copy_(union_w)
+    fused.clear_runtime_cache()
+    return fused
+
+
+def fuse_packed_swiglu(module: nn.Module) -> int:
+    """Universal bit-exact SwiGLU fusion (w1+w3 -> 1 GEMM) for NF3/NF4/INT4/Ternary5/FP8 PackedLinear (v0.6.5)."""
+    fused = fuse_fp8_swiglu(module)
+    for name, child in list(module.named_children()):
+        if isinstance(child, FusedFP8SwiGLU):
+            continue
+        w1 = getattr(child, "w1", None)
+        w2 = getattr(child, "w2", None)
+        w3 = getattr(child, "w3", None)
+        if isinstance(w1, PackedLinear) and isinstance(w2, PackedLinear) and isinstance(w3, PackedLinear) and w1.scheme != "fp8":
+            if w1.out_features == w3.out_features and w1.bias is None and w3.bias is None:
+                w13 = _concat_packed_linears((w1, w3))
+                if w13 is not None:
+                    setattr(module, name, FusedFP8SwiGLU(w13, w2, w1.out_features))
+                    fused += 1
+                    continue
+        fused += fuse_packed_swiglu(child)
+    return fused
+
+
+def fuse_packed_qkv(module: nn.Module) -> int:
+    """Universal bit-exact QKV attention fusion (to_q/k/v -> 1 GEMM) for NF3/NF4/INT4/Ternary5/FP8 (v0.6.5)."""
+    fused = fuse_fp8_qkv(module)
+    for child in list(module.modules()):
+        tq = getattr(child, "to_q", None)
+        tk = getattr(child, "to_k", None)
+        tv = getattr(child, "to_v", None)
+        if isinstance(tq, PackedLinear) and isinstance(tk, PackedLinear) and isinstance(tv, PackedLinear) and tq.scheme != "fp8":
+            if tq.out_features == tk.out_features == tv.out_features:
+                qkv = _concat_packed_linears((tq, tk, tv))
+                if qkv is not None:
+                    shared = _FusedFP8QKVShared(qkv, tq.out_features)
+                    child.to_q = FusedFP8QKVSlot(shared, 0, own_shared=True)
+                    child.to_k = FusedFP8QKVSlot(shared, 1, own_shared=False)
+                    child.to_v = FusedFP8QKVSlot(shared, 2, own_shared=False)
+                    fused += 1
+    return fused
+
+
 def pin_module_tensors(module: nn.Module) -> nn.Module:
     """Move all parameters & buffers of ``module`` to pinned CPU RAM for max-speed async PCIe DMA streaming."""
     module.to("cpu")

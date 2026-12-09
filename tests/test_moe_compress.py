@@ -7,6 +7,7 @@ from torch import nn
 
 from nexus_simple.runtimes.moe_compress import (
     MoEDeltaBank,
+    MoEHybridBank,
     MoELowRankBank,
     TieredMoECompressor,
 )
@@ -136,6 +137,26 @@ class MoECompressV060Tests(unittest.TestCase):
                 ).item()
             )
         self.assertGreater(cos, 0.97)
+
+    def test_06_moe_hybrid_bank_svd_plus_compensated_residual(self) -> None:
+        torch.manual_seed(101)
+        experts = []
+        for _ in range(8):
+            lin = nn.Linear(512, 512, bias=False)
+            with torch.no_grad():
+                lin.weight.copy_(torch.randn(512, 512) * 0.04)
+            experts.append(lin.eval())
+        hb = MoEHybridBank.from_experts(experts, rank=16, residual_scheme="ternary5", residual_outlier_cols=8)
+        raw_b = sum(e.weight.numel() * 2 for e in experts)
+        self.assertGreater(raw_b / module_tensor_bytes(hb), 4.0)
+        x = torch.randn(4, 512)
+        with torch.inference_mode():
+            cos = float(
+                torch.nn.functional.cosine_similarity(
+                    experts[2](x).flatten(), hb.forward_expert(2, x).flatten(), dim=0
+                ).item()
+            )
+        self.assertGreater(cos, 0.90)
 
 
 if __name__ == "__main__":

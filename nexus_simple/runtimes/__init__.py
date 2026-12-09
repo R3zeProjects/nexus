@@ -52,6 +52,7 @@ _UNIVERSAL_EXPORTS = frozenset({
 _MOE_COMPRESS_EXPORTS = frozenset({
     "MoEDeltaBank",
     "MoELowRankBank",
+    "MoEHybridBank",
     "TieredMoECompressor",
 })
 
