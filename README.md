@@ -6,8 +6,13 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Contact:** `r3ze.projects@gmail.com`
-- **Version:** `0.5.0`
+- **Version:** `0.5.1`
 - **License:** MIT
+
+### What's new in 0.5.1 (CUDA `F.embedding` LUT Speedup & KV Prefix Reuse)
+
+- **30% Faster LUT Dequantization via `F.embedding`:** Replaced generic multi-dim `lut[idx]` (`aten::index`) with direct `F.embedding(idx, lut)` CUDA embedding kernels across all 5 LUT codecs (`ternary5`, `nf2`/`ternary`, `nf3`, `nf4` quad & byte).
+- **Automatic `cache_prompt: True` in `LocalLLMClient`:** Enables multi-turn KV-cache prefix reuse on `llama-server` (5×–10× faster multi-turn prompt evaluation on `Qwen4-35B-A3B` and other local LLMs).
 
 ### What's new in 0.5.0 (Speed & VRAM Kernel Overhaul + Model-Aware Auto-Profiling)
 

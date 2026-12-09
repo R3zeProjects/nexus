@@ -1052,11 +1052,11 @@ def _dequantize_rows(
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
         if scheme_low == "ternary5":
             quint_lut = _get_ternary5_quint_lut(packed.device, work_dt)
-            unpacked = quint_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+            unpacked = F.embedding(packed.to(torch.int32), quint_lut).view(rows, num_groups, group_size)
         else:
             ternary = scheme_low == "ternary"
             quad_lut = _get_nf2_quad_lut(packed.device, work_dt, ternary=ternary)
-            unpacked = quad_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+            unpacked = F.embedding(packed.to(torch.int32), quad_lut).view(rows, num_groups, group_size)
         s = scale if scale.dtype == work_dt else scale.to(work_dt)
         unpacked.mul_(s.unsqueeze(-1))
         out = unpacked.view(rows, padded_cols)
@@ -1082,7 +1082,7 @@ def _dequantize_rows(
         lo = b[..., 0] | ((b[..., 1] & 0x0F) << 8)
         hi = (b[..., 1] >> 4) | (b[..., 2] << 4)
         idx = torch.stack((lo, hi), dim=-1).to(torch.int32)
-        unpacked = quad_lut[idx].view(rows, num_groups, group_size)
+        unpacked = F.embedding(idx, quad_lut).view(rows, num_groups, group_size)
         s = scale if scale.dtype == work_dt else scale.to(work_dt)
         unpacked.mul_(s.unsqueeze(-1))
         out = unpacked.view(rows, padded_cols)
@@ -1100,10 +1100,10 @@ def _dequantize_rows(
         ):
             quad_lut = _get_nf4_quad_lut(packed.device, work_dt)
             idx16 = packed.view(torch.uint16).to(torch.int32)
-            unpacked = quad_lut[idx16].view(rows, num_groups, group_size)
+            unpacked = F.embedding(idx16, quad_lut).view(rows, num_groups, group_size)
         else:
             byte_lut = _get_nf4_byte_lut(packed.device, work_dt)
-            unpacked = byte_lut[packed.to(torch.int32)].view(rows, num_groups, group_size)
+            unpacked = F.embedding(packed.to(torch.int32), byte_lut).view(rows, num_groups, group_size)
         s = scale if scale.dtype == work_dt else scale.to(work_dt)
         unpacked.mul_(s.unsqueeze(-1))
         out = unpacked.view(rows, padded_cols)

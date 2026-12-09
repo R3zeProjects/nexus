@@ -426,6 +426,7 @@ class LocalLLMClient:
             ],
             "temperature": self.cfg.temperature if temperature is None else temperature,
             "max_tokens": resolved_max_tokens,
+            "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": profile.enable_thinking},
         }
         effort = self.cfg.reasoning_effort or (profile.reasoning_effort if profile.enable_thinking else None)
