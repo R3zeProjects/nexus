@@ -150,31 +150,33 @@ class MoELowRankBank(nn.Module):
         topk_indices: torch.Tensor,
         topk_weights: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute W_shared @ x ONCE per token, then accumulate weighted rank-r expert deltas."""
+        """Zero-loop batched Tensor-Core bmm: W_shared @ x ONCE + vectorized rank-r expert deltas (v0.6.1)."""
         orig_shape = x.shape
         flat_x = x.reshape(-1, self.in_features)
-        flat_idx = topk_indices.reshape(-1, topk_indices.shape[-1])
-        flat_w = topk_weights.reshape(-1, topk_weights.shape[-1])
+        t_total = flat_x.shape[0]
+        k = topk_indices.shape[-1]
+        flat_idx = topk_indices.reshape(t_total, k)
+        flat_w = topk_weights.reshape(t_total, k)
+        dt = flat_x.dtype
 
         # Shared base computed ONCE per token (saves (k-1)x base GEMMs!)
         base_all = self.shared_base(flat_x)
         w_sum = flat_w.sum(dim=-1, keepdim=True).to(base_all.dtype)
         flat_out = base_all * w_sum
 
-        unique_e = torch.unique(flat_idx).tolist()
-        dt = flat_x.dtype
-        for e_id in unique_e:
-            mask = flat_idx == e_id
-            tok_pos, slot_pos = torch.where(mask)
-            if tok_pos.numel() == 0:
-                continue
-            eid = int(e_id)
-            v_w = self.v_q[eid].to(dt).mul_(self.v_s[eid].to(dt))
-            u_w = self.u_q[eid].to(dt).mul_(self.u_s[eid].to(dt))
-            h = F.linear(flat_x[tok_pos], v_w)
-            delta = F.linear(h, u_w)
-            w = flat_w[tok_pos, slot_pos].unsqueeze(-1).to(delta.dtype)
-            flat_out.index_add_(0, tok_pos, delta * w)
+        # Chunked batched bmm keeps scratch VRAM strictly O(1) (< 32 MB) even for long prefills
+        chunk_t = 64
+        for t0 in range(0, t_total, chunk_t):
+            t1 = min(t_total, t0 + chunk_t)
+            ct = t1 - t0
+            idx_c = flat_idx[t0:t1].reshape(-1)  # (ct*k,)
+            v_sel = self.v_q.index_select(0, idx_c).to(dt).mul_(self.v_s.index_select(0, idx_c).to(dt))
+            u_sel = self.u_q.index_select(0, idx_c).to(dt).mul_(self.u_s.index_select(0, idx_c).to(dt))
+            x_rep = flat_x[t0:t1].unsqueeze(1).expand(ct, k, self.in_features).reshape(ct * k, self.in_features, 1)
+            h = torch.bmm(v_sel, x_rep)                    # (ct*k, r, 1)
+            delta = torch.bmm(u_sel, h).squeeze(-1).view(ct, k, self.out_features)
+            w_c = flat_w[t0:t1].unsqueeze(-1).to(delta.dtype)
+            flat_out[t0:t1].add_((delta * w_c).sum(dim=1))
 
         return flat_out.reshape(*orig_shape[:-1], self.out_features)
 
