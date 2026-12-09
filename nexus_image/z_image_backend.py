@@ -1212,6 +1212,7 @@ def run_z_image_inprocess(
                 guidance_scale=float(guidance_scale),
                 generator=gen,
             ).images[0].convert("RGB")
+            del pe_gpu
             final_np = _apply_native_postprocess(
                 _np.asarray(result_im, dtype=_np.float32) / 255.0,
                 detail_enhance=detail_enhance,
