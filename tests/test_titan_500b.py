@@ -142,6 +142,55 @@ class Titan500BTests(unittest.TestCase):
         self.assertEqual(tuple(y1.shape), tuple(y2.shape))
         self.assertEqual(skipper.stats["skipped_passes"], 1)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for PCIe/VRAM head offload test")
+    def test_05_on_demand_head_offload_modes_cuda(self) -> None:
+        import copy
+        from nexus_simple.runtimes.packed_layers import PackedLinear
+        from nexus_simple.runtimes.titan_120b import OnDemandHeadOffload
+
+        torch.manual_seed(3)
+        x = torch.randn(2, 4, 128, dtype=torch.float16, device="cuda")
+
+        base = nn.Linear(128, 512, bias=True).to(dtype=torch.float16)
+        with torch.inference_mode():
+            ref = base.to("cuda")(x)
+        base = base.to("cpu")
+
+        rt = OnDemandHeadOffload(copy.deepcopy(base), device="cuda", mode="roundtrip")
+        ow = OnDemandHeadOffload(base, device="cuda", mode="one_way")
+        res = OnDemandHeadOffload(copy.deepcopy(base), device="cuda", mode="resident")
+        with torch.inference_mode():
+            y_rt = rt(x)
+            y_ow1 = ow(x)
+            y_ow2 = ow(x)
+            y_res1 = res(x)
+            y_res2 = res(x)
+
+        self.assertTrue(torch.allclose(y_rt, ref, atol=1e-3))
+        self.assertTrue(torch.allclose(y_ow1, ref, atol=1e-3))
+        self.assertTrue(torch.allclose(y_ow2, ref, atol=1e-3))
+        self.assertTrue(torch.allclose(y_res1, ref, atol=1e-3))
+        self.assertTrue(torch.allclose(y_res2, ref, atol=1e-3))
+
+        self.assertGreater(rt.d2h_bytes, 0)
+        self.assertEqual(ow.d2h_bytes, 0)
+        self.assertEqual(ow.h2d_bytes, ow._payload_bytes * 2)
+        self.assertEqual(base.weight.device.type, "cpu")
+        self.assertEqual(res.d2h_bytes, 0)
+        self.assertEqual(res.h2d_bytes, res._payload_bytes)
+
+        # Verify PackedLinear also runs cleanly under one_way functional_call offload with zero D2H copy:
+        packed = PackedLinear.from_linear(base, bits=4, scheme="nf4", outlier_cols=8)
+        with torch.inference_mode():
+            ref_p = packed.to("cuda")(x)
+        packed = packed.to("cpu")
+        ow_p = OnDemandHeadOffload(packed, device="cuda", mode="one_way")
+        with torch.inference_mode():
+            y_p = ow_p(x)
+        self.assertTrue(torch.allclose(y_p, ref_p, atol=1e-2))
+        self.assertEqual(ow_p.d2h_bytes, 0)
+        self.assertEqual(packed.qweight.device.type, "cpu")
+
 
 if __name__ == "__main__":
     unittest.main()

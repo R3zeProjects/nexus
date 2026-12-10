@@ -156,6 +156,50 @@ class TieredHotColdAndModesTests(unittest.TestCase):
             self.assertEqual(mem.stats()["tiered_context"]["cold_records"], 0)
             self.assertEqual(mem.stats()["tiered_context"]["hot_entries"], 0)
 
+    def test_single_pass_sufficiency_to_escalation_and_multiform_recall(self):
+        with NexusMemory(embed_provider="hash_offline", use_bpcn=False, max_context_chars=1800) as mem:
+            mem.tiered.record_cold("Журнал запуска: приключения исследовательского модуля в архипелаге.", source="ru_doc")
+            mem.tiered.record_cold("Файл модуля расчёта находится в calc_engine.py рядом с ядром.", source="file_doc")
+            mem.tiered.record_cold("Спецификация: Valve_Theta_Limit и код ReactorCore=77B.", source="id_doc")
+            for i in range(120):
+                mem.tiered.record_cold(f"Routine synthetic telemetry heartbeat packet #{i} ok.", source=f"noise_{i}")
+
+            # 1. Russian wordforms, filenames, and identifiers all match cleanly reading only candidate texts:
+            ru_hits = mem.search_cold("Где описаны приключении исследовательского модуля?")
+            self.assertTrue(any(rec["source"] == "ru_doc" for rec in ru_hits))
+            self.assertLessEqual(mem.stats()["tiered_context"]["last_search_texts_read"], 16)
+
+            fn_hits = mem.search_cold("Открой файл calc_engine.py")
+            self.assertTrue(any(rec["source"] == "file_doc" for rec in fn_hits))
+
+            id_hits = mem.search_cold("Покажи параметр Core и Valve_Theta_Limit")
+            self.assertTrue(any(rec["source"] == "id_doc" for rec in id_hits))
+
+            # 2. assess_sufficiency -> escalate_and_memorize increments cold_searches only ONCE:
+            before_searches = mem.stats()["tiered_context"]["cold_searches"]
+            cov = mem.tiered.assess_sufficiency(
+                "Что задано для Valve_Theta_Limit и ReactorCore?",
+                "",
+                retrieval_mode="miss",
+            )
+            self.assertFalse(cov.sufficient)
+            self.assertEqual(mem.stats()["tiered_context"]["cold_searches"], before_searches + 1)
+            self.assertTrue(cov.prefetched_ids)
+
+            esc = mem.tiered.escalate_and_memorize(
+                "Что задано для Valve_Theta_Limit и ReactorCore?",
+                "",
+                missing_terms=cov.missing_terms,
+                top_k=3,
+                max_chars=1400,
+                promote=False,
+                coverage=cov,
+            )
+            self.assertTrue(esc["used"])
+            self.assertIn("Valve_Theta_Limit", esc["block"])
+            # Still +1 total search across assess_sufficiency + escalate_and_memorize!
+            self.assertEqual(mem.stats()["tiered_context"]["cold_searches"], before_searches + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

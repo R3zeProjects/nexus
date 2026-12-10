@@ -119,6 +119,42 @@ class Titan120BTest(unittest.TestCase):
                 ref = torch.cat([ref, nxt], dim=-1)
         self.assertTrue(torch.equal(out, ref))
 
+    def test_04b_speculative_decoder_greedy_divergent_first_token_exact_match(self) -> None:
+        from nexus_simple import SpeculativeDecoder
+
+        vocab = 64
+        torch.manual_seed(7)
+        t_emb = nn.Embedding(vocab, 16)
+        t_proj = nn.Linear(16, vocab)
+        d_emb = nn.Embedding(vocab, 16)
+        d_proj = nn.Linear(16, vocab)
+
+        def target_fn(ids: torch.Tensor) -> torch.Tensor:
+            return t_proj(t_emb(ids))
+
+        def draft_fn(ids: torch.Tensor) -> torch.Tensor:
+            # Force draft to diverge right on the very first token and also emit wrong predictions later
+            out = d_proj(d_emb(ids))
+            first_t = target_fn(ids)[:, -1, :].argmax(dim=-1)
+            wrong = (first_t + 7) % vocab
+            out[:, -1, :] = -100.0
+            out[torch.arange(ids.shape[0]), -1, wrong] = 100.0
+            return out
+
+        dec = SpeculativeDecoder(target_fn, draft_fn, gamma=5, temperature=0.0)
+        prompt = torch.tensor([[3, 9, 12]])
+        spec_out = dec.generate(prompt, max_new_tokens=10)
+
+        ref = prompt
+        with torch.inference_mode():
+            for _ in range(10):
+                nxt = target_fn(ref)[:, -1, :].argmax(dim=-1, keepdim=True)
+                ref = torch.cat([ref, nxt], dim=-1)
+
+        self.assertTrue(torch.equal(spec_out, ref))
+        self.assertEqual(dec.stats["accepted_tokens"], 0)
+        self.assertEqual(dec.stats["target_calls"], 10)
+
     def test_05_estimate_120b_plan(self) -> None:
         from nexus_simple import estimate_120b_plan
 

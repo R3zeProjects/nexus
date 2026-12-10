@@ -620,26 +620,57 @@ class SpeculativeDecoder:
         """Produce between 1 and ``gamma + 1`` verified tokens in ONE target model call."""
         seq = input_ids
         draft_tokens: List[torch.Tensor] = []
-        draft_probs: List[torch.Tensor] = []
 
+        if self.temperature <= 1e-5:
+            # Fast exact greedy branch: compare argmax token IDs directly without full-vocab one-hot buffers.
+            for _ in range(self.gamma):
+                d_logits = self.draft_logits_fn(seq)[:, -1, :]
+                self.stats["draft_calls"] += 1
+                tok = d_logits.argmax(dim=-1, keepdim=True)
+                draft_tokens.append(tok)
+                seq = torch.cat([seq, tok], dim=-1)
+
+            t_logits = self.target_logits_fn(seq)
+            self.stats["target_calls"] += 1
+            start_pos = input_ids.shape[-1] - 1
+            verify_logits = t_logits[:, start_pos : start_pos + self.gamma + 1, :]
+            target_tokens = verify_logits.argmax(dim=-1)
+
+            accepted: List[torch.Tensor] = []
+            for i in range(self.gamma):
+                tok = draft_tokens[i]
+                t_tok = target_tokens[:, i : i + 1]
+                if bool(torch.equal(tok, t_tok)):
+                    accepted.append(tok)
+                    self.stats["accepted_tokens"] += 1
+                else:
+                    accepted.append(t_tok)
+                    self.stats["total_tokens"] += len(accepted)
+                    return torch.cat([input_ids, *accepted], dim=-1)
+
+            accepted.append(target_tokens[:, self.gamma : self.gamma + 1])
+            self.stats["total_tokens"] += len(accepted)
+            return torch.cat([input_ids, *accepted], dim=-1)
+
+        draft_probs: List[torch.Tensor] = []
         # 1. Fast autoregressive drafting (tiny resident model)
         for _ in range(self.gamma):
             d_logits = self.draft_logits_fn(seq)[:, -1, :]
             self.stats["draft_calls"] += 1
             q = self._probs(d_logits)
-            tok = q.argmax(dim=-1, keepdim=True) if self.temperature <= 1e-5 else torch.multinomial(q, 1)
+            tok = torch.multinomial(q, 1)
             draft_tokens.append(tok)
             draft_probs.append(q)
             seq = torch.cat([seq, tok], dim=-1)
 
-        # 2. Single batched verification pass on the giant 120B target model!
+        # 2. Single batched verification pass on the giant target model!
         t_logits = self.target_logits_fn(seq)
         self.stats["target_calls"] += 1
         start_pos = input_ids.shape[-1] - 1
         verify_logits = t_logits[:, start_pos : start_pos + self.gamma + 1, :]
         p_all = self._probs(verify_logits)
 
-        accepted: List[torch.Tensor] = []
+        accepted = []
         for i in range(self.gamma):
             tok = draft_tokens[i]
             p_i = p_all[:, i, :]
@@ -647,7 +678,7 @@ class SpeculativeDecoder:
             p_tok = p_i.gather(-1, tok)
             q_tok = q_i.gather(-1, tok).clamp_min(1e-12)
             accept_prob = torch.clamp(p_tok / q_tok, max=1.0)
-            u = torch.rand_like(accept_prob) if self.temperature > 1e-5 else torch.zeros_like(accept_prob)
+            u = torch.rand_like(accept_prob)
             if bool((u <= accept_prob).all()):
                 accepted.append(tok)
                 self.stats["accepted_tokens"] += 1
@@ -656,14 +687,14 @@ class SpeculativeDecoder:
                 res = torch.clamp(p_i - q_i, min=0.0)
                 res_sum = res.sum(dim=-1, keepdim=True)
                 res = torch.where(res_sum > 1e-8, res / res_sum.clamp_min(1e-8), p_i)
-                corr = res.argmax(dim=-1, keepdim=True) if self.temperature <= 1e-5 else torch.multinomial(res, 1)
+                corr = torch.multinomial(res, 1)
                 accepted.append(corr)
                 self.stats["total_tokens"] += len(accepted)
                 return torch.cat([input_ids, *accepted], dim=-1)
 
         # All gamma draft tokens accepted -> sample bonus (gamma + 1)-th token from target!
         p_bonus = p_all[:, self.gamma, :]
-        bonus = p_bonus.argmax(dim=-1, keepdim=True) if self.temperature <= 1e-5 else torch.multinomial(p_bonus, 1)
+        bonus = torch.multinomial(p_bonus, 1)
         accepted.append(bonus)
         self.stats["total_tokens"] += len(accepted)
         return torch.cat([input_ids, *accepted], dim=-1)
@@ -736,36 +767,115 @@ def estimate_giant_model_plan(
 
 
 class OnDemandHeadOffload(nn.Module):
-    """Port of nexus-image's on-demand ``vae_offload`` to giant LLM ``lm_head`` / output projections (v0.5.6).
+    """Stream heavy LLM ``lm_head`` projections onto GPU without redundant D2H transfers (v0.5.6+).
 
-    Keeps a heavy output head (e.g. Qwen3/Qwen4 151k x 4096 = 1.24 GB BF16) in pinned host RAM
-    during transformer block execution and stages it to CUDA strictly inside ``forward()``.
+    Supports three explicit modes:
+    - ``"one_way"`` (default): keeps permanent pinned CPU weights untouched and transfers temporary GPU copies
+      one-way (H2D only) for the forward call, then frees GPU memory without copying weights back to CPU.
+    - ``"resident"``: keeps ``head`` permanently on GPU when VRAM fits (0 PCIe traffic per token).
+    - ``"roundtrip"``: legacy two-way ``.to(gpu) -> forward -> .to(cpu)`` transfer kept for comparison.
+    - ``"auto"``: selects ``"resident"`` when free CUDA memory exceeds 2x head size + 256 MiB headroom, else ``"one_way"``.
     """
 
-    def __init__(self, head: nn.Module, *, device: str | torch.device = "cuda") -> None:
+    def __init__(
+        self,
+        head: nn.Module,
+        *,
+        device: str | torch.device = "cuda",
+        mode: str = "one_way",
+        headroom_bytes: int = 256 * 1024 * 1024,
+    ) -> None:
         super().__init__()
+        if mode not in ("one_way", "resident", "roundtrip", "auto"):
+            raise ValueError(f"Unsupported offload mode: {mode!r}")
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
-        self.head = head.to("cpu")
-        if self.device.type == "cuda":
-            for p in self.head.parameters():
-                if p.numel() > 0:
+        self._payload_bytes = sum(
+            t.numel() * t.element_size()
+            for t in (*head.parameters(), *head.buffers())
+            if t is not None
+        )
+        if mode == "auto":
+            resolved = "one_way"
+            if self.device.type == "cuda":
+                try:
+                    free_b, _ = torch.cuda.mem_get_info(self.device)
+                    if free_b >= self._payload_bytes * 2 + max(0, int(headroom_bytes)):
+                        resolved = "resident"
+                except Exception:
+                    pass
+            mode = resolved
+        self.mode = mode
+        self.calls = 0
+        self.h2d_bytes = 0
+        self.d2h_bytes = 0
+
+        if self.device.type != "cuda":
+            self.head = head.to("cpu")
+            return
+
+        if self.mode == "resident":
+            self.head = head.to(self.device)
+            self.h2d_bytes += self._payload_bytes
+        else:
+            self.head = head.to("cpu")
+            for p in (*self.head.parameters(), *self.head.buffers()):
+                if p is not None and p.numel() > 0:
                     try:
                         p.data = p.data.pin_memory()
                     except Exception:
                         pass
-        self.calls = 0
+
+    def pcie_stats(self) -> Dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "calls": self.calls,
+            "payload_bytes": self._payload_bytes,
+            "h2d_bytes": self.h2d_bytes,
+            "d2h_bytes": self.d2h_bytes,
+        }
+
+    def _clear_caches(self) -> None:
+        for mod in self.head.modules():
+            if hasattr(mod, "clear_runtime_cache"):
+                mod.clear_runtime_cache()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         self.calls += 1
         if self.device.type != "cuda":
             return self.head(x)
-        self.head.to(self.device, non_blocking=True)
+        x_dev = x if x.device == self.device else x.to(self.device, non_blocking=True)
+        if self.mode == "resident":
+            return self.head(x_dev)
+
+        self.h2d_bytes += self._payload_bytes
+        if self.mode == "roundtrip":
+            self.head.to(self.device, non_blocking=True)
+            try:
+                return self.head(x_dev)
+            finally:
+                self.d2h_bytes += self._payload_bytes
+                self.head.to("cpu")
+                self._clear_caches()
+
+        # One-way H2D staging: CPU weights remain pinned and untouched; GPU temporaries are freed without D2H copy.
+        if type(self.head) is nn.Linear:
+            w_gpu = self.head.weight.to(self.device, non_blocking=True)
+            b_gpu = self.head.bias.to(self.device, non_blocking=True) if self.head.bias is not None else None
+            try:
+                return F.linear(x_dev, w_gpu, b_gpu)
+            finally:
+                del w_gpu, b_gpu
+
+        gpu_state = {
+            name: t.to(self.device, non_blocking=True)
+            for name, t in (*self.head.named_parameters(), *self.head.named_buffers())
+            if t is not None
+        }
         try:
-            return self.head(x.to(self.device))
+            return torch.func.functional_call(self.head, gpu_state, (x_dev,))
         finally:
-            self.head.to("cpu")
-            if hasattr(self.head, "clear_runtime_cache"):
-                self.head.clear_runtime_cache()
+            self._clear_caches()
+            del gpu_state
 
 
 class AdaptiveLayerSkipper:

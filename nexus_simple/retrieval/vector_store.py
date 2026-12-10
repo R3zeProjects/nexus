@@ -85,7 +85,8 @@ class VectorMemoryIndex:
         self._tombstones: set[int] = set()
         self._tombstone_rows: set[int] = set()
         self._row_by_tid: dict[int, int] = {}
-        self._mat = None  # lazy numpy matrix for fast vectorized cosine search
+        self._mat_buf = None  # capacity-growing FP32 buffer for amortized O(1) appends
+        self._mat_size = 0
         self._qcache: OrderedDict[str, array] = OrderedDict()
         self._qcache_max = 256
         self.conn = None
@@ -108,6 +109,21 @@ class VectorMemoryIndex:
             import faiss  # noqa: F401
         elif self.db_cfg.backend != "memory":
             raise ValueError(f"Unsupported vector DB backend: {self.db_cfg.backend}")
+
+    @property
+    def _mat(self):
+        if self._mat_buf is None:
+            return None
+        return self._mat_buf[: self._mat_size]
+
+    @_mat.setter
+    def _mat(self, value) -> None:
+        if value is None:
+            self._mat_buf = None
+            self._mat_size = 0
+        else:
+            self._mat_buf = value
+            self._mat_size = int(value.shape[0])
 
     def _load_sqlite(self):
         rows = self.conn.execute("SELECT turn_id, source, text, vec FROM vec_turns ORDER BY turn_id")
@@ -221,10 +237,20 @@ class VectorMemoryIndex:
             else:
                 self._faiss_index.add(mat_chunk)
 
-        if _np is not None and self._mat is not None and mat_chunk is not None:
-            self._mat = _np.vstack((self._mat, mat_chunk))
+        if _np is not None and self._mat_buf is not None and mat_chunk is not None:
+            chunk_rows = int(mat_chunk.shape[0])
+            needed = self._mat_size + chunk_rows
+            cap = int(self._mat_buf.shape[0])
+            if needed > cap:
+                new_cap = max(needed, max(16, int(cap * 1.5)))
+                new_buf = _np.empty((new_cap, int(mat_chunk.shape[1])), dtype=_np.float32)
+                if self._mat_size > 0:
+                    new_buf[: self._mat_size] = self._mat_buf[: self._mat_size]
+                self._mat_buf = new_buf
+            self._mat_buf[self._mat_size : needed] = mat_chunk
+            self._mat_size = needed
 
-        store_vec = self.db_cfg.backend == "faiss" or self._mat is None
+        store_vec = self.db_cfg.backend == "faiss" or self._mat_buf is None
         for tid, src, txt, vec_arr in new_items:
             old_idx = self._row_by_tid.get(tid)
             if old_idx is not None:
@@ -277,8 +303,14 @@ class VectorMemoryIndex:
         self._tombstones.clear()
         self._tombstone_rows.clear()
         self._row_by_tid = {tid: idx for idx, (tid, _, _, _) in enumerate(self._items)}
-        if _np is not None and self._mat is not None:
-            self._mat = self._mat[kept_indices] if kept_indices else None
+        if _np is not None and self._mat_buf is not None:
+            if kept_indices:
+                kept = _np.ascontiguousarray(self._mat_buf[: self._mat_size][kept_indices], dtype=_np.float32)
+                self._mat_buf = kept
+                self._mat_size = len(kept_indices)
+            else:
+                self._mat_buf = None
+                self._mat_size = 0
         else:
             self._mat = None
         if self.db_cfg.backend == "faiss" and self._faiss_index is not None:

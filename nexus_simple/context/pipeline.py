@@ -185,6 +185,7 @@ class ContextPipeline:
                     max_chars=cold_budget,
                     rev=ctx.revision or 0,
                     promote=promote_cold,
+                    coverage=cov,
                 )
                 if esc["used"]:
                     combined = f"{combined}\n\n{esc['block']}" if combined else esc["block"]

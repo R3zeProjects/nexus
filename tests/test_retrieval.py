@@ -277,6 +277,36 @@ class RetrievalTests(unittest.TestCase):
             mem_idx.close()
             faiss_idx.close()
 
+    def test_incremental_single_inserts_grow_capacity_without_copying_every_step(self):
+        def embed(texts):
+            return [np.random.default_rng(int(t)).normal(size=16).tolist() for t in texts]
+
+        idx = VectorMemoryIndex(VectorDBConfig(backend='memory'), EmbedderConfig(provider='callable', custom_fn=embed))
+        try:
+            idx.add_many([(i, 's', str(i)) for i in range(120)])
+            baseline = idx.search('7', 5)
+            self.assertIsNotNone(idx._mat_buf)
+            cap0 = idx._mat_buf.shape[0]
+            self.assertEqual(cap0, 120)
+
+            buf_ptrs = []
+            for tid in range(120, 180):
+                idx.add_many([(tid, 's', str(tid))])
+                buf_ptrs.append(idx._mat_buf.ctypes.data)
+
+            # 1.5x growth from 120 -> 180 reallocates at most once, not 60 times!
+            self.assertLessEqual(len(set(buf_ptrs)), 2)
+            self.assertEqual(idx._mat.shape, (180, 16))
+            full_mat = np.asarray(idx.embedder.embed([str(i) for i in range(180)]), dtype=np.float32)
+            np.testing.assert_allclose(idx._mat, full_mat, atol=1e-6)
+            self.assertGreaterEqual(len(baseline), 5)
+
+            idx.delete_turns([5, 10])
+            self.assertEqual(idx.compact(), 2)
+            self.assertEqual(idx._mat.shape, (178, 16))
+        finally:
+            idx.close()
+
 
 if __name__ == '__main__':
     unittest.main()
