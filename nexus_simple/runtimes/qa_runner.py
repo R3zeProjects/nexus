@@ -120,10 +120,13 @@ class QARunner:
         fast_exact_reply: bool | None = None,
         use_cache: bool | None = None,
         enable_cold_fallback: bool = True,
+        cold_retry_policy: str = "allow",
         on_event: Callable[[ThinkingEvent], None] | None = None,
         on_think: Callable[[str], None] | None = None,
         on_token: Callable[[str], None] | None = None,
     ) -> dict:
+        if cold_retry_policy not in ("allow", "new_terms", "never"):
+            raise ValueError("invalid cold_retry_policy")
         mem = self.memory
         cfg = mem.llm.cfg
         ctx_limit = model_ctx_tokens or cfg.ctx_tokens
@@ -146,13 +149,20 @@ class QARunner:
 
         t0 = time.perf_counter()
         if cache_enabled:
-            ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl)
+            ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl) + (
+                ctx_limit,
+                max_tokens,
+                enable_cold_fallback,
+                cold_retry_policy,
+                getattr(cfg, "model", None),
+            )
             with self._cache_lock:
                 cached = self._cache.get(ckey)
                 if cached is not None:
                     self._cache.move_to_end(ckey)
                     self.cache_hits += 1
                     hit_res = {**cached, "cache_hit": True, "wall_ms": 0.0, "retrieve_ms": 0.0, "ttft_ms": 0.0}
+                    hit_res["llm_calls"] = 0
                     _emit_event(on_event, "context", "status", f"cache_hit mode={hit_res['mode']}", t0, mode)
                     if hit_res.get("thinking"):
                         if on_think is not None:
@@ -215,6 +225,7 @@ class QARunner:
                 "ttft_ms": 0.0,
                 "tok_per_sec": 0.0,
                 "cache_hit": False,
+                "llm_calls": 0,
             }
             _emit_event(on_event, "done", "metrics", "exact_fact_fast_path=0ms", t0, mode, {"result": res})
             return res
@@ -243,6 +254,7 @@ class QARunner:
                     "ttft_ms": 0.0,
                     "tok_per_sec": 0.0,
                     "cache_hit": False,
+                    "llm_calls": 0,
                 }
                 _emit_event(on_event, "done", "metrics", "literal_fast_path=0ms", t0, mode, {"result": res})
                 return res
@@ -266,6 +278,7 @@ class QARunner:
             call_kw["on_token"] = on_token
 
         reply = mem.llm.chat(sys_p, f"{ctx.prompt_context}\n\nQuestion: {question}", **call_kw)
+        llm_calls = 1
         total_prompt = reply.prompt_tokens
         total_completion = reply.completion_tokens
         total_reasoning = getattr(reply, "reasoning_tokens", 0)
@@ -280,10 +293,14 @@ class QARunner:
         tiered = getattr(mem, "tiered", None)
         need_match = _NEED_COLD_RE.search(reply.text or "")
         looks_unresolved = bool(need_match) or bool(_UNRESOLVED_REPLY_RE.match((reply.text or "").strip()))
+        may_retry = cold_retry_policy == "allow" or (
+            cold_retry_policy == "new_terms" and (need_match is not None or not ctx_meta.get("cold_checked", False))
+        )
         if (
             enable_cold_fallback
             and tiered is not None
             and not json_mode
+            and may_retry
             and looks_unresolved
             and ctx.mode != "exact_fact"
         ):
@@ -311,6 +328,7 @@ class QARunner:
                 )
                 retry_ctx = f"{ctx.prompt_context}\n\n{esc['block']}"
                 reply = mem.llm.chat(sys_p, f"{retry_ctx}\n\nQuestion: {question}", **call_kw)
+                llm_calls += 1
                 total_prompt += reply.prompt_tokens
                 total_completion += reply.completion_tokens
                 total_reasoning += getattr(reply, "reasoning_tokens", 0)
@@ -345,10 +363,17 @@ class QARunner:
             "ttft_ms": ttft_ms,
             "tok_per_sec": tps,
             "cache_hit": False,
+            "llm_calls": llm_calls,
         }
         if cache_enabled and reply.text:
             with self._cache_lock:
-                ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl)
+                ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl) + (
+                    ctx_limit,
+                    max_tokens,
+                    enable_cold_fallback,
+                    cold_retry_policy,
+                    getattr(cfg, "model", None),
+                )
                 self._cache[ckey] = result
                 while len(self._cache) > self._cache_size:
                     self._cache.popitem(last=False)

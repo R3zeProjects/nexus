@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import math
 import sqlite3
 from .._sqlite import close_sqlite_conn, configure_sqlite_conn
+from . import _round3_vectors as _r3
 from ..contracts import VectorRecord
 from .embeddings import (EmbedderConfig, BaseEmbedder, OpenAIHTTPEmbedder,
                          SentenceTransformersEmbedder, HashOfflineEmbedder, CallableEmbedder,
@@ -34,6 +35,7 @@ class VectorDBConfig:
     min_score: float = 0.35
     sqlite_compression: bool = False  # opt-in, lossless versioned BLOBs
     normalize_vectors: bool = False  # opt-in L2 normalization for unnormalized custom embedders
+    vector_block_rows: int = 0
 
 
 def _l2_normalize_np(mat):
@@ -89,6 +91,10 @@ class VectorMemoryIndex:
         self._mat_size = 0
         self._qcache: OrderedDict[str, array] = OrderedDict()
         self._qcache_max = 256
+        rows = self.db_cfg.vector_block_rows
+        if rows < 0 or (rows and (_np is None or self.db_cfg.backend not in ("memory", "sqlite"))):
+            raise ValueError("vector_block_rows requires NumPy and memory/sqlite backend")
+        self._blocks = _r3.MatrixBlocks(rows) if rows else None
         self.conn = None
         self._faiss_index = None
 
@@ -105,7 +111,7 @@ class VectorMemoryIndex:
                 # A partially initialized index must not retain an open database.
                 self.close()
                 raise
-        elif self.db_cfg.backend == "faiss":
+        elif self.db_cfg.backend in ("faiss", "faiss_hnsw"):
             import faiss  # noqa: F401
         elif self.db_cfg.backend != "memory":
             raise ValueError(f"Unsupported vector DB backend: {self.db_cfg.backend}")
@@ -126,6 +132,8 @@ class VectorMemoryIndex:
             self._mat_size = int(value.shape[0])
 
     def _load_sqlite(self):
+        if _np is not None:
+            return _r3.load_rows(self, _decode_sqlite_blob)
         rows = self.conn.execute("SELECT turn_id, source, text, vec FROM vec_turns ORDER BY turn_id")
         try:
             for tid, src, txt, blob in rows:
@@ -151,6 +159,8 @@ class VectorMemoryIndex:
         return packed_qv
 
     def _vector_dim(self) -> int | None:
+        if self._blocks is not None:
+            return self._blocks.dim
         if self._mat is not None:
             return int(self._mat.shape[1])
         if self._faiss_index is not None:
@@ -226,12 +236,12 @@ class VectorMemoryIndex:
                 except Exception:
                     pass
                 raise
-        elif self.db_cfg.backend == "faiss":
+        elif self.db_cfg.backend in ("faiss", "faiss_hnsw"):
             import faiss
             if mat_chunk is None:
                 raise RuntimeError("NumPy is required for FAISS backend")
             if self._faiss_index is None:
-                idx = faiss.IndexFlatIP(mat_chunk.shape[1])
+                idx = _r3.faiss_index(self.db_cfg.backend, mat_chunk.shape[1])
                 idx.add(mat_chunk)
                 self._faiss_index = idx
             else:
@@ -250,7 +260,9 @@ class VectorMemoryIndex:
             self._mat_buf[self._mat_size : needed] = mat_chunk
             self._mat_size = needed
 
-        store_vec = self.db_cfg.backend == "faiss" or self._mat_buf is None
+        if self._blocks is not None:
+            self._blocks.append(mat_chunk)
+        store_vec = self._blocks is None and (self.db_cfg.backend in ("faiss", "faiss_hnsw") or self._mat_buf is None)
         for tid, src, txt, vec_arr in new_items:
             old_idx = self._row_by_tid.get(tid)
             if old_idx is not None:
@@ -297,6 +309,8 @@ class VectorMemoryIndex:
         """Physically drop tombstoned rows from RAM and compact the cached matrix."""
         if not self._tombstone_rows:
             return 0
+        if self._blocks is not None:
+            self._blocks.compact(self._tombstone_rows)
         purged = len(self._tombstone_rows)
         kept_indices = [idx for idx in range(len(self._items)) if idx not in self._tombstone_rows]
         self._items = [self._items[idx] for idx in kept_indices]
@@ -313,12 +327,12 @@ class VectorMemoryIndex:
                 self._mat_size = 0
         else:
             self._mat = None
-        if self.db_cfg.backend == "faiss" and self._faiss_index is not None:
+        if self.db_cfg.backend in ("faiss", "faiss_hnsw") and self._faiss_index is not None:
             import faiss
             self._faiss_index = None
             if self._items:
                 mat = _np.asarray([x[3] for x in self._items], dtype="float32")
-                self._faiss_index = faiss.IndexFlatIP(mat.shape[1])
+                self._faiss_index = _r3.faiss_index(self.db_cfg.backend, mat.shape[1])
                 self._faiss_index.add(mat)
         return purged
 
@@ -328,7 +342,7 @@ class VectorMemoryIndex:
         if active <= 0 or k <= 0:
             return []
         qv = self._embed_query(query)
-        if self.db_cfg.backend == "faiss" and self._faiss_index is not None:
+        if self.db_cfg.backend in ("faiss", "faiss_hnsw") and self._faiss_index is not None:
             fetch_k = min(k + len(self._tombstone_rows), len(self._items))
             scores, idxs = self._faiss_index.search(_np.array([qv], dtype="float32"), fetch_k)
             hits = []
@@ -339,13 +353,11 @@ class VectorMemoryIndex:
                         break
             return hits
         if _np is not None:
-            if self._mat is None:
+            if self._blocks is None and self._mat is None:
                 self._mat = _np.array([x[3] for x in self._items], dtype=_np.float32)
                 # Drop duplicate Python array objects once _mat owns the contiguous buffer.
                 self._items = [(tid, src, txt, None) for tid, src, txt, _ in self._items]
-            scores = self._mat @ qv
-            if self._tombstone_rows:
-                scores[list(self._tombstone_rows)] = -_np.inf
+            scores = _r3.score_rows(self._mat, self._blocks, qv, self._tombstone_rows)
             top_idx = _top_indices(scores, min(k, active))
             return [
                 VectorHit(self._items[i][0], self._items[i][1], self._items[i][2], float(scores[i]))
@@ -379,6 +391,10 @@ class VectorMemoryIndex:
             raise RuntimeError("NumPy is required for dense matrix slabs")
         from ..runtimes.bus_io import write_aligned_slab
 
+        if self._blocks is not None:
+            return write_aligned_slab(path, {"embeddings": self._blocks.dense()})
+        if self.db_cfg.backend in ("faiss", "faiss_hnsw") and self._items:
+            return write_aligned_slab(path, {"embeddings": _np.array([r[3] for r in self._items], dtype=_np.float32)})
         if self._mat is None:
             if not self._items:
                 raise ValueError("vector index is empty")
@@ -394,6 +410,16 @@ class VectorMemoryIndex:
 
         with MappedSlab(path, prefetch=True) as slab:
             arr = slab.view_numpy("embeddings", copy=copy)
+            if self._blocks is not None:
+                try:
+                    if arr.ndim != 2 or arr.shape[0] != len(self._items) or (self._blocks.dim is not None and arr.shape[1] != self._blocks.dim):
+                        raise ValueError("slab does not match index")
+                    blocks = _r3.MatrixBlocks(self._blocks.rows)
+                    blocks.append(arr)
+                    self._blocks = blocks
+                    return tuple(arr.shape)
+                finally:
+                    del arr
             self._mat = _np.array(arr, dtype=_np.float32, copy=True)
             del arr
             return tuple(self._mat.shape)
@@ -402,6 +428,8 @@ class VectorMemoryIndex:
         if self.conn is not None:
             close_sqlite_conn(self.conn)
             self.conn = None
+        if self._blocks is not None:
+            self._blocks.clear()
         self._items.clear()
         self._tombstones.clear()
         self._tombstone_rows.clear()

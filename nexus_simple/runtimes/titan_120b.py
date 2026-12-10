@@ -25,6 +25,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from . import _round3_kv as _kv, _round3_stream as _stream
 from .packed_layers import module_tensor_bytes
 
 
@@ -116,6 +117,7 @@ class HybridResidentStreamer:
         reserve_vram_gb: float = 2.0,
         reserve_ram_gb: float = 4.0,
         slab_dir: str | Path | None = None,
+        packed_cache_bytes: int = 0,
     ) -> None:
         self.layers = list(layers)
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
@@ -152,6 +154,11 @@ class HybridResidentStreamer:
         self._inflight: Dict[int, Tuple[Dict[str, torch.Tensor], Optional[torch.cuda.Event]]] = {}
         self._hooks: List[Any] = []
         self.stats = {"gpu_hits": 0, "stream_loads": 0, "disk_loads": 0, "bytes_streamed": 0}
+        if not 0 <= packed_cache_bytes < self.max_vram_bytes:
+            raise ValueError("invalid packed_cache_bytes")
+        self._packed_budget = _stream.PackedBudget(packed_cache_bytes if self.is_cuda else 0)
+        self.max_vram_bytes -= self._packed_budget.limit
+        self._r3_slots = _stream.LayerSlots()
         self.plan = self._partition_and_attach()
 
     def _ensure_slab_dir(self) -> Path:
@@ -250,6 +257,10 @@ class HybridResidentStreamer:
             if idx in self._resident_indices:
                 self._hooks.append(layer.register_forward_pre_hook(self._make_resident_hook(idx)))
             else:
+                if self._packed_budget.limit:
+                    def _restore(_mod, _inp, i=idx):
+                        self._packed_budget.restore(self._packed_children.get(i, ()), self.device)
+                    self._hooks.append(layer.register_forward_pre_hook(_restore))
                 self._hooks.append(layer.register_forward_pre_hook(self._make_pre_hook(idx)))
                 self._hooks.append(layer.register_forward_hook(self._make_post_hook(idx)))
 
@@ -296,7 +307,7 @@ class HybridResidentStreamer:
                 if cur_stream is not None and t.is_cuda:
                     t.record_stream(cur_stream)
                 if is_param:
-                    obj._parameters[leaf] = nn.Parameter(t, requires_grad=False)
+                    obj._parameters[leaf] = self._r3_slots.bind((idx, name), t)
                 else:
                     obj._buffers[leaf] = t
             return
@@ -309,7 +320,7 @@ class HybridResidentStreamer:
                 obj = getattr(obj, p)
             leaf = parts[-1]
             if leaf in obj._parameters:
-                obj._parameters[leaf] = nn.Parameter(t, requires_grad=False)
+                obj._parameters[leaf] = self._r3_slots.bind((idx, name), t)
             elif leaf in obj._buffers:
                 obj._buffers[leaf] = t
 
@@ -354,6 +365,8 @@ class HybridResidentStreamer:
         def hook(mod, _inp, _out):
             # Immediately release GPU weight refs + transient PackedLinear caches so VRAM stays O(1)
             for pm in self._packed_children.get(idx, ()):
+                if self._packed_budget.limit:
+                    self._packed_budget.save(pm)
                 pm.clear_runtime_cache()
             if idx in self._disk_slabs:
                 _, dtypes = self._disk_slabs[idx]
@@ -372,6 +385,9 @@ class HybridResidentStreamer:
         for h in self._hooks:
             h.remove()
         self._hooks.clear()
+        self._packed_budget.entries.clear()
+        self._packed_budget.used = 0
+        self._r3_slots = _stream.LayerSlots()
         self._inflight.clear()
         for fut in self._disk_inflight.values():
             fut.cancel()
@@ -404,6 +420,8 @@ class MoEExpertCache:
         reserve_vram_gb: float = 2.0,
         reserve_ram_gb: float = 4.0,
         slab_dir: str | Path | None = None,
+        one_way_experts: bool = False,
+        prefetch_experts: bool = False,
     ) -> None:
         self.device = torch.device(device if torch.cuda.is_available() else "cpu")
         eff_vram_gb = float(max_vram_gb)
@@ -427,6 +445,10 @@ class MoEExpertCache:
         self._gpu_cache: "OrderedDict[Tuple[int, int], Tuple[nn.Module, int]]" = OrderedDict()
         self._used_bytes = 0
         self._ram_used_bytes = 0
+        self._one_way = (one_way_experts or prefetch_experts) and self.device.type == "cuda"
+        self._masters: Dict[Tuple[int, int], _stream.ExpertMaster] = {}
+        self._master_bytes: Dict[Tuple[int, int], int] = {}
+        self._expert_stream = torch.cuda.Stream(device=self.device) if prefetch_experts and self._one_way else None
         self.hits = 0
         self.misses = 0
         self.disk_loads = 0
@@ -456,6 +478,12 @@ class MoEExpertCache:
                             b.data = b.data.pin_memory()
                         except Exception:
                             pass
+            if self._one_way:
+                if any(m.training for m in expert_module.modules()):
+                    raise ValueError("one-way experts require eval mode and immutable weights/buffers")
+                key = (layer_idx, expert_idx)
+                self._masters[key] = _stream.ExpertMaster(expert_module)
+                self._master_bytes[key] = sz
             self._cpu_experts[(layer_idx, expert_idx)] = expert_module
             self._ram_used_bytes += sz
         else:
@@ -497,7 +525,10 @@ class MoEExpertCache:
                 elif leaf in obj._buffers:
                     obj._buffers[leaf] = empty
         else:
-            old_mod.to("cpu")
+            if key in self._masters:
+                self._masters[key].restore()
+            else:
+                old_mod.to("cpu")
 
     def get_expert(self, layer_idx: int, expert_idx: int) -> nn.Module:
         key = (layer_idx, expert_idx)
@@ -531,7 +562,10 @@ class MoEExpertCache:
             self._used_bytes -= old_sz
             self.evictions += 1
 
-        mod.to(self.device, non_blocking=(self.device.type == "cuda"))
+        if key in self._masters:
+            self._masters[key].stage(self.device)
+        else:
+            mod.to(self.device, non_blocking=(self.device.type == "cuda"))
         self._gpu_cache[key] = (mod, sz)
         self._used_bytes += sz
         return mod
@@ -551,18 +585,26 @@ class MoEExpertCache:
         flat_w = topk_weights.reshape(-1, topk_weights.shape[-1])
 
         unique_experts = torch.unique(flat_idx).tolist()
-        for e_id in unique_experts:
+        for e_id, expert in _stream.routed(self, layer_idx, unique_experts):
             mask = flat_idx == e_id
             tok_pos, slot_pos = torch.where(mask)
             if tok_pos.numel() == 0:
                 continue
-            expert = self.get_expert(layer_idx, int(e_id))
             ex_out = expert(flat_x[tok_pos])
             w = flat_w[tok_pos, slot_pos].unsqueeze(-1).to(ex_out.dtype)
             flat_out.index_add_(0, tok_pos, ex_out * w)
         return out
 
     def close(self) -> None:
+        if self._expert_stream is not None:
+            self._expert_stream.synchronize()
+        for key, (mod, _) in list(self._gpu_cache.items()):
+            if key in self._masters:
+                self._evict_expert(key, mod)
+        self._gpu_cache.clear()
+        self._used_bytes = 0
+        self._masters.clear()
+        self._master_bytes.clear()
         if self._temp_slab_dir is not None:
             try:
                 self._temp_slab_dir.cleanup()
@@ -705,6 +747,17 @@ class SpeculativeDecoder:
         while cur.shape[-1] < target_len:
             cur = self.step(cur)
         return cur[:, :target_len]
+
+    def generate_cached(
+        self,
+        input_ids: torch.Tensor,
+        *,
+        target: Any,
+        draft: Any,
+        max_new_tokens: int = 32,
+    ) -> torch.Tensor:
+        """Fresh incremental KV session; old logits callbacks remain supported by generate()."""
+        return _kv.generate_cached(self, input_ids, max_new_tokens, target, draft)
 
 
 def estimate_giant_model_plan(

@@ -82,6 +82,7 @@ class NexusMemory:
         evidence_max_bytes: int = 32 * 1024 * 1024,
         evidence_max_sentences: int = 100000,
         hot_memory_limit: int = 32,
+        vector_block_rows: int = 0,
     ):
         self.components = components or ComponentFactories()
         if chunk_chars < 1 or not 0 <= chunk_overlap < chunk_chars or max_context_chars < 1:
@@ -137,6 +138,7 @@ class NexusMemory:
                 top_k=top_k,
                 min_score=min_score,
                 sqlite_compression=vector_sqlite_compression,
+                vector_block_rows=vector_block_rows,
             ),
             embedder=EmbedderConfig(
                 provider=embed_provider,
@@ -531,6 +533,7 @@ class NexusMemory:
         fast_exact_reply: bool | None = None,
         use_cache: bool | None = None,
         enable_cold_fallback: bool = True,
+        cold_retry_policy: str = "allow",
         on_event: Callable[[ThinkingEvent], None] | None = None,
         on_think: Callable[[str], None] | None = None,
         on_token: Callable[[str], None] | None = None,
@@ -548,6 +551,7 @@ class NexusMemory:
             fast_exact_reply=fast_exact_reply,
             use_cache=use_cache,
             enable_cold_fallback=enable_cold_fallback,
+            cold_retry_policy=cold_retry_policy,
             on_event=on_event,
             on_think=on_think,
             on_token=on_token,

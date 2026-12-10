@@ -11,6 +11,7 @@ import sqlite3
 from threading import RLock
 from typing import Any, Sequence
 
+from . import _round3_cold as _r3
 from .._sqlite import close_sqlite_conn, configure_sqlite_conn
 from ..memory_core.language import terms as _lang_terms
 from .working_memory import extract_entities
@@ -300,18 +301,7 @@ class HotColdContextManager:
         self._probe_cache.clear()
         self._cold_count = 0
 
-        for ch, tok_json in self._conn.execute(
-            "SELECT content_hash, tokens_json FROM cold_records WHERE namespace = ?",
-            (self.namespace,),
-        ):
-            self._cold_hashes.add(ch)
-            self._cold_count += 1
-            try:
-                toks = json.loads(tok_json)
-            except ValueError:
-                toks = []
-            for tok in set(toks):
-                self._df[str(tok)] += 1
+        _r3.hydrate_stats(self)
 
         # Backfill inverted/FTS5 indexes transparently if opening a pre-index archive.
         if self._cold_count > 0:
@@ -430,64 +420,7 @@ class HotColdContextManager:
         rev: int = 0,
     ) -> int:
         """Batch-archive ``(text, source, doc_id)`` records into Cold Storage in a single transaction."""
-        if not items:
-            return 0
-        rows_to_insert: list[tuple[Any, ...]] = []
-        idx_meta: list[tuple[list[str], str]] = []
-        new_toks: list[str] = []
-        with self._lock:
-            for raw_text, src, doc_id in items:
-                cleaned = (raw_text or "").strip()
-                if not cleaned:
-                    continue
-                ch = self._hash(cleaned)
-                if ch in self._cold_hashes:
-                    continue
-                self._cold_hashes.add(ch)
-                entities = extract_entities(cleaned, max_items=12)
-                tok_set = sorted(set(_lang_terms(cleaned)))
-                new_toks.extend(tok_set)
-                rows_to_insert.append((
-                    self.namespace,
-                    ch,
-                    src or "turn",
-                    doc_id or "",
-                    cleaned,
-                    json.dumps(entities, ensure_ascii=False),
-                    json.dumps(tok_set, ensure_ascii=False),
-                    int(rev),
-                ))
-                idx_meta.append((_extract_index_terms(cleaned, tok_set, entities), cleaned))
-            if not rows_to_insert:
-                return 0
-            posting_rows: list[tuple[str, str, int]] = []
-            fts_rows: list[tuple[int, str]] = []
-            for row, (idx_terms, cleaned) in zip(rows_to_insert, idx_meta):
-                cur = self._conn.execute(
-                    "INSERT INTO cold_records "
-                    "(namespace, content_hash, source, doc_id, text, entities_json, tokens_json, created_rev) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    row,
-                )
-                rid = int(cur.lastrowid)
-                for term in idx_terms:
-                    posting_rows.append((self.namespace, term, rid))
-                if self._has_fts5:
-                    fts_rows.append((rid, cleaned))
-            if posting_rows:
-                self._conn.executemany(
-                    "INSERT OR IGNORE INTO cold_postings (namespace, term, record_id) VALUES (?, ?, ?)",
-                    posting_rows,
-                )
-            if self._has_fts5 and fts_rows:
-                self._conn.executemany("INSERT INTO cold_fts(rowid, text) VALUES (?, ?)", fts_rows)
-            self._conn.commit()
-            self._cold_count += len(rows_to_insert)
-            self._archive_rev += 1
-            self._probe_cache.clear()
-            for tok in new_toks:
-                self._df[tok] += 1
-            return len(rows_to_insert)
+        return _r3.batch_archive(self, items, rev, extract_entities, _lang_terms, _extract_index_terms)
 
     def promote_to_hot(
         self,
@@ -677,20 +610,22 @@ class HotColdContextManager:
         sql_limit = max(candidate_cap * 2, 64)
         for i in range(0, len(term_items), 150):
             chunk = term_items[i : i + 150]
-            values_sql = ",".join("(?,?)" for _ in chunk)
-            params: list[Any] = []
-            for term, weight in chunk:
-                params.append(term)
-                params.append(weight)
-            params.append(self.namespace)
-            params.append(sql_limit)
-            rows = self._conn.execute(
-                f"WITH q(term, w) AS (VALUES {values_sql}) "
-                "SELECT p.record_id, SUM(q.w) AS s, COUNT(*) AS h "
-                "FROM q JOIN cold_postings p ON p.namespace = ? AND p.term = q.term "
-                "GROUP BY p.record_id ORDER BY s DESC, h DESC, p.record_id DESC LIMIT ?",
-                params,
-            ).fetchall()
+            rows = _r3.exact_shortcut(self._conn, self.namespace, chunk, sql_limit, self._df, self._cold_count)
+            if rows is None:
+                values_sql = ",".join("(?,?)" for _ in chunk)
+                params: list[Any] = []
+                for term, weight in chunk:
+                    params.append(term)
+                    params.append(weight)
+                params.append(self.namespace)
+                params.append(sql_limit)
+                rows = self._conn.execute(
+                    f"WITH q(term, w) AS (VALUES {values_sql}) "
+                    "SELECT p.record_id, SUM(q.w) AS s, COUNT(*) AS h "
+                    "FROM q JOIN cold_postings p ON p.namespace = ? AND p.term = q.term "
+                    "GROUP BY p.record_id ORDER BY s DESC, h DESC, p.record_id DESC LIMIT ?",
+                    params,
+                ).fetchall()
             for rid, score_sum, hit_cnt in rows:
                 rid_i = int(rid)
                 cand_scores[rid_i] = cand_scores.get(rid_i, 0.0) + float(score_sum)

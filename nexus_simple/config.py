@@ -32,6 +32,7 @@ class RetrievalSettings:
     embed_dim: int = 384
     min_score: float = 0.35
     top_k: int = 3
+    vector_block_rows: int = 0
 
     def __post_init__(self):
         if min(self.embed_dim, self.top_k) < 1 or not 0 <= self.min_score <= 1:
