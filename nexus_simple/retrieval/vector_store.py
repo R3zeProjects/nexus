@@ -2,8 +2,9 @@
 from __future__ import annotations
 from array import array
 from collections import OrderedDict
-import sqlite3
 from dataclasses import dataclass
+import math
+import sqlite3
 from .._sqlite import close_sqlite_conn, configure_sqlite_conn
 from ..contracts import VectorRecord
 from .embeddings import (EmbedderConfig, BaseEmbedder, OpenAIHTTPEmbedder,
@@ -133,62 +134,137 @@ class VectorMemoryIndex:
             self._qcache.popitem(last=False)
         return packed_qv
 
-    def add_many(self, items: list[tuple[int, str, str]], batch_size: int = 32):
-        if not items:
-            return
-        vecs: list[list[float] | array] = []
+    def _vector_dim(self) -> int | None:
+        if self._mat is not None:
+            return int(self._mat.shape[1])
+        if self._faiss_index is not None:
+            return int(self._faiss_index.d)
+        for _, _, _, vec in self._items:
+            if vec is not None:
+                return len(vec)
+        return None
+
+    def _prepare_add(self, items: list[tuple[int, str, str]], batch_size: int = 32):
+        """Validate every embedding batch and build identical normalized FP32/blob buffers before mutating state."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be >= 1")
+        expected_dim = self._vector_dim()
+        prepared_vecs = []
+        kind = "f" if _np is not None else "d"
         for i in range(0, len(items), batch_size):
-            batch_texts = [t[:2000] for _, _, t in items[i : i + batch_size]]
+            chunk = items[i : i + batch_size]
+            batch_texts = [t[:2000] for _, _, t in chunk]
             batch = self.embedder.embed(batch_texts)
-            if self.db_cfg.backend == "faiss":
-                vecs.extend(batch)
+            if batch is None or len(batch) != len(chunk):
+                got = 0 if batch is None else len(batch)
+                raise ValueError(f"Embedder batch count mismatch: expected {len(chunk)}, got {got}")
+            for raw_vec in batch:
+                vals = [float(x) for x in raw_vec]
+                if not vals:
+                    raise ValueError("Embedder returned an empty vector")
+                if not all(math.isfinite(x) for x in vals):
+                    raise ValueError("Embedder returned non-finite vector values")
+                dim = len(vals)
+                if expected_dim is None:
+                    expected_dim = dim
+                elif dim != expected_dim:
+                    raise ValueError(f"Embedding dimension mismatch: expected {expected_dim}, got {dim}")
+                if self.db_cfg.normalize_vectors:
+                    vals = _l2_normalize_vec(vals)
+                if _np is not None:
+                    # Quantize once to FP32 so memory, sqlite BLOB, FAISS, and compact() share exact values.
+                    vec_arr = array("f", _np.asarray(vals, dtype=_np.float32).tolist())
+                else:
+                    vec_arr = array(kind, vals)
+                prepared_vecs.append(vec_arr)
+
+        sql_rows = []
+        new_items: list[tuple[int, str, str, array]] = []
+        new_vecs_for_mat: list[list[float]] = []
+        for (tid, src, txt), vec_arr in zip(items, prepared_vecs):
+            new_items.append((tid, src, txt, vec_arr))
+            as_list = list(vec_arr)
+            new_vecs_for_mat.append(as_list)
+            if self.conn is not None:
+                blob = vec_arr.tobytes() if vec_arr.typecode == "f" else array("f", vec_arr).tobytes()
+                sql_rows.append((tid, src, txt, _encode_sqlite_blob(blob, self.db_cfg.sqlite_compression)))
+
+        mat_chunk = _np.asarray(new_vecs_for_mat, dtype=_np.float32) if (_np is not None and new_vecs_for_mat) else None
+        return {"items": new_items, "sql_rows": sql_rows, "mat_chunk": mat_chunk}
+
+    def _commit_prepared(self, prepared) -> None:
+        """Persist externally (SQLite/FAISS) first, then publish RAM mutations atomically."""
+        new_items = prepared["items"]
+        if not new_items:
+            return
+        sql_rows = prepared["sql_rows"]
+        mat_chunk = prepared["mat_chunk"]
+
+        if self.conn is not None:
+            try:
+                self.conn.executemany("INSERT OR REPLACE INTO vec_turns VALUES (?,?,?,?)", sql_rows)
+                self.conn.commit()
+            except BaseException:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+                raise
+        elif self.db_cfg.backend == "faiss":
+            import faiss
+            if mat_chunk is None:
+                raise RuntimeError("NumPy is required for FAISS backend")
+            if self._faiss_index is None:
+                idx = faiss.IndexFlatIP(mat_chunk.shape[1])
+                idx.add(mat_chunk)
+                self._faiss_index = idx
             else:
-                # NumPy scores in FP32; the Python fallback uses binary64.
-                kind = "f" if _np is not None else "d"
-                vecs.extend(array(kind, v) for v in batch)
-        rows = []
-        new_vecs_for_mat = []
-        for (tid, src, txt), v in zip(items, vecs):
-            if self.db_cfg.normalize_vectors:
-                v_norm = _l2_normalize_vec(list(v))
-                v = array("f" if _np is not None else "d", v_norm) if self.db_cfg.backend != "faiss" else v_norm
+                self._faiss_index.add(mat_chunk)
+
+        if _np is not None and self._mat is not None and mat_chunk is not None:
+            self._mat = _np.vstack((self._mat, mat_chunk))
+
+        store_vec = self.db_cfg.backend == "faiss" or self._mat is None
+        for tid, src, txt, vec_arr in new_items:
             old_idx = self._row_by_tid.get(tid)
             if old_idx is not None:
                 self._tombstone_rows.add(old_idx)
             self._tombstones.discard(tid)
             self._row_by_tid[tid] = len(self._items)
-            self._items.append((tid, src, txt, v))
-            new_vecs_for_mat.append(v)
-            if self.conn is not None:
-                blob = v.tobytes() if isinstance(v, array) and v.typecode == "f" else array("f", v).tobytes()
-                rows.append((tid, src, txt, _encode_sqlite_blob(blob, self.db_cfg.sqlite_compression)))
-        if _np is not None and self._mat is not None and new_vecs_for_mat:
-            chunk = _np.asarray(new_vecs_for_mat, dtype=_np.float32)
-            self._mat = _np.vstack((self._mat, chunk))
-        if self.conn is not None:
-            self.conn.executemany("INSERT OR REPLACE INTO vec_turns VALUES (?,?,?,?)", rows)
-            self.conn.commit()
-        elif self.db_cfg.backend == "faiss":
-            import faiss
-            mat = _np.array(vecs, dtype="float32")
-            if self._faiss_index is None:
-                self._faiss_index = faiss.IndexFlatIP(mat.shape[1])
-            self._faiss_index.add(mat)
+            self._items.append((tid, src, txt, vec_arr if store_vec else None))
+
+    def add_many(self, items: list[tuple[int, str, str]], batch_size: int = 32):
+        if not items:
+            return
+        prepared = self._prepare_add(items, batch_size=batch_size)
+        self._commit_prepared(prepared)
 
     def delete_turns(self, turn_ids) -> int:
-        """Tombstone turns in memory and delete them from SQLite without rebuilding the index."""
-        to_delete = [tid for tid in turn_ids if tid in self._row_by_tid and tid not in self._tombstones]
+        """Delete turns transactionally in SQLite before tombstoning RAM state."""
+        to_delete: list[int] = []
+        seen_ids: set[int] = set()
+        for tid in turn_ids:
+            if tid in self._row_by_tid and tid not in self._tombstones and tid not in seen_ids:
+                seen_ids.add(tid)
+                to_delete.append(tid)
         if not to_delete:
             return 0
+        if self.conn is not None:
+            try:
+                for i in range(0, len(to_delete), 500):
+                    chunk = to_delete[i : i + 500]
+                    placeholders = ",".join("?" * len(chunk))
+                    self.conn.execute(f"DELETE FROM vec_turns WHERE turn_id IN ({placeholders})", chunk)
+                self.conn.commit()
+            except BaseException:
+                try:
+                    self.conn.rollback()
+                except Exception:
+                    pass
+                raise
         for tid in to_delete:
             self._tombstones.add(tid)
             self._tombstone_rows.add(self._row_by_tid[tid])
-        if self.conn is not None:
-            for i in range(0, len(to_delete), 500):
-                chunk = to_delete[i : i + 500]
-                placeholders = ",".join("?" * len(chunk))
-                self.conn.execute(f"DELETE FROM vec_turns WHERE turn_id IN ({placeholders})", chunk)
-            self.conn.commit()
         return len(to_delete)
 
     def compact(self) -> int:

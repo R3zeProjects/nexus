@@ -139,8 +139,26 @@ class SVYAZContextController:
         step_bpcn: bool = True,
     ) -> str:
         with self._lock:
-            self.turn_count += 1
-            src = f"turn_{self.turn_count}"
+            prepare_add = getattr(self.vec_db, "_prepare_add", None) if self.vec_db is not None else None
+            commit_prepared = getattr(self.vec_db, "_commit_prepared", None) if self.vec_db is not None else None
+            pending_statuses = getattr(self, "_pending_statuses", None)
+            if pending_statuses is None:
+                pending_statuses = {}
+                self._pending_statuses = pending_statuses
+
+            if flush_vectors and self.vec_db is not None and self._pending_vec:
+                for ptid, _, ptext in self._pending_vec:
+                    if ptext == text:
+                        self.flush_vectors()
+                        return pending_statuses.pop(ptid, "written")
+
+            next_tid = self.turn_count + 1
+            src = f"turn_{next_tid}"
+            prepared = None
+            if flush_vectors and self.vec_db is not None and prepare_add is not None and commit_prepared is not None:
+                prepared = prepare_add([*self._pending_vec, (next_tid, src, text)])
+
+            self.turn_count = next_tid
             self.svyaz.add_document(src, text)
             res = self.svyaz.process(text, mode="controlled", trusted=trusted, allow_update=allow_update)
             if res.status == "written" and res.fact is not None:
@@ -148,13 +166,49 @@ class SVYAZContextController:
             if step_bpcn and self.bpcn is not None:
                 self.bpcn.step(text, write=(res.status == "written"))
             if self.vec_db is not None:
-                self._pending_vec.append((self.turn_count, src, text))
-                if flush_vectors:
-                    self.flush_vectors()
+                if prepared is not None and commit_prepared is not None:
+                    try:
+                        commit_prepared(prepared)
+                    except Exception:
+                        self._pending_vec.append((next_tid, src, text))
+                        pending_statuses[next_tid] = res.status
+                        raise
+                    self._pending_vec.clear()
+                    pending_statuses.clear()
+                else:
+                    self._pending_vec.append((next_tid, src, text))
+                    pending_statuses[next_tid] = res.status
+                    if flush_vectors:
+                        self.flush_vectors()
             return res.status
 
     def ingest_many(self, texts: list[str], trusted: bool = True, allow_update: bool = True) -> list[str]:
         with self._lock:
+            if not texts:
+                return []
+            prepare_add = getattr(self.vec_db, "_prepare_add", None) if self.vec_db is not None else None
+            commit_prepared = getattr(self.vec_db, "_commit_prepared", None) if self.vec_db is not None else None
+            pending_statuses = getattr(self, "_pending_statuses", None)
+            if pending_statuses is None:
+                pending_statuses = {}
+                self._pending_statuses = pending_statuses
+
+            if self.vec_db is not None and self._pending_vec:
+                pending_texts = [t for _, _, t in self._pending_vec]
+                if len(pending_texts) >= len(texts) and pending_texts[-len(texts):] == list(texts):
+                    pending_tail = self._pending_vec[-len(texts):]
+                    recovered = [pending_statuses.get(tid, "written") for tid, _, _ in pending_tail]
+                    self.flush_vectors()
+                    return recovered
+
+            planned_vec = [
+                (self.turn_count + 1 + idx, f"turn_{self.turn_count + 1 + idx}", text)
+                for idx, text in enumerate(texts)
+            ]
+            prepared = None
+            if self.vec_db is not None and prepare_add is not None and commit_prepared is not None:
+                prepared = prepare_add([*self._pending_vec, *planned_vec])
+
             step_many = getattr(self.bpcn, "step_many", None) if self.bpcn is not None else None
             if step_many is None:
                 statuses = [
@@ -169,7 +223,17 @@ class SVYAZContextController:
                     statuses.append(st)
                     bpcn_batch.append((t, st == "written"))
                 step_many(bpcn_batch)
-            self.flush_vectors()
+
+            if self.vec_db is not None:
+                if prepared is not None and commit_prepared is not None:
+                    try:
+                        commit_prepared(prepared)
+                    except Exception:
+                        raise
+                    self._pending_vec.clear()
+                    pending_statuses.clear()
+                else:
+                    self.flush_vectors()
             return statuses
 
     def flush_vectors(self):
@@ -177,6 +241,9 @@ class SVYAZContextController:
             if self.vec_db is not None and self._pending_vec:
                 self.vec_db.add_many(self._pending_vec)
                 self._pending_vec.clear()
+                pending_statuses = getattr(self, "_pending_statuses", None)
+                if pending_statuses is not None:
+                    pending_statuses.clear()
 
     def compact(self) -> dict[str, int]:
         """Physically purge tombstoned entries from vector and evidence indexes."""

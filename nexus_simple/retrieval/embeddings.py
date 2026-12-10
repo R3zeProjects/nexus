@@ -45,7 +45,36 @@ class OpenAIHTTPEmbedder:
         req = urllib.request.Request(self.cfg.endpoint_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return [_normalize_vec(item["embedding"]) for item in sorted(data["data"], key=lambda x: x["index"])]
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ValueError("Malformed embeddings HTTP response: missing 'data' list")
+        items = data["data"]
+        if len(items) != len(texts):
+            raise ValueError(f"Embeddings count mismatch: expected {len(texts)}, got {len(items)}")
+        by_idx: dict[int, list[float]] = {}
+        expected_dim: int | None = None
+        for item in items:
+            if not isinstance(item, dict) or "index" not in item or "embedding" not in item:
+                raise ValueError("Malformed embedding entry in HTTP response")
+            idx = item["index"]
+            if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < len(texts)):
+                raise ValueError(f"Invalid embedding index {idx!r} for batch size {len(texts)}")
+            if idx in by_idx:
+                raise ValueError(f"Duplicate embedding index {idx} in HTTP response")
+            raw_vec = item["embedding"]
+            if not isinstance(raw_vec, list) or not raw_vec:
+                raise ValueError(f"Invalid embedding vector at index {idx}")
+            if expected_dim is None:
+                expected_dim = len(raw_vec)
+            elif len(raw_vec) != expected_dim:
+                raise ValueError(f"Inconsistent embedding dimension at index {idx}: expected {expected_dim}, got {len(raw_vec)}")
+            vec: list[float] = []
+            for val in raw_vec:
+                fv = float(val)
+                if not math.isfinite(fv):
+                    raise ValueError(f"Non-finite value in embedding at index {idx}")
+                vec.append(fv)
+            by_idx[idx] = _normalize_vec(vec)
+        return [by_idx[i] for i in range(len(texts))]
 
 
 class SentenceTransformersEmbedder:

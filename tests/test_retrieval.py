@@ -66,6 +66,217 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(idx.search('reactor alpha', 1)[0].turn_id, 1)
         idx.close()
 
+    def test_http_embedder_validates_batch_indices_dim_and_finiteness(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from nexus_simple.retrieval.embeddings import OpenAIHTTPEmbedder
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode('utf-8')
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        emb = OpenAIHTTPEmbedder(EmbedderConfig(provider='openai_http', endpoint_url='http://localhost:9999/v1/embeddings', dim=2))
+
+        with patch('urllib.request.urlopen', return_value=_FakeResp({
+            'data': [
+                {'index': 1, 'embedding': [0.0, 2.0]},
+                {'index': 0, 'embedding': [3.0, 0.0]},
+            ]
+        })):
+            vecs = emb.embed(['first', 'second'])
+        self.assertAlmostEqual(vecs[0][0], 1.0, places=5)
+        self.assertAlmostEqual(vecs[1][1], 1.0, places=5)
+
+        bad_payloads = [
+            {'data': [{'index': 0, 'embedding': [1.0, 0.0]}]},
+            {'data': [{'index': 0, 'embedding': [1.0, 0.0]}, {'index': 0, 'embedding': [0.0, 1.0]}]},
+            {'data': [{'index': 0, 'embedding': [1.0, 0.0]}, {'index': 2, 'embedding': [0.0, 1.0]}]},
+            {'data': [{'index': 0, 'embedding': [1.0, 0.0]}, {'index': 1, 'embedding': [0.0, 1.0, 2.0]}]},
+            {'data': [{'index': 0, 'embedding': [float('nan'), 0.0]}, {'index': 1, 'embedding': [0.0, 1.0]}]},
+        ]
+        for payload in bad_payloads:
+            with patch('urllib.request.urlopen', return_value=_FakeResp(payload)):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    emb.embed(['a', 'b'])
+
+    def test_add_many_and_delete_turns_atomic_on_partial_batch_and_commit_error(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from nexus_simple.retrieval.embeddings import BaseEmbedder
+
+        class _PartialSecondBatchEmbedder(BaseEmbedder):
+            def __init__(self):
+                self.fail_on_b = True
+
+            def embed(self, texts):
+                if self.fail_on_b and any(t.startswith('fail_b') for t in texts):
+                    return [[1.0, 0.0, 0.0]]
+                return [[1.0, float(i + 1), 0.0] for i, _ in enumerate(texts)]
+
+        class _FailCommitConn:
+            def __init__(self, real_conn):
+                self._real = real_conn
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+            def commit(self):
+                raise sqlite3.OperationalError('injected commit failure')
+
+        with tempfile.TemporaryDirectory() as folder:
+            db_path = str(Path(folder) / 'vec.db')
+            emb = _PartialSecondBatchEmbedder()
+            idx = VectorMemoryIndex(
+                VectorDBConfig(backend='sqlite', db_path=db_path),
+                EmbedderConfig(dim=3),
+                embedder=emb,
+            )
+            real_conn = idx.conn
+            try:
+                idx.add_many([(1, 's', 'initial keep')])
+                baseline_ids = [r.turn_id for r in idx.records()]
+                self.assertEqual(baseline_ids, [1])
+
+                with self.assertRaises(ValueError):
+                    idx.add_many(
+                        [(2, 's', 'good_a'), (3, 's', 'good_b'), (4, 's', 'fail_b1'), (5, 's', 'fail_b2')],
+                        batch_size=2,
+                    )
+                self.assertEqual([r.turn_id for r in idx.records()], [1])
+                self.assertEqual([h.turn_id for h in idx.search('initial keep', 5)], [1])
+
+                idx.conn = _FailCommitConn(real_conn)
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'injected commit failure'):
+                    idx.add_many([(2, 's', 'should_rollback')])
+                self.assertEqual([r.turn_id for r in idx.records()], [1])
+                self.assertEqual([h.turn_id for h in idx.search('initial keep', 5)], [1])
+
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'injected commit failure'):
+                    idx.delete_turns([1])
+                self.assertEqual([r.turn_id for r in idx.records()], [1])
+                self.assertEqual([h.turn_id for h in idx.search('initial keep', 5)], [1])
+            finally:
+                idx.conn = real_conn
+                idx.close()
+
+            reopened = VectorMemoryIndex(
+                VectorDBConfig(backend='sqlite', db_path=db_path),
+                EmbedderConfig(dim=3),
+                embedder=emb,
+            )
+            try:
+                self.assertEqual([r.turn_id for r in reopened.records()], [1])
+                self.assertEqual([h.turn_id for h in reopened.search('initial keep', 5)], [1])
+            finally:
+                reopened.close()
+
+    def _make_unnormalized_embedder(self):
+        from nexus_simple.retrieval.embeddings import BaseEmbedder
+
+        fixed = {
+            'alpha': [100.0, 0.0, 0.0],
+            'beta': [0.6, 0.8, 0.0],
+            'gamma': [3.0, 0.0, 4.0],
+            'delta': [0.0, 10.0, 0.0],
+            'query': [0.4, 2.0, 0.0],
+        }
+
+        class _FixedUnnormEmbedder(BaseEmbedder):
+            def embed(self, texts):
+                return [list(fixed[t]) for t in texts]
+
+        return _FixedUnnormEmbedder()
+
+    def test_memory_and_sqlite_parity_unnormalized_vectors_and_compact(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            mem_idx = VectorMemoryIndex(
+                VectorDBConfig(backend='memory', normalize_vectors=True),
+                EmbedderConfig(dim=3),
+                embedder=self._make_unnormalized_embedder(),
+            )
+            sql_idx = VectorMemoryIndex(
+                VectorDBConfig(backend='sqlite', db_path=str(Path(folder) / 'p.db'), normalize_vectors=True),
+                EmbedderConfig(dim=3),
+                embedder=self._make_unnormalized_embedder(),
+            )
+            try:
+                items = [(1, 's', 'alpha'), (2, 's', 'beta'), (3, 's', 'gamma'), (4, 's', 'delta')]
+                mem_idx.add_many(items)
+                sql_idx.add_many(items)
+                mem_hits = mem_idx.search('query', 4)
+                sql_hits = sql_idx.search('query', 4)
+                self.assertEqual([h.turn_id for h in mem_hits], [4, 2, 1, 3])
+                self.assertEqual([h.turn_id for h in sql_hits], [h.turn_id for h in mem_hits])
+                for mh, sh in zip(mem_hits, sql_hits):
+                    self.assertAlmostEqual(mh.score, sh.score, places=5)
+
+                mem_idx.delete_turns([3])
+                sql_idx.delete_turns([3])
+                mem_idx.compact()
+                sql_idx.compact()
+                mem_after = mem_idx.search('query', 3)
+                sql_after = sql_idx.search('query', 3)
+                self.assertEqual([h.turn_id for h in mem_after], [4, 2, 1])
+                self.assertEqual([h.turn_id for h in sql_after], [4, 2, 1])
+                for mh, sh in zip(mem_after, sql_after):
+                    self.assertAlmostEqual(mh.score, sh.score, places=5)
+            finally:
+                mem_idx.close()
+                sql_idx.close()
+
+    def test_faiss_parity_unnormalized_vectors_and_compact(self):
+        try:
+            import faiss  # noqa: F401
+        except ImportError:
+            self.skipTest('FAISS optional')
+
+        mem_idx = VectorMemoryIndex(
+            VectorDBConfig(backend='memory', normalize_vectors=True),
+            EmbedderConfig(dim=3),
+            embedder=self._make_unnormalized_embedder(),
+        )
+        faiss_idx = VectorMemoryIndex(
+            VectorDBConfig(backend='faiss', normalize_vectors=True),
+            EmbedderConfig(dim=3),
+            embedder=self._make_unnormalized_embedder(),
+        )
+        try:
+            items = [(1, 's', 'alpha'), (2, 's', 'beta'), (3, 's', 'gamma'), (4, 's', 'delta')]
+            mem_idx.add_many(items)
+            faiss_idx.add_many(items)
+            mem_hits = mem_idx.search('query', 4)
+            faiss_hits = faiss_idx.search('query', 4)
+            self.assertEqual([h.turn_id for h in faiss_hits], [h.turn_id for h in mem_hits])
+            for mh, fh in zip(mem_hits, faiss_hits):
+                self.assertAlmostEqual(mh.score, fh.score, places=5)
+
+            mem_idx.delete_turns([3])
+            faiss_idx.delete_turns([3])
+            mem_idx.compact()
+            faiss_idx.compact()
+            mem_after = mem_idx.search('query', 3)
+            faiss_after = faiss_idx.search('query', 3)
+            self.assertEqual([h.turn_id for h in faiss_after], [4, 2, 1])
+            for mh, fh in zip(mem_after, faiss_after):
+                self.assertAlmostEqual(mh.score, fh.score, places=5)
+        finally:
+            mem_idx.close()
+            faiss_idx.close()
+
 
 if __name__ == '__main__':
     unittest.main()

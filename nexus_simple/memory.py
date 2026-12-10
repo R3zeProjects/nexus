@@ -14,6 +14,9 @@ from .context.pipeline import ContextPipeline
 from .context.tiered_store import HotColdContextManager
 from .context.working_memory import WorkingMemory
 from .memory_core.controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
+from .memory_core.language import canonical as _canonical_proposal
+from .memory_core.patterns import controlled_pattern as _controlled_pattern
+from .memory_core.store import normalize as _normalize_key
 from .media.runner import MediaRunner
 from .retrieval.vector_store import EmbedderConfig, VectorDBConfig
 from .runtimes.agent_modes import AgentRunner, ToolRegistry
@@ -208,67 +211,125 @@ class NexusMemory:
     def invalidate_cache(self) -> None:
         self.qa.invalidate_cache()
 
+    @staticmethod
+    def _text_hash(text: str) -> str:
+        return hashlib.blake2b(text.strip().encode("utf-8"), digest_size=16).hexdigest()
+
+    @staticmethod
+    def _parse_fact_write(text: str):
+        prop = _canonical_proposal(text)
+        if prop is None:
+            prop = _controlled_pattern(text)
+        if prop is not None and prop.intent == "write":
+            return prop
+        return None
+
+    def _has_pending_text(self, text: str) -> bool:
+        pending = getattr(self.ctrl, "_pending_vec", None)
+        if not pending:
+            return False
+        return any(ptext == text for _, _, ptext in pending)
+
     def _restore_records(self) -> None:
         for record in self.ctrl.restore_records():
-            self._seen_hashes.add(hashlib.blake2b(record.text.strip().encode("utf-8"), digest_size=16).hexdigest())
+            if self._parse_fact_write(record.text) is not None:
+                continue
+            self._seen_hashes.add(self._text_hash(record.text))
 
-    def _is_dup(self, text: str) -> bool:
+    def _is_dup(
+        self,
+        text: str,
+        *,
+        mark: bool = True,
+        staged_facts: dict[tuple[str, str], str] | None = None,
+        staged_hashes: set[str] | None = None,
+    ) -> bool:
         if not self.dedup:
             return False
-        h = hashlib.blake2b(text.strip().encode("utf-8"), digest_size=16).hexdigest()
+        prop = self._parse_fact_write(text)
         with self._lock:
-            if h in self._seen_hashes:
+            if self._has_pending_text(text):
+                return False
+            if prop is not None:
+                fact_key = (_normalize_key(prop.entity), _normalize_key(prop.relation))
+                if staged_facts is not None and fact_key in staged_facts:
+                    cur_val = staged_facts[fact_key]
+                else:
+                    existing = self.ctrl.svyaz.session._exact(prop.entity, prop.relation)
+                    cur_val = existing.value if existing is not None else None
+                if cur_val is not None and cur_val == prop.value:
+                    self.dedup_skipped += 1
+                    return True
+                if staged_facts is not None:
+                    staged_facts[fact_key] = prop.value
+                return False
+            h = self._text_hash(text)
+            if h in self._seen_hashes or (staged_hashes is not None and h in staged_hashes):
                 self.dedup_skipped += 1
                 return True
-            self._seen_hashes.add(h)
+            if staged_hashes is not None:
+                staged_hashes.add(h)
+            if mark:
+                self._seen_hashes.add(h)
             return False
 
     def ingest(self, text: str, trusted: bool = True) -> str:
         """Ingest a turn or automatically chunk & batch-index a giant text (with Cold Archive backup)."""
-        if trusted and text and text.strip():
-            self.tiered.record_cold(text, source="ingest", rev=self.ctrl.turn_count + 1)
         parts = self.components.chunker(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
         if not parts:
             return "empty"
         if len(parts) == 1:
-            if self._is_dup(parts[0]):
+            part = parts[0]
+            if self._is_dup(part, mark=False):
                 return "dedup_skipped"
-            status = self.ctrl.ingest_turn(parts[0], trusted=trusted, allow_update=True, flush_vectors=True)
-            if trusted and len(parts[0]) <= 400:
-                self.working.touch_entities(parts[0])
+            status = self.ctrl.ingest_turn(part, trusted=trusted, allow_update=True, flush_vectors=True)
+            if self._parse_fact_write(part) is None and not self._has_pending_text(part):
+                with self._lock:
+                    self._seen_hashes.add(self._text_hash(part))
+            if trusted and text and text.strip():
+                self.tiered.record_cold(text, source="ingest", rev=self.ctrl.turn_count)
+            if trusted and len(part) <= 400:
+                self.working.touch_entities(part)
             self._bump_mutation()
             return status
         statuses = self._ingest_many_impl(parts, trusted=trusted, record_cold=False)
+        if trusted and text and text.strip():
+            self.tiered.record_cold(text, source="ingest", rev=self.ctrl.turn_count)
         return f"chunked:{len(parts)}:{statuses[-1] if statuses else 'empty'}"
 
     def ingest_document(self, doc_id: str, text: str, trusted: bool = True) -> dict:
         """Chunk, deduplicate, batch-ingest, and archive the full untruncated document into Cold Storage."""
-        if trusted and text and text.strip():
-            self.tiered.record_cold(text, source=f"doc:{doc_id}", doc_id=doc_id, rev=self.ctrl.turn_count + 1)
         parts = self.components.chunker(text, max_chars=self.chunk_chars, overlap=self.chunk_overlap)
         tagged = [f"[{doc_id}#{i+1}] {p}" for i, p in enumerate(parts)]
         statuses = self._ingest_many_impl(tagged, trusted=trusted, record_cold=False)
+        if trusted and text and text.strip():
+            self.tiered.record_cold(text, source=f"doc:{doc_id}", doc_id=doc_id, rev=self.ctrl.turn_count)
         return {"doc_id": doc_id, "chunks": len(parts), "statuses": len(statuses)}
 
     def ingest_many(self, texts: list[str], trusted: bool = True) -> list[str]:
         return self._ingest_many_impl(texts, trusted=trusted, record_cold=True)
 
     def _ingest_many_impl(self, texts: list[str], *, trusted: bool = True, record_cold: bool = True) -> list[str]:
-        if record_cold and trusted and texts:
-            self.tiered.record_cold_many(
-                [(t, f"ingest_many#{idx}", "") for idx, t in enumerate(texts, 1) if t and t.strip()],
-                rev=self.ctrl.turn_count + 1,
-            )
-        filtered = []
-        statuses = []
+        staged_facts: dict[tuple[str, str], str] = {}
+        staged_hashes: set[str] = set()
+        filtered: list[str] = []
+        statuses: list[str] = []
         for raw in texts:
             for part in self.components.chunker(raw, max_chars=self.chunk_chars, overlap=self.chunk_overlap):
-                if self._is_dup(part):
+                if self._is_dup(part, mark=False, staged_facts=staged_facts, staged_hashes=staged_hashes):
                     statuses.append("dedup_skipped")
                     continue
                 filtered.append(part)
         if filtered:
             statuses.extend(self.ctrl.ingest_many(filtered, trusted=trusted, allow_update=True))
+            if staged_hashes:
+                with self._lock:
+                    self._seen_hashes.update(staged_hashes)
+            if record_cold and trusted and texts:
+                self.tiered.record_cold_many(
+                    [(t, f"ingest_many#{idx}", "") for idx, t in enumerate(texts, 1) if t and t.strip()],
+                    rev=self.ctrl.turn_count,
+                )
             self._bump_mutation()
         return statuses
 

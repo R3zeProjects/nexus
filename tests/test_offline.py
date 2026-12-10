@@ -108,6 +108,107 @@ print('tokens=3 layers=2 vocab=10 trained_context=32 kv_bytes=64 kv_read_bytes=0
             self.assertEqual(res['strategy'], 'hierarchical_prefilter_with_memory')
             self.assertTrue(all(n <= 2500 for n in prompts))
 
+    def test_fact_revert_to_previous_value_on_off_on_and_reopen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with NexusMemory(
+                save_dir=folder,
+                embed_provider='hash_offline',
+                use_bpcn=False,
+                literal_fact_reply=True,
+            ) as mem:
+                self.assertEqual(mem.ingest('remember Reactor|status|ON'), 'written')
+                self.assertEqual(mem.ingest('remember Reactor|status|OFF'), 'written')
+                self.assertEqual(mem.ingest('remember Reactor|status|ON'), 'written')
+                self.assertEqual(mem.ask('lookup Reactor|status')['answer'], 'ON')
+                self.assertEqual(mem.ingest('remember Reactor|status|ON'), 'dedup_skipped')
+
+                statuses = mem.ingest_many([
+                    'remember Valve|state|OPEN',
+                    'remember Valve|state|CLOSED',
+                    'remember Valve|state|OPEN',
+                ])
+                self.assertEqual(statuses, ['written', 'written', 'written'])
+                self.assertEqual(mem.ask('lookup Valve|state')['answer'], 'OPEN')
+
+                self.assertNotEqual(mem.ingest('Diagnostic document chunk alpha-7'), 'dedup_skipped')
+                self.assertEqual(mem.ingest('Diagnostic document chunk alpha-7'), 'dedup_skipped')
+                self.assertEqual(mem.ingest('remember Reactor|status|OFF'), 'written')
+
+            with NexusMemory(
+                save_dir=folder,
+                embed_provider='hash_offline',
+                use_bpcn=False,
+                literal_fact_reply=True,
+            ) as mem:
+                self.assertEqual(mem.ask('lookup Reactor|status')['answer'], 'OFF')
+                self.assertEqual(mem.ingest('Diagnostic document chunk alpha-7'), 'dedup_skipped')
+                self.assertEqual(mem.ingest('remember Reactor|status|ON'), 'written')
+                self.assertEqual(mem.ask('lookup Reactor|status')['answer'], 'ON')
+
+            with NexusMemory(
+                save_dir=folder,
+                embed_provider='hash_offline',
+                use_bpcn=False,
+                literal_fact_reply=True,
+            ) as mem:
+                self.assertEqual(mem.ask('lookup Reactor|status')['answer'], 'ON')
+
+    def test_retry_after_transient_error_completes_without_extra_revision(self):
+        import sqlite3
+
+        with NexusMemory(embed_provider='hash_offline', use_bpcn=False, literal_fact_reply=True) as mem:
+            orig_prepare = mem.ctrl.vec_db._prepare_add
+            attempts = {'doc': 0, 'fact': 0}
+
+            def flaky_doc_prepare(items):
+                attempts['doc'] += 1
+                if attempts['doc'] == 1:
+                    raise RuntimeError('transient embedder error')
+                return orig_prepare(items)
+
+            with patch.object(mem.ctrl.vec_db, '_prepare_add', side_effect=flaky_doc_prepare):
+                with self.assertRaisesRegex(RuntimeError, 'transient embedder error'):
+                    mem.ingest('Transient doc chunk should not stay marked completed')
+                self.assertEqual(mem.dedup_skipped, 0)
+                status = mem.ingest('Transient doc chunk should not stay marked completed')
+                self.assertNotEqual(status, 'dedup_skipped')
+            self.assertEqual(mem.ingest('Transient doc chunk should not stay marked completed'), 'dedup_skipped')
+
+            def flaky_fact_prepare(items):
+                attempts['fact'] += 1
+                if attempts['fact'] == 1:
+                    raise RuntimeError('transient vector prepare failure')
+                return orig_prepare(items)
+
+            with patch.object(mem.ctrl.vec_db, '_prepare_add', side_effect=flaky_fact_prepare):
+                with self.assertRaisesRegex(RuntimeError, 'transient vector prepare failure'):
+                    mem.ingest('remember Pump|mode|AUTO')
+                self.assertIsNone(mem.ctrl.svyaz.session._exact('Pump', 'mode'))
+                self.assertEqual(mem.ingest('remember Pump|mode|AUTO'), 'written')
+            fact = mem.ctrl.svyaz.session._exact('Pump', 'mode')
+            self.assertIsNotNone(fact)
+            self.assertEqual(fact.value, 'AUTO')
+            rev_before_commit_fail = fact.revision
+
+            orig_commit = mem.ctrl.vec_db._commit_prepared
+            commit_calls = {'n': 0}
+
+            def flaky_commit(prepared):
+                commit_calls['n'] += 1
+                if commit_calls['n'] == 1:
+                    raise sqlite3.OperationalError('transient commit failure')
+                return orig_commit(prepared)
+
+            with patch.object(mem.ctrl.vec_db, '_commit_prepared', side_effect=flaky_commit):
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'transient commit failure'):
+                    mem.ingest('remember Turbine|mode|BOOST')
+                self.assertEqual(mem.ingest('remember Turbine|mode|BOOST'), 'written')
+            turb = mem.ctrl.svyaz.session._exact('Turbine', 'mode')
+            self.assertIsNotNone(turb)
+            self.assertEqual(turb.value, 'BOOST')
+            self.assertEqual(turb.revision, rev_before_commit_fail + 1)
+            self.assertTrue(any(r.text == 'remember Turbine|mode|BOOST' for r in mem.ctrl.vec_db.records()))
+
 
 if __name__ == '__main__':
     unittest.main()
