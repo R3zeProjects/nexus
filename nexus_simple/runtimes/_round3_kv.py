@@ -28,6 +28,12 @@ class HFCausalKV:
                 raise ValueError('unsupported legacy KV layout; supply a model-specific adapter')
             return tuple(tuple(t[:,:,:n,:] for t in layer) for layer in cache)
         if callable(getattr(cache,'crop',None)):
+            get_len = getattr(cache,'get_seq_length',None)
+            if callable(get_len):
+                drop = int(get_len()) - int(n)
+                if drop > 0:
+                    cache.crop(-drop)
+                return cache
             cache.crop(n)
             return cache
         raise ValueError('unsupported KV cache; provide an adapter with exact crop semantics')

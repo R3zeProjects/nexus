@@ -71,3 +71,38 @@ class Integration(unittest.TestCase):
                 self.assertGreater(cache.evictions,0)
             finally:cache.close()
             self.assertTrue(all(m.weight.device.type=='cpu' for m in mods))
+
+    def test_hf_dynamic_cache_negative_crop_if_installed(self):
+        try:
+            import torch
+            from transformers import LlamaConfig, LlamaForCausalLM
+        except ImportError:
+            self.skipTest('requires transformers')
+        from nexus_simple import SpeculativeDecoder
+        from nexus_simple.runtimes._round3_kv import HFCausalKV
+
+        dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+        torch.manual_seed(4)
+        cfg = LlamaConfig(
+            vocab_size=256,
+            hidden_size=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            max_position_embeddings=128,
+        )
+        t_mod = LlamaForCausalLM(cfg).to(dev).eval()
+        d_mod = LlamaForCausalLM(cfg).to(dev).eval()
+        d_mod.load_state_dict(t_mod.state_dict())
+        with torch.no_grad():
+            d_mod.model.layers[-1].mlp.down_proj.weight.add_(0.25)
+
+        prompt = torch.randint(1, 200, (1, 12), device=dev)
+        dec = SpeculativeDecoder(lambda z: t_mod(z).logits, lambda z: d_mod(z).logits, gamma=3, temperature=0.0)
+        with torch.inference_mode():
+            out_kv = dec.generate_cached(prompt, target=HFCausalKV(t_mod), draft=HFCausalKV(d_mod), max_new_tokens=10)
+            ref = prompt
+            for _ in range(10):
+                ref = torch.cat([ref, t_mod(ref).logits[:, -1, :].argmax(dim=-1, keepdim=True)], dim=-1)
+        self.assertTrue(torch.equal(out_kv, ref))
