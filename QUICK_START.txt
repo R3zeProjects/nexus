@@ -1,0 +1,199 @@
+╔════════════════════════════════════════════════════════════════╗
+║                                                                ║
+║  NEXUS SIMPLE REWRITING ENGINE - 3GB OPTIMIZATION              ║
+║  Quick Start Guide                                             ║
+║                                                                ║
+║  Target: 10+ tokens/sec on 3GB VRAM + RAM                    ║
+║                                                                ║
+╚════════════════════════════════════════════════════════════════╝
+
+📁 FILES CREATED
+================
+
+Core Module:
+  • nexus_simple/runtimes/inference_3gb.py
+    - Drop-in optimized inference backend
+    - RewritingEngineOptimized class
+    - Pre-tuned profiles for 3GB
+
+Documentation:
+  • REWRITING_ENGINE_3GB_SUMMARY.md ⭐ START HERE
+  • INFERENCE_3GB_TUNING.md (detailed guide)
+  • OPTIMIZATION_3GB_GUIDE.md (llama.cpp setup)
+
+Tools:
+  • optimize_inference_3gb.py (config generator)
+  • diagnose_3gb.py (environment check)
+  • examples/rewriting_engine_3gb_examples.py (5 examples)
+
+
+🚀 5-MINUTE SETUP
+=================
+
+Step 1: Verify your environment
+  $ python diagnose_3gb.py
+
+Step 2: Check the summary
+  $ cat REWRITING_ENGINE_3GB_SUMMARY.md | less
+
+Step 3: Use in your code
+  from nexus_simple.runtimes.inference_3gb import RewritingEngineOptimized
+  engine = RewritingEngineOptimized()
+
+Step 4: Rewrite text
+  import asyncio
+  
+  async def test():
+      task = await engine.rewrite("Your text", style="formal")
+      print(f"Speed: {task.tps} tok/sec")
+  
+  asyncio.run(test())
+
+Step 5: Check performance
+  engine.print_metrics_report()
+
+
+💡 KEY POINTS
+=============
+
+✅ disable_thinking=True (required for 3GB)
+✅ ctx_tokens=2048 (memory efficient)
+✅ 3 profiles: fast, balanced, quality
+✅ Automatic memory tracking
+✅ Real-time metrics collection
+✅ Batch processing support
+
+
+⚡ IF PERFORMANCE < 10 tok/sec
+==============================
+
+1. Reduce context:
+   profile.ctx_tokens = 1024
+
+2. Increase GPU layers (if using llama-server):
+   -ngl 25
+
+3. Use smaller model:
+   Qwen2-1.5B-Q5_K_M
+
+4. Check VRAM:
+   nvidia-smi -l 1
+
+
+📊 EXPECTED PERFORMANCE
+=======================
+
+Profile: Fast        | Speed: 15-25 tok/s | VRAM: 2.3GB
+Profile: Balanced    | Speed: 12-18 tok/s | VRAM: 2.5GB
+Profile: Quality     | Speed: 10-15 tok/s | VRAM: 2.7GB
+
+
+📚 INTEGRATION EXAMPLES
+=======================
+
+Option A: Drop-in replacement
+  engine = RewritingEngineOptimized()
+  task = await engine.rewrite(text)
+
+Option B: Wrapper class
+  class MyEngine:
+      def __init__(self):
+          self.inference = RewritingEngineOptimized()
+
+Option C: Custom profile
+  profile = InferenceProfile3GB()
+  profile.ctx_tokens = 1024
+  engine = RewritingEngineOptimized(profile=profile)
+
+
+🔍 TROUBLESHOOTING
+==================
+
+Error: Only 5 tok/sec
+  → Check VRAM usage (should be < 3GB)
+  → Reduce context to 1024
+  → Check GPU layer setting
+
+Error: Out of memory
+  → Reduce context to 1024
+  → Use smaller model
+  → Reduce GPU layers
+
+Error: Import fails
+  → Verify nexus_simple installed: pip install -e .
+  → Check Python 3.10+
+  → Run: python diagnose_3gb.py
+
+
+📖 DOCUMENTATION
+================
+
+Main docs:
+  • REWRITING_ENGINE_3GB_SUMMARY.md (overview)
+  • INFERENCE_3GB_TUNING.md (detailed reference)
+  • OPTIMIZATION_3GB_GUIDE.md (llama.cpp setup)
+
+Code examples:
+  • examples/rewriting_engine_3gb_examples.py
+
+API reference:
+  • nexus_simple/runtimes/inference_3gb.py
+
+
+✅ DEPLOYMENT CHECKLIST
+=======================
+
+□ diagnose_3gb.py runs with no errors
+□ 10+ tok/sec achieved in benchmarks
+□ VRAM usage < 3GB (monitor with nvidia-smi)
+□ No OOM errors after 1 hour of inference
+□ Metrics collected and exported
+□ Documentation reviewed
+□ Your rewriting engine integrated
+
+
+🎯 SUCCESS CRITERIA
+===================
+
+Your setup is complete when you see:
+
+✅ Throughput: >= 10 tokens/sec
+✅ TTFT: < 1000ms (first token)
+✅ Memory: < 3.0GB VRAM
+✅ Stability: No crashes after 1+ hour
+✅ Metrics: Can export to JSON
+
+
+🚀 NEXT STEPS
+=============
+
+1. Read REWRITING_ENGINE_3GB_SUMMARY.md (5 min)
+2. Run diagnose_3gb.py to verify setup
+3. Try the examples
+4. Integrate RewritingEngineOptimized into your app
+5. Monitor performance with metrics collection
+
+
+💬 QUESTIONS?
+=============
+
+Check these in order:
+1. REWRITING_ENGINE_3GB_SUMMARY.md (FAQ section)
+2. INFERENCE_3GB_TUNING.md (troubleshooting)
+3. diagnose_3gb.py (environmental issues)
+4. examples/ (working code)
+
+
+════════════════════════════════════════════════════════════════
+
+You're all set! 🎉
+
+Start with:
+$ python diagnose_3gb.py
+$ python examples/rewriting_engine_3gb_examples.py
+
+Then integrate into your rewriting engine.
+
+Good luck! 🚀
+
+════════════════════════════════════════════════════════════════

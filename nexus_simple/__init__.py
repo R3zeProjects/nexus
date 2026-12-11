@@ -5,6 +5,7 @@ from .context.pipeline import ContextPipeline
 from .context.tiered_store import ColdRecord, CoverageReport, HotColdContextManager, HotEntry
 from .context.working_memory import WorkingMemory, DialogueTurn
 from .engine import NexusEngine
+from .engine_rewriting import RewritingEngine, RewritingEngineConfig, RewriteMetrics, rewrite_text_simple
 from .runtimes.acsoe import ACSOEClient
 from .runtimes.qa_runner import QARunner
 from .memory_core.controller import ControllerContext, SVYAZContextController, SVYAZControllerConfig
@@ -95,6 +96,10 @@ __all__ = [
     "WorkingMemory",
     "DialogueTurn",
     "NexusEngine",
+    "RewritingEngine",
+    "RewritingEngineConfig",
+    "RewriteMetrics",
+    "rewrite_text_simple",
     "ACSOEClient",
     "WeightOptClient",
     "compress_weights",
