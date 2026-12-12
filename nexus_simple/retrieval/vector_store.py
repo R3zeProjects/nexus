@@ -8,10 +8,18 @@ import sqlite3
 from .._sqlite import close_sqlite_conn, configure_sqlite_conn
 from . import _round3_vectors as _r3
 from ..contracts import VectorRecord
-from .embeddings import (EmbedderConfig, BaseEmbedder, OpenAIHTTPEmbedder,
-                         SentenceTransformersEmbedder, HashOfflineEmbedder, CallableEmbedder,
-                         create_embedder, _token_hashes, _normalize_vec)
-from .vector_codec import _BLOB_MAGIC, _MAX_PACKED_RAW, _encode_sqlite_blob, _decode_sqlite_blob
+from .embeddings import (
+    BaseEmbedder,
+    CallableEmbedder as CallableEmbedder,
+    EmbedderConfig,
+    HashOfflineEmbedder as HashOfflineEmbedder,
+    OpenAIHTTPEmbedder as OpenAIHTTPEmbedder,
+    SentenceTransformersEmbedder as SentenceTransformersEmbedder,
+    _normalize_vec as _normalize_vec,
+    _token_hashes as _token_hashes,
+    create_embedder,
+)
+from .vector_codec import _encode_sqlite_blob, _decode_sqlite_blob
 
 try:
     import numpy as _np
@@ -237,7 +245,7 @@ class VectorMemoryIndex:
                     pass
                 raise
         elif self.db_cfg.backend in ("faiss", "faiss_hnsw"):
-            import faiss
+            import faiss  # noqa: F401
             if mat_chunk is None:
                 raise RuntimeError("NumPy is required for FAISS backend")
             if self._faiss_index is None:
@@ -328,7 +336,7 @@ class VectorMemoryIndex:
         else:
             self._mat = None
         if self.db_cfg.backend in ("faiss", "faiss_hnsw") and self._faiss_index is not None:
-            import faiss
+            import faiss  # noqa: F401
             self._faiss_index = None
             if self._items:
                 mat = _np.asarray([x[3] for x in self._items], dtype="float32")

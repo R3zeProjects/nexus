@@ -4,16 +4,14 @@ Comprehensive benchmarking suite for nexus_simple with Qwen4 (GGUF via llama-pri
 Measures: inference speed (tok/s), memory usage, latency, throughput on rewriting engine.
 """
 
-import os
 import sys
 import json
 import time
 import psutil
 import subprocess
-import tempfile
 from pathlib import Path
 from dataclasses import dataclass, asdict
-from typing import Dict, List, Optional, Tuple
+from typing import List
 from datetime import datetime
 import logging
 
@@ -43,6 +41,7 @@ class BenchmarkMetrics:
     timestamp: str
     model: str
     device: str
+    throughput_unit: str = "tok/s"
 
     def to_dict(self):
         return asdict(self)
@@ -184,7 +183,7 @@ def benchmark_llama_inference_speed(monitor: MemoryMonitor) -> BenchmarkMetrics:
         monitor.reset()
         start_time = time.time()
 
-        result = subprocess.run(
+        subprocess.run(
             [
                 str(Path(LLAMA_PRISM_BIN) / "llama-cli.exe"),
                 "-m", QWEN_MODEL,
@@ -195,7 +194,8 @@ def benchmark_llama_inference_speed(monitor: MemoryMonitor) -> BenchmarkMetrics:
             ],
             capture_output=True,
             timeout=180,
-            text=True
+            text=True,
+            check=True,
         )
 
         total_time = time.time() - start_time
@@ -230,44 +230,30 @@ def benchmark_memory_efficiency(monitor: MemoryMonitor) -> BenchmarkMetrics:
 
     try:
         from nexus_simple.memory import NexusMemory
-        from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
-
-        # Get safe memory budgets for 3GB constraint
-        budgets = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=1.0)
-
+        fact_count = 100
         monitor.reset()
-        start_time = time.time()
-
-        # Initialize memory with constraints
-        memory = NexusMemory(
-            max_facts=10000,
-            embed_cache_size=1000,
-        )
-
-        # Simulate memory operations
-        for i in range(100):
-            monitor.sample()
-            fact = {
-                'entity': f'entity_{i}',
-                'relation': 'has_property',
-                'value': f'property_value_{i}'
-            }
-            # Store fact (simulated)
-
-        total_time = time.time() - start_time
+        with NexusMemory(fact_capacity=10000, embed_provider="hash_offline", use_bpcn=False) as memory:
+            start_time = time.perf_counter()
+            for i in range(fact_count):
+                status = memory.ingest(f"remember entity_{i}|has_property|property_value_{i}")
+                if status != "written":
+                    raise RuntimeError(f"Could not write benchmark fact {i}: {status}")
+                monitor.sample()
+            total_time = time.perf_counter() - start_time
 
         return BenchmarkMetrics(
             name="Memory Efficiency",
             task="memory_operations",
             input_tokens=0,
             output_tokens=0,
-            tokens_per_second=100 / max(total_time, 0.1),
+            tokens_per_second=fact_count / total_time,
             peak_memory_mb=monitor.peak_memory,
             avg_memory_mb=monitor.avg_memory_mb(),
             total_time_sec=total_time,
             timestamp=datetime.now().isoformat(),
-            model="Qwen4-35B-A3B",
-            device=get_device_info()
+            model="offline",
+            device="CPU",
+            throughput_unit="facts/s",
         )
     except Exception as e:
         logger.error(f"Memory efficiency benchmark failed: {e}")
@@ -278,34 +264,33 @@ def benchmark_context_processing(monitor: MemoryMonitor) -> BenchmarkMetrics:
     logger.info("Benchmarking context processing...")
 
     try:
-        from nexus_simple.context.pipeline import ContextPipeline
+        from nexus_simple.memory import NexusMemory
 
+        query = "What does the benchmark document say about memory usage? " * 500
+        input_words = len(query.split())
         monitor.reset()
-        start_time = time.time()
-
-        pipeline = ContextPipeline()
-
-        # Simulate processing large context
-        large_context = " ".join(["word"] * 5000)  # ~5k tokens
-
-        monitor.sample()
-        # Process (simulated)
-        processed = len(large_context.split())
-
-        total_time = time.time() - start_time
+        with NexusMemory(embed_provider="hash_offline", use_bpcn=False) as memory:
+            memory.ingest_document("benchmark", "The benchmark document measures memory usage during retrieval.")
+            start_time = time.perf_counter()
+            context = memory.ask_context(query, min_score=0.0)
+            total_time = time.perf_counter() - start_time
+            monitor.sample()
+        if not context.prompt_context:
+            raise RuntimeError("The benchmark query returned empty context")
 
         return BenchmarkMetrics(
             name="Context Processing",
             task="context_handling",
-            input_tokens=processed,
-            output_tokens=0,
-            tokens_per_second=processed / max(total_time, 0.1),
+            input_tokens=input_words,
+            output_tokens=len(context.prompt_context.split()),
+            tokens_per_second=input_words / total_time,
             peak_memory_mb=monitor.peak_memory,
             avg_memory_mb=monitor.avg_memory_mb(),
             total_time_sec=total_time,
             timestamp=datetime.now().isoformat(),
-            model="Qwen4-35B-A3B",
-            device=get_device_info()
+            model="offline",
+            device="CPU",
+            throughput_unit="words/s",
         )
     except Exception as e:
         logger.error(f"Context processing benchmark failed: {e}")
@@ -334,7 +319,7 @@ def run_full_benchmark_suite() -> BenchmarkSuite:
             metric = bench_func(monitor)
             results.append(metric)
             passed += 1
-            logger.info(f"✓ {name}: {metric.tokens_per_second:.2f} tok/s")
+            logger.info(f"✓ {name}: {metric.tokens_per_second:.2f} {metric.throughput_unit}")
         except Exception as e:
             failed += 1
             logger.error(f"✗ {name} failed: {e}")
@@ -379,9 +364,11 @@ def print_benchmark_report(suite: BenchmarkSuite):
     for result in suite.results:
         print(f"\n{result.name}")
         print(f"  Task: {result.task}")
-        print(f"  Tokens/sec: {result.tokens_per_second:.2f}")
-        print(f"  Input Tokens: {result.input_tokens}")
-        print(f"  Output Tokens: {result.output_tokens}")
+        print(f"  Throughput: {result.tokens_per_second:.2f} {result.throughput_unit}")
+        if result.throughput_unit != "facts/s":
+            count_label = "Words" if result.throughput_unit == "words/s" else "Tokens"
+            print(f"  Input {count_label}: {result.input_tokens}")
+            print(f"  Output {count_label}: {result.output_tokens}")
         print(f"  Peak Memory: {result.peak_memory_mb:.1f} MB")
         print(f"  Avg Memory: {result.avg_memory_mb:.1f} MB")
         print(f"  Duration: {result.total_time_sec:.2f}s")

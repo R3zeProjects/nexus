@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
-from dataclasses import dataclass, field
 import json
 import mmap
 import os
@@ -13,7 +12,7 @@ import struct
 import subprocess
 import threading
 import time
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Iterator, Sequence
 
 _SLAB_MAGIC = b"NXSB0001"  # 8 bytes magic + 4 bytes header_len + 4 bytes reserved
 _PAGE_ALIGN = 4096

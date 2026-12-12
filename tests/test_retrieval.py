@@ -67,7 +67,6 @@ class RetrievalTests(unittest.TestCase):
         idx.close()
 
     def test_http_embedder_validates_batch_indices_dim_and_finiteness(self):
-        import io
         import json
         from unittest.mock import patch
         from nexus_simple.retrieval.embeddings import OpenAIHTTPEmbedder

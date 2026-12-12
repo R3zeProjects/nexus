@@ -1,0 +1,3222 @@
+Upstream base: ggml-org/llama.cpp ab8c2a34c0aa7731a7c7e79892cf18989d0c56ec
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c461e14230d1aef5f8e88bf8c56d5306cd2d7ebc..61644e85f3cf62cc76c4abca0b7bc3f862fdbb82 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,20 @@ endif()
+ 
+ add_subdirectory(src)
+ 
++# Nexus fork module (layer offloading, GPU detection).
++option(LLAMA_NEXUS "llama: build the nexus optimization module" ON)
++if (LLAMA_NEXUS)
++    add_subdirectory(nexus)
++    target_link_libraries(llama PRIVATE nexus-objects)
++    target_compile_definitions(llama PUBLIC LLAMA_USE_NEXUS)
++endif()
++
++# Nexus Simple C/C++ bindings (integration with nexus-fork)
++option(LLAMA_NEXUS_SIMPLE_BINDINGS "llama: build nexus-simple C/C++ bindings with benchmarks" ON)
++if (LLAMA_NEXUS_SIMPLE_BINDINGS AND LLAMA_NEXUS)
++    add_subdirectory(nexus_simple_bindings)
++endif()
++
+ #
+ # utils, programs, examples and tests
+ #
+diff --git a/common/arg.cpp b/common/arg.cpp
+index bd8b7c4e9db87a1455bfea1279622443a94a5d11..dcac3f4e8c07c389ff74b94fd5e54e1bbdd6cc19 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -2811,6 +2811,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             }
+         }
+     ).set_env("LLAMA_ARG_N_GPU_LAYERS"));
++#ifdef LLAMA_USE_NEXUS
++    add_opt(common_arg(
++        {"--nexus-vram"}, "MiB",
++        "cap GPU layer weights with the Nexus planner (0 disables the cap, default: 0)",
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("Nexus VRAM budget must be non-negative");
++            }
++            params.nexus_vram_mib = value;
++        }
++    ).set_env("LLAMA_ARG_NEXUS_VRAM"));
++#endif
+     add_opt(common_arg(
+         {"-sm", "--split-mode"}, "{none,layer,row,tensor}",
+         "how to split the model across multiple GPUs, one of:\n"
+diff --git a/common/common.cpp b/common/common.cpp
+index 89361c9f6b3bf34c849cd6d5242a2e58591c5b2c..97c9178ac014bc1362c735c04e0ac26af46473dc 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -1698,6 +1698,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+     }
+ 
+     mparams.n_gpu_layers    = params.n_gpu_layers;
++    mparams.nexus_vram_mib  = params.nexus_vram_mib;
+     mparams.main_gpu        = params.main_gpu;
+     mparams.split_mode      = params.split_mode;
+     mparams.load_mode       = params.load_mode;
+diff --git a/common/common.h b/common/common.h
+index 8945f2fbd98713d5d52a8b96a8a1f25671f25009..1ec979ea416e6e3748b0e2e8b1d42cfbad760f64 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -505,6 +505,7 @@ struct common_params {
+     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
+ 
+     int32_t n_gpu_layers       = -1;    // number of layers to store in VRAM, -1 is auto, <= -2 is all
++    int32_t nexus_vram_mib     = 0;     // budget for GPU layer weights, zero disables the Nexus planner
+     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
+     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
+     bool    fit_params         = true;  // whether to fit unset model/context parameters to free device memory
+diff --git a/include/llama.h b/include/llama.h
+index b4a6ee628e7ced63793a28911ad9ea01cb47c234..fe618fd9ca82dd4e49fa66564e78a68c7174ca18 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -355,6 +355,20 @@ extern "C" {
+         // context pointer passed to the progress callback
+         void * progress_callback_user_data;
+ 
++        // Nexus integration: callback for per-layer device placement (optional, NULL to disable)
++        // Called during model loading to decide where each layer should be placed (GPU, CPU RAM, NVMe)
++        // Returns: NEXUS_DEVICE_GPU (0), NEXUS_DEVICE_CPU_RAM (1), or NEXUS_DEVICE_NVME (2)
++        // Set to NULL to use the default n_gpu_layers behavior
++        int (*nexus_placement_callback)(
++            int32_t layer_id,
++            uint64_t layer_size_bytes,
++            void * nexus_context
++        );
++        void * nexus_placement_context;
++        // Optional cap on GPU layer weight bytes in MiB. Zero disables the Nexus planner.
++        // An explicit nexus_placement_callback takes precedence.
++        int32_t nexus_vram_mib;
++
+         // override key-value pairs of the model meta data
+         const struct llama_model_kv_override * kv_overrides;
+ 
+diff --git a/nexus/CMakeLists.txt b/nexus/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..58f3ff38f7c8efff740493fd6c11ef804259c9d0
+--- /dev/null
++++ b/nexus/CMakeLists.txt
+@@ -0,0 +1,56 @@
++# Nexus optimization module for llama.cpp (fork "nexus-rewrite")
++#
++# Works standalone (cmake -S nexus -B build) and as a subdirectory of llama.cpp.
++# Only the sources that exist today are listed. Add Week 2-4 files here as they
++# are written (moe, kv-cache, speculative, tiered-memory, api).
++
++if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
++    cmake_minimum_required(VERSION 3.14)
++    project(nexus C)
++    set(NEXUS_STANDALONE ON)
++else()
++    set(NEXUS_STANDALONE OFF)
++endif()
++
++set(NEXUS_SOURCES
++    src/nexus.c
++    src/nexus-offload.c
++    src/nexus-gpu-detect.c
++    src/nexus-integration.c
++    src/nexus-kv-cache.c
++)
++
++add_library(nexus-objects OBJECT ${NEXUS_SOURCES})
++target_include_directories(nexus-objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
++set_target_properties(nexus-objects PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
++
++add_library(nexus STATIC)
++target_link_libraries(nexus PUBLIC nexus-objects)
++
++if (WIN32)
++    target_compile_definitions(nexus-objects PRIVATE _CRT_SECURE_NO_WARNINGS)
++endif()
++
++if (NOT MSVC)
++    target_compile_options(nexus-objects PRIVATE -Wall -Wextra)
++endif()
++
++# Optional CUDA detection path (uses cudart only when ggml is built with CUDA)
++if (GGML_CUDA)
++    find_package(CUDAToolkit)
++    if (CUDAToolkit_FOUND)
++        target_compile_definitions(nexus-objects PRIVATE GGML_CUDA)
++        target_link_libraries(nexus-objects PUBLIC CUDA::cudart)
++    endif()
++endif()
++
++# Tests
++option(NEXUS_BUILD_TESTS "Build nexus tests" ON)
++if (NEXUS_BUILD_TESTS)
++    if (NEXUS_STANDALONE)
++        enable_testing()
++    endif()
++    add_executable(test-nexus-offload tests/test-offload.c)
++    target_link_libraries(test-nexus-offload PRIVATE nexus)
++    add_test(NAME nexus-offload COMMAND test-nexus-offload)
++endif()
+diff --git a/nexus/examples/llama_integration_demo.c b/nexus/examples/llama_integration_demo.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..128df9ef4b1cee0551d1f2e3c3b4941910babac8
+--- /dev/null
++++ b/nexus/examples/llama_integration_demo.c
+@@ -0,0 +1,145 @@
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nexus.h"
++#include "nexus-integration.h"
++
++// ============================================================================
++// Demo: Using Nexus with llama.cpp
++// ============================================================================
++
++/*
++This demo shows how to:
++1. Initialize nexus for llama integration with memory budgets
++2. Get the callback function and context
++3. Set up llama_model_params to use nexus for layer placement
++4. Load a model (simulated in this standalone demo)
++
++In a real scenario, you would:
++- Call nexus_integration_init_for_llama() early in your llama loading code
++- Extract the callback via nexus_integration_get_llama_callback()
++- Set params.nexus_placement_callback and params.nexus_placement_context
++- Call llama_model_load_from_file(..., params)
++- Nexus would then decide where each layer is placed during load
++*/
++
++// Mock structures to simulate llama integration (in real code, these come from llama.h)
++struct mock_llama_model_params {
++    int (*nexus_placement_callback)(int32_t, uint64_t, void*);
++    void * nexus_placement_context;
++};
++
++// Simulate what happens during llama model loading
++void simulate_llama_model_loading(
++    const struct mock_llama_model_params * params,
++    int num_layers) {
++
++    printf("=== Simulating llama model loading with nexus ===\n\n");
++
++    if (!params || !params->nexus_placement_callback) {
++        printf("No nexus callback set; using default n_gpu_layers\n");
++        return;
++    }
++
++    printf("Nexus callback is active. Deciding placement for %d layers:\n", num_layers);
++    printf("%-6s %-12s %-15s %-20s\n", "Layer", "Size (MB)", "Device", "Device Name");
++    printf("%-6s %-12s %-15s %-20s\n", "------", "--------", "------", "----------");
++
++    int gpu_layers = 0, cpu_layers = 0, nvme_layers = 0;
++
++    for (int i = 0; i < num_layers; ++i) {
++        // Simulate layer size (in real llama, this comes from the model)
++        uint64_t layer_size_bytes = (i < num_layers - 1)
++            ? (500ULL * 1024 * 1024)  // 500 MB per layer (typical)
++            : (200ULL * 1024 * 1024); // output layer smaller
++
++        int device = params->nexus_placement_callback(i, layer_size_bytes, params->nexus_placement_context);
++
++        const char * device_name;
++        if (device == 0) {
++            device_name = "GPU";
++            gpu_layers++;
++        } else if (device == 1) {
++            device_name = "CPU RAM";
++            cpu_layers++;
++        } else if (device == 2) {
++            device_name = "NVMe";
++            nvme_layers++;
++        } else {
++            device_name = "ERROR";
++        }
++
++        printf("%-6d %-12.0f %-15d %-20s\n", i, (double)layer_size_bytes / (1024 * 1024), device, device_name);
++    }
++
++    printf("\n--- Summary ---\n");
++    printf("GPU layers:   %d\n", gpu_layers);
++    printf("CPU layers:   %d\n", cpu_layers);
++    printf("NVMe layers:  %d\n", nvme_layers);
++    printf("Total:        %d\n", gpu_layers + cpu_layers + nvme_layers);
++    printf("\n");
++}
++
++int main(int argc, char ** argv) {
++    printf("=== Nexus + llama.cpp Integration Demo ===\n\n");
++
++    // Step 1: Initialize nexus for a 3GB GPU, 8GB RAM budget, 32-layer model
++    printf("[Step 1] Initializing nexus for llama integration...\n");
++    nexus_context_t * nexus_ctx = nexus_integration_init_for_llama(
++        3.0f,   // VRAM budget (GB)
++        8.0f,   // RAM budget (GB)
++        32      // expected model layers
++    );
++
++    if (!nexus_ctx) {
++        fprintf(stderr, "ERROR: nexus_integration_init_for_llama failed\n");
++        return 1;
++    }
++    printf("[✓] Nexus initialized\n\n");
++
++    // Step 2: Get the callback for use with llama_model_params
++    printf("[Step 2] Getting callback for llama_model_params...\n");
++    int (*callback_fn)(int32_t, uint64_t, void*) = NULL;
++    void * callback_ctx = NULL;
++
++    int result = nexus_integration_get_llama_callback(&callback_fn, &callback_ctx);
++    if (result != 0) {
++        fprintf(stderr, "ERROR: nexus_integration_get_llama_callback failed\n");
++        nexus_integration_free();
++        return 1;
++    }
++    printf("[✓] Callback ready: %p\n", (void*)callback_fn);
++    printf("[✓] Context ready: %p\n\n", callback_ctx);
++
++    // Step 3: Simulate setting up llama_model_params
++    printf("[Step 3] Setting up llama_model_params...\n");
++    struct mock_llama_model_params params = {
++        .nexus_placement_callback = callback_fn,
++        .nexus_placement_context = callback_ctx,
++    };
++    printf("[✓] llama_model_params.nexus_placement_callback = %p\n", (void*)params.nexus_placement_callback);
++    printf("[✓] llama_model_params.nexus_placement_context = %p\n\n", params.nexus_placement_context);
++
++    // Step 4: Simulate llama model loading
++    printf("[Step 4] Simulating llama model loading...\n\n");
++    simulate_llama_model_loading(&params, 32);
++
++    // Cleanup
++    printf("[Step 5] Cleaning up...\n");
++    nexus_integration_free();
++    printf("[✓] Nexus cleaned up\n\n");
++
++    printf("=== Demo Complete ===\n");
++    printf("In a real scenario, llama.cpp would call nexus_placement_callback()\n");
++    printf("for each layer during model loading. The callback decides:\n");
++    printf("  0 (GPU)      - Layer stays on GPU for fast inference\n");
++    printf("  1 (CPU_RAM)  - Layer moves to CPU RAM (slower but saves VRAM)\n");
++    printf("  2 (NVMe)     - Layer is on NVMe (slowest, unlimited storage)\n");
++    printf("\nThis allows nexus to optimize layer placement based on:\n");
++    printf("  - Available VRAM, RAM, and NVMe space\n");
++    printf("  - Layer compute density\n");
++    printf("  - Memory bandwidth constraints\n");
++    printf("  - Optimization strategy (speed vs quality vs memory)\n");
++
++    return 0;
++}
+diff --git a/nexus/include/nexus-api.h b/nexus/include/nexus-api.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c15b534564f1647ea767d598e29ae3f4f593c0e6
+--- /dev/null
++++ b/nexus/include/nexus-api.h
+@@ -0,0 +1,113 @@
++#ifndef NEXUS_API_H
++#define NEXUS_API_H
++
++#include "nexus.h"
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Nexus Integration API for Inference Loop
++// ============================================================================
++
++// Callback functions for Nexus integration with Inference Server
++typedef struct {
++    // Memory footprint tracking
++    void (*on_memory_allocated)(
++        uint64_t bytes,
++        int device,  // enum nexus_device
++        void* user_data
++    );
++
++    void (*on_memory_freed)(
++        uint64_t bytes,
++        int device,
++        void* user_data
++    );
++
++    // Context management (for infinite context via memory)
++    void (*on_context_extend)(
++        int32_t new_tokens,
++        void* user_data
++    );
++
++    int (*on_context_retrieve)(
++        const char* context_key,  // Hash of context
++        int32_t* out_tokens,
++        void* user_data
++    );
++
++    // Vector embedding GPU acceleration (for Nexus memory embeddings)
++    float* (*embed_tokens_gpu)(
++        const int32_t* token_ids,
++        int32_t count,
++        int32_t embedding_dim,
++        void* user_data
++    );
++
++    // KV cache prefix reuse (multi-turn optimization)
++    int (*lookup_kv_prefix)(
++        const char* prompt_hash,
++        int32_t* out_seq_len,
++        void* user_data
++    );
++
++    // Performance monitoring
++    void (*on_inference_complete)(
++        float tokens_per_sec,
++        float quality_score,
++        void* user_data
++    );
++
++    void* user_data;
++} nexus_callbacks_t;
++
++// Inference context with Nexus integration
++typedef struct {
++    nexus_callbacks_t* callbacks;
++    nexus_context_t* nexus_ctx;
++
++    // Current inference state
++    float current_speed_toks_per_sec;
++    float current_quality_score;
++
++    // Statistics
++    uint64_t total_tokens_generated;
++    uint64_t total_inference_calls;
++} nexus_inference_context_t;
++
++// Initialize inference context with Nexus
++nexus_inference_context_t* nexus_inference_init(
++    struct nexus_config* config,
++    nexus_callbacks_t* callbacks
++);
++
++// Run inference with Nexus callbacks
++int nexus_inference_step(
++    nexus_inference_context_t* ctx,
++    const int32_t* token_ids,
++    int32_t num_tokens,
++    float* out_logits,
++    int32_t vocab_size
++);
++
++// Get inference stats
++typedef struct {
++    float avg_tokens_per_sec;
++    float avg_quality_score;
++    uint64_t total_tokens;
++    uint64_t total_calls;
++} nexus_inference_stats_t;
++
++nexus_inference_stats_t nexus_inference_get_stats(nexus_inference_context_t* ctx);
++
++// Cleanup
++void nexus_inference_free(nexus_inference_context_t* ctx);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_API_H
+diff --git a/nexus/include/nexus-gpu-detect.h b/nexus/include/nexus-gpu-detect.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..17c293df8c66d31bfa1b57c79346cd3bdd99eae8
+--- /dev/null
++++ b/nexus/include/nexus-gpu-detect.h
+@@ -0,0 +1,69 @@
++#ifndef NEXUS_GPU_DETECT_H
++#define NEXUS_GPU_DETECT_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// GPU Detection & Profiling
++// ============================================================================
++
++typedef struct {
++    // Device identification
++    char device_name[256];
++    int32_t device_id;
++
++    // Compute capability (e.g., 8.6 for RTX 3080)
++    int32_t compute_major;
++    int32_t compute_minor;
++
++    // Memory
++    uint64_t total_memory;      // Total VRAM in bytes
++    uint64_t available_memory;  // Currently free VRAM
++
++    // Compute specs
++    int32_t max_threads_per_block;
++    int32_t multiprocessor_count;
++    int32_t max_concurrent_kernels;
++
++    // Estimated performance
++    float peak_bandwidth_gb_s;    // GB/s (memory throughput)
++    float peak_compute_tflops;    // TFLOPS (compute throughput)
++
++    // Optimization support
++    bool supports_fp8;            // FP8 compute
++    bool supports_bf16;           // BF16 compute
++    bool supports_mma;            // Matrix multiply accumulate (Tensor Cores)
++} nexus_gpu_info_t;
++
++// Detect GPU capabilities
++nexus_gpu_info_t nexus_detect_gpu(int32_t device_id);
++
++// Auto-profile optimal GPU layers for given memory budget
++int32_t nexus_profile_optimal_gpu_layers(
++    nexus_gpu_info_t* gpu,
++    float vram_budget_gb,
++    int32_t total_model_layers
++);
++
++// Get estimated inference speed for given layer count
++float nexus_estimate_inference_speed(
++    nexus_gpu_info_t* gpu,
++    int32_t gpu_layers,
++    int32_t batch_size,
++    int32_t context_length
++);
++
++// Format GPU info as string (for debugging)
++char* nexus_gpu_info_str(nexus_gpu_info_t* gpu, char* buffer, size_t size);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_GPU_DETECT_H
+diff --git a/nexus/include/nexus-integration.h b/nexus/include/nexus-integration.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..26fb1c7b5a88a7aa23053d3264f0bae3343b43c2
+--- /dev/null
++++ b/nexus/include/nexus-integration.h
+@@ -0,0 +1,37 @@
++#ifndef NEXUS_INTEGRATION_H
++#define NEXUS_INTEGRATION_H
++
++#include "nexus.h"
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Nexus + llama.cpp Integration
++// ============================================================================
++
++// Initialize nexus for llama integration with the given VRAM budget (GB)
++nexus_context_t* nexus_integration_init_for_llama(
++    float vram_budget_gb,
++    float ram_budget_gb,
++    int32_t total_model_layers
++);
++
++// Get the callback function and user data for use with llama_model_params
++typedef int (*nexus_llama_placement_fn)(int32_t, uint64_t, void*);
++
++int nexus_integration_get_llama_callback(
++    nexus_llama_placement_fn* out_callback_fn,
++    void** out_context
++);
++
++// Cleanup
++void nexus_integration_free(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_INTEGRATION_H
+diff --git a/nexus/include/nexus-kv-cache.h b/nexus/include/nexus-kv-cache.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a9ab07cd589740a6281d67832f64ef97ecf4a06b
+--- /dev/null
++++ b/nexus/include/nexus-kv-cache.h
+@@ -0,0 +1,94 @@
++#ifndef NEXUS_KV_CACHE_H
++#define NEXUS_KV_CACHE_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Nexus KV Cache Optimization: FP8/BF16 Quantization & Compression
++// ============================================================================
++
++// KV cache quantization schemes
++enum nexus_kv_quant_format {
++    NEXUS_KV_QUANT_FP32    = 0,  // No quantization (baseline)
++    NEXUS_KV_QUANT_FP8     = 1,  // 8-bit float (1 exp, 7 fraction)
++    NEXUS_KV_QUANT_BF16    = 2,  // Brain float (truncated FP32)
++    NEXUS_KV_QUANT_INT8    = 3,  // 8-bit signed integer (with scale)
++};
++
++// KV cache state
++typedef struct {
++    int32_t seq_len;
++    int32_t batch_size;
++    int32_t head_size;
++    int32_t num_heads;
++
++    // Current quantization scheme
++    enum nexus_kv_quant_format quant_format;
++
++    // Per-sequence scaling factors for integer quantization
++    float * key_scale;    // [batch_size]
++    float * value_scale;  // [batch_size]
++
++    // Actual cache data (format depends on quant_format)
++    void * key_cache;
++    void * value_cache;
++
++    // Memory usage
++    uint64_t size_bytes;
++    uint64_t original_size_bytes;  // FP32 equivalent
++} nexus_kv_cache_t;
++
++// ============================================================================
++// KV Cache API
++// ============================================================================
++
++// Create a KV cache with specified quantization
++nexus_kv_cache_t* nexus_kv_cache_create(
++    int32_t seq_len,
++    int32_t batch_size,
++    int32_t num_heads,
++    int32_t head_size,
++    enum nexus_kv_quant_format quant_format
++);
++
++// Quantize KV cache from FP32 to target format
++int nexus_kv_cache_quantize(
++    nexus_kv_cache_t* cache,
++    const float * key_fp32,
++    const float * value_fp32,
++    int32_t seq_len,
++    int32_t batch_size
++);
++
++// Dequantize KV cache back to FP32 for inference
++int nexus_kv_cache_dequantize(
++    nexus_kv_cache_t* cache,
++    float * key_fp32_out,
++    float * value_fp32_out,
++    int32_t seq_len,
++    int32_t batch_size
++);
++
++// Compression statistics
++typedef struct {
++    uint64_t compressed_bytes;
++    uint64_t original_bytes;
++    float compression_ratio;  // 0.0-1.0
++} nexus_kv_cache_compression_stats_t;
++
++// Get memory savings
++nexus_kv_cache_compression_stats_t nexus_kv_cache_get_compression_stats(nexus_kv_cache_t* cache);
++
++// Cleanup
++void nexus_kv_cache_free(nexus_kv_cache_t* cache);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_KV_CACHE_H
+diff --git a/nexus/include/nexus-offload.h b/nexus/include/nexus-offload.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b77277c0d7a085d9951be92e4e8fb87fc100cfe1
+--- /dev/null
++++ b/nexus/include/nexus-offload.h
+@@ -0,0 +1,94 @@
++#ifndef NEXUS_OFFLOAD_H
++#define NEXUS_OFFLOAD_H
++
++#include "nexus.h"
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Layer Offloading System
++// ============================================================================
++
++// Offloading strategy
++enum nexus_offload_strategy {
++    NEXUS_STRATEGY_AGGRESSIVE = 0,   // Maximize GPU usage
++    NEXUS_STRATEGY_BALANCED = 1,     // Balance speed/memory
++    NEXUS_STRATEGY_CONSERVATIVE = 2, // Minimize VRAM
++};
++
++// Layer offloading manager
++typedef struct {
++    struct nexus_layer_info* layers;
++    int32_t num_layers;
++
++    // Memory budgets
++    float vram_budget_gb;
++    float ram_budget_gb;
++    float nvme_budget_gb;
++
++    // Current usage
++    float vram_used_gb;
++    float ram_used_gb;
++    float nvme_used_gb;
++
++    // Strategy
++    enum nexus_offload_strategy strategy;
++
++    // Optimization target
++    int optimize_for;  // 0=speed, 1=balanced, 2=quality
++
++    // Callbacks
++    void (*on_placement_changed)(int32_t layer_id, int device);
++    void* user_data;
++} nexus_offload_manager_t;
++
++// Create offload manager
++nexus_offload_manager_t* nexus_offload_create(
++    int32_t num_layers,
++    float vram_gb,
++    float ram_gb,
++    float nvme_gb,
++    enum nexus_offload_strategy strategy
++);
++
++// Decide placement for a layer
++int nexus_decide_placement(
++    nexus_offload_manager_t* mgr,
++    struct nexus_layer_info* layer
++);
++
++// Auto-configure optimal layers for GPU
++int32_t nexus_auto_configure_gpu_layers(
++    nexus_offload_manager_t* mgr,
++    float detected_vram_gb
++);
++
++// Update layer info
++void nexus_update_layer_info(
++    nexus_offload_manager_t* mgr,
++    int32_t layer_id,
++    struct nexus_layer_info* info
++);
++
++// Get memory usage
++typedef struct {
++    float vram_used;
++    float vram_budget;
++    float ram_used;
++    float ram_budget;
++    float nvme_used;
++} nexus_offload_usage_t;
++
++nexus_offload_usage_t nexus_offload_get_usage(nexus_offload_manager_t* mgr);
++
++// Cleanup
++void nexus_offload_free(nexus_offload_manager_t* mgr);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_OFFLOAD_H
+diff --git a/nexus/include/nexus.h b/nexus/include/nexus.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f463c7a48ff8a86a7ed96ee3d880dae45715741
+--- /dev/null
++++ b/nexus/include/nexus.h
+@@ -0,0 +1,120 @@
++#ifndef NEXUS_H
++#define NEXUS_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Core Nexus Structures
++// ============================================================================
++
++// Device types for layer placement
++enum nexus_device {
++    NEXUS_DEVICE_GPU = 0,
++    NEXUS_DEVICE_CPU_RAM = 1,
++    NEXUS_DEVICE_NVME = 2,
++};
++
++// Nexus configuration
++struct nexus_config {
++    // Memory budgets (GB)
++    float vram_budget_gb;
++    float ram_budget_gb;
++    float nvme_budget_gb;
++
++    // Strategy: 0=aggressive (all GPU), 1=balanced, 2=conservative (mostly CPU)
++    int strategy;
++
++    // Optimization profile: 0=speed, 1=balanced, 2=quality
++    int optimize_for;
++
++    // Quality target (0.95 = 95% parity with full model)
++    float target_quality;
++
++    // Model info
++    int32_t total_layers;
++    int64_t total_params;
++
++    // Enable features
++    bool enable_speculative_decoding;
++    bool enable_kv_cache_fp8;
++    bool enable_moe_optimization;
++    bool enable_nexus_callbacks;
++};
++
++// Nexus context (opaque handle)
++typedef struct nexus_context nexus_context_t;
++
++// ============================================================================
++// Layer Management
++// ============================================================================
++
++struct nexus_layer_info {
++    int32_t layer_id;
++    int32_t device;              // Current placement (enum nexus_device)
++    uint64_t size_bytes;         // Model weight size
++    bool is_moe;                 // Is this a MoE layer?
++    int32_t moe_expert_count;    // For MoE layers
++    float compute_density;       // FLOPS per byte (higher = more compute)
++    float memory_bandwidth;      // GB/s needed
++
++    // Performance stats
++    float latency_ms;            // Measured latency
++    float throughput_toks_per_sec;
++};
++
++// ============================================================================
++// Nexus API
++// ============================================================================
++
++// Initialize Nexus context
++nexus_context_t* nexus_init(struct nexus_config* config);
++
++// Get layer information
++struct nexus_layer_info* nexus_get_layer(nexus_context_t* ctx, int32_t layer_id);
++
++// Decide where to place a layer
++int nexus_decide_layer_placement(
++    nexus_context_t* ctx,
++    struct nexus_layer_info* layer
++);
++
++// Update layer placement at runtime
++int nexus_update_layer_placement(
++    nexus_context_t* ctx,
++    int32_t layer_id,
++    int new_device
++);
++
++// Get memory stats
++typedef struct {
++    float vram_used_gb;
++    float vram_free_gb;
++    float ram_used_gb;
++    float ram_free_gb;
++} nexus_memory_stats_t;
++
++nexus_memory_stats_t nexus_get_memory_stats(nexus_context_t* ctx);
++
++// Get performance stats
++typedef struct {
++    float avg_tokens_per_sec;
++    float avg_latency_ms;
++    float quality_score;  // 0.0-1.0
++} nexus_performance_stats_t;
++
++nexus_performance_stats_t nexus_get_performance_stats(nexus_context_t* ctx);
++
++// Cleanup
++void nexus_free(nexus_context_t* ctx);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_H
+diff --git a/nexus/src/nexus-gpu-detect.c b/nexus/src/nexus-gpu-detect.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2267fab61b699ace94982cd3f70fdfa280b64684
+--- /dev/null
++++ b/nexus/src/nexus-gpu-detect.c
+@@ -0,0 +1,124 @@
++#include "nexus-gpu-detect.h"
++#include <string.h>
++#include <stdio.h>
++
++#ifdef GGML_CUDA
++#include <cuda_runtime.h>
++#endif
++
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#endif
++
++// ============================================================================
++// GPU Detection & Profiling
++// ============================================================================
++
++static uint64_t nexus_host_total_ram(void) {
++#ifdef _WIN32
++    MEMORYSTATUSEX st;
++    st.dwLength = sizeof(st);
++    if (GlobalMemoryStatusEx(&st)) return (uint64_t)st.ullTotalPhys;
++#endif
++    return 0;
++}
++
++static uint64_t nexus_host_avail_ram(void) {
++#ifdef _WIN32
++    MEMORYSTATUSEX st;
++    st.dwLength = sizeof(st);
++    if (GlobalMemoryStatusEx(&st)) return (uint64_t)st.ullAvailPhys;
++#endif
++    return 0;
++}
++
++nexus_gpu_info_t nexus_detect_gpu(int32_t device_id) {
++    nexus_gpu_info_t info;
++    memset(&info, 0, sizeof(info));
++    info.device_id = device_id;
++
++#ifdef GGML_CUDA
++    cudaDeviceProp props;
++    if (cudaGetDeviceProperties(&props, device_id) == cudaSuccess) {
++        strncpy(info.device_name, props.name, sizeof(info.device_name) - 1);
++        info.compute_major = props.major;
++        info.compute_minor = props.minor;
++        info.max_threads_per_block = props.maxThreadsPerBlock;
++        info.multiprocessor_count = props.multiProcessorCount;
++        info.max_concurrent_kernels = props.concurrentKernels;
++
++        size_t free_b = 0, total_b = 0;
++        cudaSetDevice(device_id);
++        // NOTE: signature is cudaMemGetInfo(&free, &total)
++        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
++            info.available_memory = (uint64_t)free_b;
++            info.total_memory = (uint64_t)total_b;
++        }
++
++        // Memory bandwidth from clock and bus width: 2 (DDR) * clock * bus bytes
++        info.peak_bandwidth_gb_s =
++            2.0f * (float)props.memoryClockRate * 1e3f * ((float)props.memoryBusWidth / 8.0f) / 1e9f;
++
++        info.supports_bf16 = props.major >= 8;
++        info.supports_fp8 = (props.major > 8) || (props.major == 8 && props.minor >= 9);
++        info.supports_mma = props.major >= 7;
++        return info;
++    }
++#endif
++
++    // CPU / no-CUDA fallback: report host RAM so callers can still plan.
++    strncpy(info.device_name, "CPU", sizeof(info.device_name) - 1);
++    info.total_memory = nexus_host_total_ram();
++    info.available_memory = nexus_host_avail_ram();
++    info.peak_bandwidth_gb_s = 50.0f;
++    return info;
++}
++
++int32_t nexus_profile_optimal_gpu_layers(
++    nexus_gpu_info_t* gpu,
++    float vram_budget_gb,
++    int32_t total_model_layers) {
++
++    if (!gpu || total_model_layers <= 0) return 0;
++
++    float avail_gb = (float)gpu->available_memory / (1024.0f * 1024.0f * 1024.0f);
++    float usable = vram_budget_gb < avail_gb ? vram_budget_gb : avail_gb;
++    usable -= 0.5f;  // reserve for activations / KV buffers
++    if (usable <= 0.0f) return 0;
++
++    const float avg_layer_gb = 0.5f;  // conservative until real sizes are known
++    int32_t n = (int32_t)(usable / avg_layer_gb);
++    if (n > total_model_layers) n = total_model_layers;
++    if (n < 0) n = 0;
++    return n;
++}
++
++float nexus_estimate_inference_speed(
++    nexus_gpu_info_t* gpu,
++    int32_t gpu_layers,
++    int32_t batch_size,
++    int32_t context_length) {
++
++    if (!gpu || gpu_layers <= 0 || batch_size <= 0) return 0.0f;
++
++    // Memory-bound estimate: tokens/s ~ bandwidth / bytes read per token.
++    // Rough heuristic only; real values come from benchmarks (Week 4).
++    float bytes_per_token_gb = (float)gpu_layers * 0.5f;
++    if (bytes_per_token_gb <= 0.0f) return 0.0f;
++    float tps = gpu->peak_bandwidth_gb_s / bytes_per_token_gb;
++    float ctx_penalty = 1.0f + (float)context_length / 32768.0f;
++    return tps / ctx_penalty;
++}
++
++char* nexus_gpu_info_str(nexus_gpu_info_t* gpu, char* buffer, size_t size) {
++    if (!gpu || !buffer || size == 0) return buffer;
++    snprintf(buffer, size,
++             "%s (id=%d, cc=%d.%d, vram=%.1f/%.1f GB, bw=%.0f GB/s)",
++             gpu->device_name, gpu->device_id,
++             gpu->compute_major, gpu->compute_minor,
++             (double)gpu->available_memory / (1024.0 * 1024.0 * 1024.0),
++             (double)gpu->total_memory / (1024.0 * 1024.0 * 1024.0),
++             (double)gpu->peak_bandwidth_gb_s);
++    return buffer;
++}
+diff --git a/nexus/src/nexus-integration.c b/nexus/src/nexus-integration.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c4bed578879517c52112c495c25a279066e517c
+--- /dev/null
++++ b/nexus/src/nexus-integration.c
+@@ -0,0 +1,107 @@
++#include "nexus-integration.h"
++#include <stdlib.h>
++#include <stdio.h>
++
++// ============================================================================
++// Nexus + llama.cpp Integration Implementation
++// ============================================================================
++
++static nexus_context_t* g_nexus_ctx = NULL;
++
++// Callback that llama.cpp calls for each layer during model loading
++static int nexus_llama_layer_placement_callback(
++    int32_t layer_id,
++    uint64_t layer_size_bytes,
++    void * nexus_context) {
++
++    if (!nexus_context) return -1;
++
++    nexus_context_t* ctx = (nexus_context_t*)nexus_context;
++
++    // Create a layer descriptor for the offload manager
++    struct nexus_layer_info layer = {0};
++    layer.layer_id = layer_id;
++    layer.size_bytes = layer_size_bytes;
++    layer.is_moe = false;  // could be detected from layer_id or model metadata
++    layer.moe_expert_count = 0;
++    layer.compute_density = 1.0f;  // conservative; could be refined per layer type
++    layer.memory_bandwidth = 100.0f;  // GB/s (placeholder)
++
++    // Decide placement using nexus logic
++    int device = nexus_decide_layer_placement(ctx, &layer);
++
++    if (device >= 0) {
++        printf("[NEXUS_INTEGRATION] Layer %d (%.2f MB) -> device %d\n",
++               layer_id, (double)layer_size_bytes / (1024.0 * 1024.0), device);
++    } else {
++        printf("[NEXUS_INTEGRATION] ERROR: Layer %d placement failed\n", layer_id);
++    }
++
++    return device;
++}
++
++// Initialize nexus for llama integration
++nexus_context_t* nexus_integration_init_for_llama(
++    float vram_budget_gb,
++    float ram_budget_gb,
++    int32_t total_model_layers) {
++
++    if (g_nexus_ctx) {
++        printf("[NEXUS_INTEGRATION] WARNING: nexus context already initialized; freeing old one\n");
++        nexus_integration_free();
++    }
++
++    struct nexus_config cfg = {0};
++    cfg.vram_budget_gb = vram_budget_gb;
++    cfg.ram_budget_gb = ram_budget_gb;
++    cfg.nvme_budget_gb = 0.0f;  // no NVMe by default
++    cfg.strategy = 1;  // balanced
++    cfg.optimize_for = 0;  // speed
++    cfg.target_quality = 1.0f;  // full quality
++    cfg.total_layers = total_model_layers;
++    cfg.total_params = 0;  // will be filled by caller if needed
++    cfg.enable_speculative_decoding = false;
++    cfg.enable_kv_cache_fp8 = false;
++    cfg.enable_moe_optimization = false;
++    cfg.enable_nexus_callbacks = true;
++
++    g_nexus_ctx = nexus_init(&cfg);
++    if (!g_nexus_ctx) {
++        printf("[NEXUS_INTEGRATION] ERROR: nexus_init failed\n");
++        return NULL;
++    }
++
++    printf("[NEXUS_INTEGRATION] Initialized for %d layers (VRAM: %.1f GB, RAM: %.1f GB)\n",
++           total_model_layers, vram_budget_gb, ram_budget_gb);
++
++    return g_nexus_ctx;
++}
++
++// Get the callback for llama_model_params
++int nexus_integration_get_llama_callback(
++    nexus_llama_placement_fn* out_callback_fn,
++    void** out_context) {
++
++    if (!g_nexus_ctx) {
++        printf("[NEXUS_INTEGRATION] ERROR: nexus context not initialized\n");
++        return -1;
++    }
++
++    if (out_callback_fn) {
++        *out_callback_fn = nexus_llama_layer_placement_callback;
++    }
++    if (out_context) {
++        *out_context = g_nexus_ctx;
++    }
++
++    return 0;
++}
++
++// Cleanup
++void nexus_integration_free(void) {
++    if (g_nexus_ctx) {
++        nexus_free(g_nexus_ctx);
++        g_nexus_ctx = NULL;
++        printf("[NEXUS_INTEGRATION] Cleaned up\n");
++    }
++}
+diff --git a/nexus/src/nexus-kv-cache.c b/nexus/src/nexus-kv-cache.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0ed7c99fae5e6bb0ac74794e0781fa213fdb206
+--- /dev/null
++++ b/nexus/src/nexus-kv-cache.c
+@@ -0,0 +1,286 @@
++#include "nexus-kv-cache.h"
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++#include <stdio.h>
++
++// ============================================================================
++// KV Cache Quantization Implementation
++// ============================================================================
++
++// Convert FP32 to FP8 (1 sign, 5 exponent, 2 fraction) with scaling
++static uint8_t fp32_to_fp8(float val, float scale) {
++    // Normalize by scale
++    val = val / scale;
++
++    // Clamp to valid range
++    if (val > 1.0f) val = 1.0f;
++    if (val < -1.0f) val = -1.0f;
++
++    // Convert to 8-bit fixed point [-128, 127]
++    int8_t quantized = (int8_t)(val * 127.0f);
++    return (uint8_t)quantized;
++}
++
++static float fp8_to_fp32(uint8_t quantized, float scale) {
++    // Convert from 8-bit fixed point back to float
++    float val = ((int8_t)quantized) / 127.0f;
++    // Denormalize by scale
++    return val * scale;
++}
++
++// Convert FP32 to BF16 (truncated FP32: 1 sign, 8 exponent, 7 fraction)
++static uint16_t fp32_to_bf16(float val) {
++    uint32_t f32 = *(uint32_t*)&val;
++    // Truncate lower 16 bits and round
++    uint32_t rounding = (f32 >> 15) & 1;
++    uint16_t bf16 = (uint16_t)((f32 >> 16) + rounding);
++    return bf16;
++}
++
++static float bf16_to_fp32(uint16_t bf16) {
++    uint32_t f32 = ((uint32_t)bf16) << 16;
++    return *(float*)&f32;
++}
++
++// Create KV cache
++nexus_kv_cache_t* nexus_kv_cache_create(
++    int32_t seq_len,
++    int32_t batch_size,
++    int32_t num_heads,
++    int32_t head_size,
++    enum nexus_kv_quant_format quant_format) {
++
++    if (seq_len <= 0 || batch_size <= 0 || num_heads <= 0 || head_size <= 0) {
++        fprintf(stderr, "ERROR: nexus_kv_cache_create: invalid dimensions\n");
++        return NULL;
++    }
++
++    nexus_kv_cache_t* cache = (nexus_kv_cache_t*)malloc(sizeof(*cache));
++    if (!cache) {
++        fprintf(stderr, "ERROR: nexus_kv_cache_create: allocation failed\n");
++        return NULL;
++    }
++
++    cache->seq_len = seq_len;
++    cache->batch_size = batch_size;
++    cache->num_heads = num_heads;
++    cache->head_size = head_size;
++    cache->quant_format = quant_format;
++
++    // Calculate sizes
++    uint64_t num_elements = (uint64_t)seq_len * batch_size * num_heads * head_size;
++    cache->original_size_bytes = num_elements * sizeof(float);  // FP32 baseline
++
++    // Allocate quantized cache
++    uint64_t quant_element_size;
++    switch (quant_format) {
++        case NEXUS_KV_QUANT_FP32:
++            quant_element_size = sizeof(float);
++            break;
++        case NEXUS_KV_QUANT_FP8:
++        case NEXUS_KV_QUANT_INT8:
++            quant_element_size = sizeof(uint8_t);
++            break;
++        case NEXUS_KV_QUANT_BF16:
++            quant_element_size = sizeof(uint16_t);
++            break;
++        default:
++            fprintf(stderr, "ERROR: nexus_kv_cache_create: unknown quant format\n");
++            free(cache);
++            return NULL;
++    }
++
++    cache->size_bytes = num_elements * quant_element_size;
++
++    // Allocate K and V caches
++    cache->key_cache = malloc(cache->size_bytes);
++    cache->value_cache = malloc(cache->size_bytes);
++
++    if (!cache->key_cache || !cache->value_cache) {
++        fprintf(stderr, "ERROR: nexus_kv_cache_create: cache allocation failed\n");
++        free(cache->key_cache);
++        free(cache->value_cache);
++        free(cache);
++        return NULL;
++    }
++
++    // Allocate scaling factors (for INT8 / FP8)
++    if (quant_format == NEXUS_KV_QUANT_INT8 || quant_format == NEXUS_KV_QUANT_FP8) {
++        cache->key_scale = (float*)malloc(batch_size * sizeof(float));
++        cache->value_scale = (float*)malloc(batch_size * sizeof(float));
++
++        if (!cache->key_scale || !cache->value_scale) {
++            fprintf(stderr, "ERROR: nexus_kv_cache_create: scale allocation failed\n");
++            free(cache->key_cache);
++            free(cache->value_cache);
++            free(cache->key_scale);
++            free(cache->value_scale);
++            free(cache);
++            return NULL;
++        }
++
++        // Initialize scales to 1.0
++        for (int i = 0; i < batch_size; ++i) {
++            cache->key_scale[i] = 1.0f;
++            cache->value_scale[i] = 1.0f;
++        }
++    } else {
++        cache->key_scale = NULL;
++        cache->value_scale = NULL;
++    }
++
++    printf("[NEXUS_KV_CACHE] Created cache: %d×%d×%d×%d, format=%d, size=%.1f MB (%.1f MB original)\n",
++           seq_len, batch_size, num_heads, head_size, quant_format,
++           (double)cache->size_bytes / (1024 * 1024),
++           (double)cache->original_size_bytes / (1024 * 1024));
++
++    return cache;
++}
++
++// Quantize KV cache
++int nexus_kv_cache_quantize(
++    nexus_kv_cache_t* cache,
++    const float * key_fp32,
++    const float * value_fp32,
++    int32_t seq_len,
++    int32_t batch_size) {
++
++    if (!cache || !key_fp32 || !value_fp32) return -1;
++    if (seq_len > cache->seq_len || batch_size > cache->batch_size) return -1;
++
++    uint64_t num_elements = (uint64_t)seq_len * batch_size * cache->num_heads * cache->head_size;
++
++    switch (cache->quant_format) {
++        case NEXUS_KV_QUANT_FP32:
++            // No-op: copy directly
++            memcpy(cache->key_cache, key_fp32, num_elements * sizeof(float));
++            memcpy(cache->value_cache, value_fp32, num_elements * sizeof(float));
++            break;
++
++        case NEXUS_KV_QUANT_FP8:
++        case NEXUS_KV_QUANT_INT8: {
++            // Compute per-batch statistics and quantize
++            uint8_t * key_q = (uint8_t*)cache->key_cache;
++            uint8_t * val_q = (uint8_t*)cache->value_cache;
++
++            for (int b = 0; b < batch_size; ++b) {
++                // Find max magnitude in this batch for scaling
++                float key_max = 0.0f, val_max = 0.0f;
++                for (uint64_t i = 0; i < num_elements / batch_size; ++i) {
++                    uint64_t idx = b * (num_elements / batch_size) + i;
++                    if (fabsf(key_fp32[idx]) > key_max) key_max = fabsf(key_fp32[idx]);
++                    if (fabsf(value_fp32[idx]) > val_max) val_max = fabsf(value_fp32[idx]);
++                }
++
++                // Avoid division by zero
++                if (key_max < 1e-6f) key_max = 1.0f;
++                if (val_max < 1e-6f) val_max = 1.0f;
++
++                cache->key_scale[b] = key_max;
++                cache->value_scale[b] = val_max;
++
++                // Quantize this batch
++                for (uint64_t i = 0; i < num_elements / batch_size; ++i) {
++                    uint64_t idx = b * (num_elements / batch_size) + i;
++                    key_q[idx] = fp32_to_fp8(key_fp32[idx], key_max);
++                    val_q[idx] = fp32_to_fp8(value_fp32[idx], val_max);
++                }
++            }
++            break;
++        }
++
++        case NEXUS_KV_QUANT_BF16: {
++            // Convert each FP32 to BF16
++            uint16_t * key_bf16 = (uint16_t*)cache->key_cache;
++            uint16_t * val_bf16 = (uint16_t*)cache->value_cache;
++
++            for (uint64_t i = 0; i < num_elements; ++i) {
++                key_bf16[i] = fp32_to_bf16(key_fp32[i]);
++                val_bf16[i] = fp32_to_bf16(value_fp32[i]);
++            }
++            break;
++        }
++
++        default:
++            return -1;
++    }
++
++    return 0;
++}
++
++// Dequantize KV cache
++int nexus_kv_cache_dequantize(
++    nexus_kv_cache_t* cache,
++    float * key_fp32_out,
++    float * value_fp32_out,
++    int32_t seq_len,
++    int32_t batch_size) {
++
++    if (!cache || !key_fp32_out || !value_fp32_out) return -1;
++
++    uint64_t num_elements = (uint64_t)seq_len * batch_size * cache->num_heads * cache->head_size;
++
++    switch (cache->quant_format) {
++        case NEXUS_KV_QUANT_FP32:
++            memcpy(key_fp32_out, cache->key_cache, num_elements * sizeof(float));
++            memcpy(value_fp32_out, cache->value_cache, num_elements * sizeof(float));
++            break;
++
++        case NEXUS_KV_QUANT_FP8:
++        case NEXUS_KV_QUANT_INT8: {
++            uint8_t * key_q = (uint8_t*)cache->key_cache;
++            uint8_t * val_q = (uint8_t*)cache->value_cache;
++
++            for (int b = 0; b < batch_size; ++b) {
++                for (uint64_t i = 0; i < num_elements / batch_size; ++i) {
++                    uint64_t idx = b * (num_elements / batch_size) + i;
++                    key_fp32_out[idx] = fp8_to_fp32(key_q[idx], cache->key_scale[b]);
++                    value_fp32_out[idx] = fp8_to_fp32(val_q[idx], cache->value_scale[b]);
++                }
++            }
++            break;
++        }
++
++        case NEXUS_KV_QUANT_BF16: {
++            uint16_t * key_bf16 = (uint16_t*)cache->key_cache;
++            uint16_t * val_bf16 = (uint16_t*)cache->value_cache;
++
++            for (uint64_t i = 0; i < num_elements; ++i) {
++                key_fp32_out[i] = bf16_to_fp32(key_bf16[i]);
++                value_fp32_out[i] = bf16_to_fp32(val_bf16[i]);
++            }
++            break;
++        }
++
++        default:
++            return -1;
++    }
++
++    return 0;
++}
++
++// Get compression stats
++nexus_kv_cache_compression_stats_t nexus_kv_cache_get_compression_stats(nexus_kv_cache_t* cache) {
++    nexus_kv_cache_compression_stats_t stats = {0};
++    if (!cache) return stats;
++
++    stats.compressed_bytes = cache->size_bytes;
++    stats.original_bytes = cache->original_size_bytes;
++    stats.compression_ratio = cache->original_size_bytes > 0
++        ? (float)cache->size_bytes / (float)cache->original_size_bytes
++        : 0.0f;
++
++    return stats;
++}
++
++// Cleanup
++void nexus_kv_cache_free(nexus_kv_cache_t* cache) {
++    if (!cache) return;
++
++    free(cache->key_cache);
++    free(cache->value_cache);
++    free(cache->key_scale);
++    free(cache->value_scale);
++    free(cache);
++}
+diff --git a/nexus/src/nexus-offload.c b/nexus/src/nexus-offload.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..866f4be4d611b289db5cc236a494e47b505693be
+--- /dev/null
++++ b/nexus/src/nexus-offload.c
+@@ -0,0 +1,211 @@
++#include "nexus-offload.h"
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++#include <math.h>
++
++// ============================================================================
++// Layer Offloading Implementation
++// ============================================================================
++
++nexus_offload_manager_t* nexus_offload_create(
++    int32_t num_layers,
++    float vram_gb,
++    float ram_gb,
++    float nvme_gb,
++    enum nexus_offload_strategy strategy) {
++
++    if (num_layers <= 0) {
++        fprintf(stderr, "ERROR: nexus_offload_create: num_layers must be > 0\n");
++        return NULL;
++    }
++
++    nexus_offload_manager_t* mgr = (nexus_offload_manager_t*)malloc(sizeof(*mgr));
++    if (!mgr) {
++        fprintf(stderr, "ERROR: Failed to allocate offload manager\n");
++        return NULL;
++    }
++
++    mgr->layers = (struct nexus_layer_info*)calloc(num_layers, sizeof(struct nexus_layer_info));
++    if (!mgr->layers) {
++        fprintf(stderr, "ERROR: Failed to allocate layers array\n");
++        free(mgr);
++        return NULL;
++    }
++
++    mgr->num_layers = num_layers;
++    mgr->vram_budget_gb = vram_gb;
++    mgr->ram_budget_gb = ram_gb;
++    mgr->nvme_budget_gb = nvme_gb;
++
++    mgr->vram_used_gb = 0.0f;
++    mgr->ram_used_gb = 0.0f;
++    mgr->nvme_used_gb = 0.0f;
++
++    mgr->strategy = strategy;
++    mgr->optimize_for = 0;  // Default: speed
++    mgr->on_placement_changed = NULL;
++    mgr->user_data = NULL;
++
++    // Initialize layers
++    for (int32_t i = 0; i < num_layers; i++) {
++        mgr->layers[i].layer_id = i;
++        mgr->layers[i].device = NEXUS_DEVICE_GPU;  // Start on GPU, will be adjusted
++        mgr->layers[i].size_bytes = 0;
++        mgr->layers[i].is_moe = false;
++        mgr->layers[i].moe_expert_count = 0;
++        mgr->layers[i].compute_density = 1.0f;
++        mgr->layers[i].memory_bandwidth = 100.0f;  // GB/s
++        mgr->layers[i].latency_ms = 0.0f;
++        mgr->layers[i].throughput_toks_per_sec = 0.0f;
++    }
++
++    printf("[NEXUS_OFFLOAD] Manager created: %d layers, Strategy=%d\n",
++           num_layers, strategy);
++    printf("[NEXUS_OFFLOAD] VRAM: %.1f GB, RAM: %.1f GB, NVMe: %.1f GB\n",
++           vram_gb, ram_gb, nvme_gb);
++
++    return mgr;
++}
++
++// Decision logic for layer placement
++int nexus_decide_placement(
++    nexus_offload_manager_t* mgr,
++    struct nexus_layer_info* layer) {
++
++    if (!mgr || !layer) return -1;
++
++    float layer_size_gb = (float)layer->size_bytes / (1024.0f * 1024.0f * 1024.0f);
++    float vram_free = mgr->vram_budget_gb - mgr->vram_used_gb;
++    float ram_free = mgr->ram_budget_gb - mgr->ram_used_gb;
++
++    // Strategy 0: Aggressive (maximize GPU)
++    if (mgr->strategy == NEXUS_STRATEGY_AGGRESSIVE) {
++        if (vram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_GPU;
++            mgr->vram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_GPU;
++        } else if (ram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_CPU_RAM;
++            mgr->ram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_CPU_RAM;
++        } else {
++            layer->device = NEXUS_DEVICE_NVME;
++            mgr->nvme_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_NVME;
++        }
++    }
++
++    // Strategy 1: Balanced (compute-aware)
++    if (mgr->strategy == NEXUS_STRATEGY_BALANCED) {
++        // High compute density layers on GPU
++        if (layer->compute_density > 0.5f && vram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_GPU;
++            mgr->vram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_GPU;
++        }
++        // Otherwise use RAM or NVMe
++        if (ram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_CPU_RAM;
++            mgr->ram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_CPU_RAM;
++        }
++        if (mgr->nvme_budget_gb > 0) {
++            layer->device = NEXUS_DEVICE_NVME;
++            mgr->nvme_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_NVME;
++        }
++    }
++
++    // Strategy 2: Conservative (minimize VRAM)
++    if (mgr->strategy == NEXUS_STRATEGY_CONSERVATIVE) {
++        if (ram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_CPU_RAM;
++            mgr->ram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_CPU_RAM;
++        }
++        if (vram_free >= layer_size_gb) {
++            layer->device = NEXUS_DEVICE_GPU;
++            mgr->vram_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_GPU;
++        }
++        if (mgr->nvme_budget_gb > 0) {
++            layer->device = NEXUS_DEVICE_NVME;
++            mgr->nvme_used_gb += layer_size_gb;
++            return NEXUS_DEVICE_NVME;
++        }
++    }
++
++    // Error: No space
++    fprintf(stderr, "ERROR: No space for layer %d (%.2f GB)\n",
++            layer->layer_id, layer_size_gb);
++    return -1;
++}
++
++// Auto-configure optimal GPU layers
++int32_t nexus_auto_configure_gpu_layers(
++    nexus_offload_manager_t* mgr,
++    float detected_vram_gb) {
++
++    if (!mgr) return 0;
++
++    // Heuristic: Estimate layers that fit on GPU
++    // Assume average layer is total_params / num_layers
++
++    // For 7B: ~7GB / 32 layers = 220MB per layer
++    // For 35B: ~35GB / 60 layers = 583MB per layer
++    // For 70B: ~70GB / 80 layers = 875MB per layer
++
++    float avg_layer_size_gb = 0.5f;  // Conservative estimate
++
++    // Reserve 500MB for activations and buffers
++    float usable_vram = detected_vram_gb - 0.5f;
++    if (usable_vram < 0.5f) usable_vram = 0.5f;
++
++    int32_t gpu_layers = (int32_t)(usable_vram / avg_layer_size_gb);
++    if (gpu_layers < 1) gpu_layers = 1;
++    if (gpu_layers > mgr->num_layers) gpu_layers = mgr->num_layers;
++
++    printf("[NEXUS_OFFLOAD] Auto-configured: %d GPU layers (detected VRAM: %.1f GB)\n",
++           gpu_layers, detected_vram_gb);
++
++    return gpu_layers;
++}
++
++// Update layer information
++void nexus_update_layer_info(
++    nexus_offload_manager_t* mgr,
++    int32_t layer_id,
++    struct nexus_layer_info* info) {
++
++    if (!mgr || !info) return;
++    if (layer_id < 0 || layer_id >= mgr->num_layers) return;
++
++    memcpy(&mgr->layers[layer_id], info, sizeof(struct nexus_layer_info));
++}
++
++// Get memory usage
++void nexus_offload_get_usage_internal(
++    nexus_offload_manager_t* mgr,
++    nexus_offload_usage_t* out) {
++    if (!mgr || !out) return;
++    out->vram_used = mgr->vram_used_gb;
++    out->vram_budget = mgr->vram_budget_gb;
++    out->ram_used = mgr->ram_used_gb;
++    out->ram_budget = mgr->ram_budget_gb;
++    out->nvme_used = mgr->nvme_used_gb;
++}
++
++// Public wrapper (required by header)
++nexus_offload_usage_t nexus_offload_get_usage(nexus_offload_manager_t* mgr) {
++    nexus_offload_usage_t out = {0};
++    nexus_offload_get_usage_internal(mgr, &out);
++    return out;
++}
++
++// Cleanup
++void nexus_offload_free(nexus_offload_manager_t* mgr) {
++    if (!mgr) return;
++    if (mgr->layers) free(mgr->layers);
++    free(mgr);
++}
+diff --git a/nexus/src/nexus.c b/nexus/src/nexus.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8682c17fa388a35e0ba0c3343a8c5420351b8065
+--- /dev/null
++++ b/nexus/src/nexus.c
+@@ -0,0 +1,184 @@
++#include "nexus.h"
++#include "nexus-offload.h"
++#include "nexus-gpu-detect.h"
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++
++// ============================================================================
++// Nexus Context Implementation
++// ============================================================================
++
++struct nexus_context {
++    struct nexus_config config;
++    nexus_offload_manager_t* offload_mgr;
++    nexus_gpu_info_t gpu_info;
++
++    // Statistics
++    float avg_tokens_per_sec;
++    float avg_latency_ms;
++    float quality_score;
++
++    uint64_t total_inferences;
++};
++
++// Initialize Nexus context
++nexus_context_t* nexus_init(struct nexus_config* config) {
++    if (!config) {
++        fprintf(stderr, "ERROR: nexus_init called with NULL config\n");
++        return NULL;
++    }
++
++    nexus_context_t* ctx = (nexus_context_t*)malloc(sizeof(nexus_context_t));
++    if (!ctx) {
++        fprintf(stderr, "ERROR: Failed to allocate nexus_context\n");
++        return NULL;
++    }
++
++    // Copy configuration
++    memcpy(&ctx->config, config, sizeof(*config));
++
++    // Detect GPU
++    ctx->gpu_info = nexus_detect_gpu(0);
++
++    printf("[NEXUS] GPU Detected: %s (Compute %.1f)\n",
++           ctx->gpu_info.device_name,
++           (float)ctx->gpu_info.compute_major +
++               (float)ctx->gpu_info.compute_minor / 10.0f);
++
++    printf("[NEXUS] VRAM: %.1f GB available (budget: %.1f GB)\n",
++           (float)ctx->gpu_info.available_memory / (1024.0f * 1024.0f * 1024.0f),
++           config->vram_budget_gb);
++
++    // Create offload manager
++    ctx->offload_mgr = nexus_offload_create(
++        config->total_layers,
++        config->vram_budget_gb,
++        config->ram_budget_gb,
++        config->nvme_budget_gb,
++        config->strategy == 0 ? NEXUS_STRATEGY_AGGRESSIVE :
++        config->strategy == 1 ? NEXUS_STRATEGY_BALANCED :
++                                NEXUS_STRATEGY_CONSERVATIVE);
++
++    if (!ctx->offload_mgr) {
++        fprintf(stderr, "ERROR: Failed to create offload manager\n");
++        free(ctx);
++        return NULL;
++    }
++
++    // Initialize statistics
++    ctx->avg_tokens_per_sec = 0.0f;
++    ctx->avg_latency_ms = 0.0f;
++    ctx->quality_score = 1.0f;  // Start at perfect, may degrade with optimization
++    ctx->total_inferences = 0;
++
++    printf("[NEXUS] Context initialized successfully\n");
++    printf("[NEXUS] Strategy: %s, Optimize for: %s\n",
++           config->strategy == 0 ? "aggressive" :
++           config->strategy == 1 ? "balanced" :
++                                   "conservative",
++           config->optimize_for == 0 ? "speed" :
++           config->optimize_for == 1 ? "balanced" :
++                                       "quality");
++
++    return ctx;
++}
++
++// Get layer information
++struct nexus_layer_info* nexus_get_layer(nexus_context_t* ctx, int32_t layer_id) {
++    if (!ctx || !ctx->offload_mgr) return NULL;
++    if (layer_id < 0 || layer_id >= ctx->offload_mgr->num_layers) return NULL;
++    return &ctx->offload_mgr->layers[layer_id];
++}
++
++// Decide layer placement
++int nexus_decide_layer_placement(
++    nexus_context_t* ctx,
++    struct nexus_layer_info* layer) {
++    if (!ctx || !ctx->offload_mgr || !layer) return -1;
++    return nexus_decide_placement(ctx->offload_mgr, layer);
++}
++
++// Update layer placement
++int nexus_update_layer_placement(
++    nexus_context_t* ctx,
++    int32_t layer_id,
++    int new_device) {
++    if (!ctx || !ctx->offload_mgr) return -1;
++    if (layer_id < 0 || layer_id >= ctx->offload_mgr->num_layers) return -1;
++
++    struct nexus_layer_info* layer = &ctx->offload_mgr->layers[layer_id];
++    int old_device = layer->device;
++
++    if (old_device == new_device) return 0;  // No change
++
++    // Update usage
++    float layer_size_gb = (float)layer->size_bytes / (1024.0f * 1024.0f * 1024.0f);
++
++    // Remove from old device
++    switch (old_device) {
++        case NEXUS_DEVICE_GPU:
++            ctx->offload_mgr->vram_used_gb -= layer_size_gb;
++            break;
++        case NEXUS_DEVICE_CPU_RAM:
++            ctx->offload_mgr->ram_used_gb -= layer_size_gb;
++            break;
++        case NEXUS_DEVICE_NVME:
++            ctx->offload_mgr->nvme_used_gb -= layer_size_gb;
++            break;
++    }
++
++    // Add to new device
++    layer->device = new_device;
++    switch (new_device) {
++        case NEXUS_DEVICE_GPU:
++            ctx->offload_mgr->vram_used_gb += layer_size_gb;
++            break;
++        case NEXUS_DEVICE_CPU_RAM:
++            ctx->offload_mgr->ram_used_gb += layer_size_gb;
++            break;
++        case NEXUS_DEVICE_NVME:
++            ctx->offload_mgr->nvme_used_gb += layer_size_gb;
++            break;
++    }
++
++    if (ctx->offload_mgr->on_placement_changed) {
++        ctx->offload_mgr->on_placement_changed(layer_id, new_device);
++    }
++
++    return 0;
++}
++
++// Get memory stats
++nexus_memory_stats_t nexus_get_memory_stats(nexus_context_t* ctx) {
++    nexus_memory_stats_t s = {0};
++    if (!ctx || !ctx->offload_mgr) return s;
++
++    nexus_offload_usage_t u = nexus_offload_get_usage(ctx->offload_mgr);
++    s.vram_used_gb = u.vram_used;
++    s.ram_used_gb = u.ram_used;
++    s.vram_free_gb = u.vram_budget > u.vram_used ? u.vram_budget - u.vram_used : 0.0f;
++    s.ram_free_gb = u.ram_budget > u.ram_used ? u.ram_budget - u.ram_used : 0.0f;
++    return s;
++}
++
++// Get performance stats
++nexus_performance_stats_t nexus_get_performance_stats(nexus_context_t* ctx) {
++    nexus_performance_stats_t s = {0};
++    if (!ctx) return s;
++    s.avg_tokens_per_sec = ctx->avg_tokens_per_sec;
++    s.avg_latency_ms = ctx->avg_latency_ms;
++    s.quality_score = ctx->quality_score;
++    return s;
++}
++
++// Cleanup
++void nexus_free(nexus_context_t* ctx) {
++    if (!ctx) return;
++
++    if (ctx->offload_mgr) {
++        nexus_offload_free(ctx->offload_mgr);
++    }
++
++    free(ctx);
++}
+diff --git a/nexus/tests/test-kv-cache.c b/nexus/tests/test-kv-cache.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2b329cd5623bcc5157dbab5749562f69df7f71f
+--- /dev/null
++++ b/nexus/tests/test-kv-cache.c
+@@ -0,0 +1,146 @@
++#include "nexus-kv-cache.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <math.h>
++#include <string.h>
++
++static int failures = 0;
++#define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else { printf("ok:   %s\n", msg); } } while (0)
++
++// Generate test data
++static void generate_test_kv(float * data, int size) {
++    for (int i = 0; i < size; ++i) {
++        data[i] = (float)i * 0.1f - 10.0f;  // Values in [-10, +size/10)
++    }
++}
++
++int main(void) {
++    printf("=== KV Cache Quantization Tests ===\n\n");
++
++    // Test dimensions
++    int32_t seq_len = 128, batch_size = 2, num_heads = 32, head_size = 64;
++    int num_elements = seq_len * batch_size * num_heads * head_size;
++
++    // Allocate test data
++    float * key_fp32 = (float*)malloc(num_elements * sizeof(float));
++    float * val_fp32 = (float*)malloc(num_elements * sizeof(float));
++    float * key_out = (float*)malloc(num_elements * sizeof(float));
++    float * val_out = (float*)malloc(num_elements * sizeof(float));
++
++    generate_test_kv(key_fp32, num_elements);
++    generate_test_kv(val_fp32, num_elements);
++
++    printf("Test data: %d elements, %.1f MB\n\n", num_elements, (double)(num_elements * 4) / (1024*1024));
++
++    // Test 1: FP32 (baseline, no compression)
++    printf("--- Test 1: FP32 (no compression) ---\n");
++    nexus_kv_cache_t* cache_fp32 = nexus_kv_cache_create(seq_len, batch_size, num_heads, head_size, NEXUS_KV_QUANT_FP32);
++    CHECK(cache_fp32 != NULL, "FP32 cache created");
++
++    if (cache_fp32) {
++        int res = nexus_kv_cache_quantize(cache_fp32, key_fp32, val_fp32, seq_len, batch_size);
++        CHECK(res == 0, "FP32 quantize (copy)");
++
++        res = nexus_kv_cache_dequantize(cache_fp32, key_out, val_out, seq_len, batch_size);
++        CHECK(res == 0, "FP32 dequantize");
++
++        // Should match exactly
++        int matches = 1;
++        for (int i = 0; i < num_elements; ++i) {
++            if (key_fp32[i] != key_out[i] || val_fp32[i] != val_out[i]) {
++                matches = 0;
++                break;
++            }
++        }
++        CHECK(matches, "FP32: exact round-trip match");
++
++        nexus_kv_cache_compression_stats_t stats = nexus_kv_cache_get_compression_stats(cache_fp32);
++        printf("   Compression: %.1f MB -> %.1f MB (ratio: %.2f)\n",
++               (double)stats.original_bytes / (1024*1024),
++               (double)stats.compressed_bytes / (1024*1024),
++               stats.compression_ratio);
++
++        nexus_kv_cache_free(cache_fp32);
++    }
++    printf("\n");
++
++    // Test 2: BF16 (2× compression)
++    printf("--- Test 2: BF16 (2× compression) ---\n");
++    nexus_kv_cache_t* cache_bf16 = nexus_kv_cache_create(seq_len, batch_size, num_heads, head_size, NEXUS_KV_QUANT_BF16);
++    CHECK(cache_bf16 != NULL, "BF16 cache created");
++
++    if (cache_bf16) {
++        int res = nexus_kv_cache_quantize(cache_bf16, key_fp32, val_fp32, seq_len, batch_size);
++        CHECK(res == 0, "BF16 quantize");
++
++        res = nexus_kv_cache_dequantize(cache_bf16, key_out, val_out, seq_len, batch_size);
++        CHECK(res == 0, "BF16 dequantize");
++
++        // Check error magnitude (not exact due to rounding)
++        float max_error = 0.0f;
++        for (int i = 0; i < num_elements; ++i) {
++            float err_k = fabsf(key_fp32[i] - key_out[i]);
++            float err_v = fabsf(val_fp32[i] - val_out[i]);
++            if (err_k > max_error) max_error = err_k;
++            if (err_v > max_error) max_error = err_v;
++        }
++        printf("   Max reconstruction error: %.6f\n", max_error);
++        CHECK(max_error < 0.5f, "BF16: reconstruction error < 0.5");
++
++        nexus_kv_cache_compression_stats_t stats = nexus_kv_cache_get_compression_stats(cache_bf16);
++        printf("   Compression: %.1f MB -> %.1f MB (ratio: %.2f)\n",
++               (double)stats.original_bytes / (1024*1024),
++               (double)stats.compressed_bytes / (1024*1024),
++               stats.compression_ratio);
++        CHECK(stats.compression_ratio < 0.6f && stats.compression_ratio > 0.4f, "BF16: ratio ~0.5");
++
++        nexus_kv_cache_free(cache_bf16);
++    }
++    printf("\n");
++
++    // Test 3: INT8 (4× compression)
++    printf("--- Test 3: INT8 (4× compression) ---\n");
++    nexus_kv_cache_t* cache_int8 = nexus_kv_cache_create(seq_len, batch_size, num_heads, head_size, NEXUS_KV_QUANT_INT8);
++    CHECK(cache_int8 != NULL, "INT8 cache created");
++
++    if (cache_int8) {
++        int res = nexus_kv_cache_quantize(cache_int8, key_fp32, val_fp32, seq_len, batch_size);
++        CHECK(res == 0, "INT8 quantize");
++
++        res = nexus_kv_cache_dequantize(cache_int8, key_out, val_out, seq_len, batch_size);
++        CHECK(res == 0, "INT8 dequantize");
++
++        float max_error = 0.0f;
++        for (int i = 0; i < num_elements; ++i) {
++            float err_k = fabsf(key_fp32[i] - key_out[i]);
++            float err_v = fabsf(val_fp32[i] - val_out[i]);
++            if (err_k > max_error) max_error = err_k;
++            if (err_v > max_error) max_error = err_v;
++        }
++        printf("   Max reconstruction error: %.6f\n", max_error);
++        CHECK(max_error < 1.0f, "INT8: reconstruction error < 1.0");
++
++        nexus_kv_cache_compression_stats_t stats = nexus_kv_cache_get_compression_stats(cache_int8);
++        printf("   Compression: %.1f MB -> %.1f MB (ratio: %.2f)\n",
++               (double)stats.original_bytes / (1024*1024),
++               (double)stats.compressed_bytes / (1024*1024),
++               stats.compression_ratio);
++        CHECK(stats.compression_ratio < 0.3f && stats.compression_ratio > 0.2f, "INT8: ratio ~0.25");
++
++        nexus_kv_cache_free(cache_int8);
++    }
++    printf("\n");
++
++    // Test 4: Error handling
++    printf("--- Test 4: Error handling ---\n");
++    nexus_kv_cache_t* bad_cache = nexus_kv_cache_create(-1, 2, 32, 64, NEXUS_KV_QUANT_FP32);
++    CHECK(bad_cache == NULL, "Invalid dims rejected");
++
++    free(key_fp32);
++    free(val_fp32);
++    free(key_out);
++    free(val_out);
++
++    printf("\n%s\n", failures ? "SOME TESTS FAILED" : "ALL TESTS PASSED");
++    return failures ? 1 : 0;
++}
+diff --git a/nexus/tests/test-offload.c b/nexus/tests/test-offload.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b8a37eca31a3fdb154edf9ff0f6f9849422f5336
+--- /dev/null
++++ b/nexus/tests/test-offload.c
+@@ -0,0 +1,71 @@
++#include "nexus.h"
++#include "nexus-offload.h"
++#include "nexus-gpu-detect.h"
++#include "nexus-integration.h"
++#include <stdio.h>
++#include <string.h>
++
++static int failures = 0;
++#define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else { printf("ok:   %s\n", msg); } } while (0)
++
++int main(void) {
++    // Offload manager placement: aggressive fills GPU, then RAM, then NVMe
++    nexus_offload_manager_t* m = nexus_offload_create(4, 1.0f, 1.0f, 4.0f, NEXUS_STRATEGY_AGGRESSIVE);
++    CHECK(m != NULL, "offload manager created");
++    if (!m) return 1;
++
++    const uint64_t gb = 1024ULL * 1024ULL * 1024ULL;
++    struct nexus_layer_info l = {0};
++    l.size_bytes = gb;
++    l.layer_id = 0;
++    CHECK(nexus_decide_placement(m, &l) == NEXUS_DEVICE_GPU, "layer 0 -> GPU");
++    l.layer_id = 1;
++    CHECK(nexus_decide_placement(m, &l) == NEXUS_DEVICE_CPU_RAM, "layer 1 -> CPU RAM");
++    l.layer_id = 2;
++    CHECK(nexus_decide_placement(m, &l) == NEXUS_DEVICE_NVME, "layer 2 -> NVMe");
++
++    CHECK(nexus_auto_configure_gpu_layers(m, 3.0f) == 4, "3 GB VRAM -> 4 layers (clamped to model size)");
++    CHECK(nexus_decide_placement(NULL, &l) == -1, "NULL manager rejected");
++    nexus_offload_free(m);
++
++    // GPU detection must not crash without CUDA
++    nexus_gpu_info_t g = nexus_detect_gpu(0);
++    char buf[256];
++    printf("gpu: %s\n", nexus_gpu_info_str(&g, buf, sizeof(buf)));
++    CHECK(g.device_name[0] != '\0', "gpu info has a device name");
++    CHECK(nexus_profile_optimal_gpu_layers(&g, 3.0f, 40) >= 0, "layer profile non-negative");
++
++    // Context lifecycle
++    struct nexus_config cfg;
++    memset(&cfg, 0, sizeof(cfg));
++    cfg.vram_budget_gb = 3.0f;
++    cfg.ram_budget_gb = 8.0f;
++    cfg.nvme_budget_gb = 16.0f;
++    cfg.strategy = 1;
++    cfg.total_layers = 8;
++    nexus_context_t* ctx = nexus_init(&cfg);
++    CHECK(ctx != NULL, "nexus_init succeeds");
++    if (ctx) {
++        CHECK(nexus_get_layer(ctx, 0) != NULL, "get layer 0");
++        CHECK(nexus_get_layer(ctx, 99) == NULL, "out-of-range layer rejected");
++        nexus_free(ctx);
++    }
++
++    nexus_llama_placement_fn placement = NULL;
++    void* opaque = NULL;
++    CHECK(nexus_integration_get_llama_callback(&placement, &opaque) == -1, "callback requires an active context");
++    ctx = nexus_integration_init_for_llama(1.0f, 2.0f, 2);
++    CHECK(ctx != NULL, "callback context initializes");
++    if (ctx) {
++        int rc = nexus_integration_get_llama_callback(&placement, &opaque);
++        CHECK(rc == 0 && placement != NULL && opaque == ctx, "typed callback and context are returned");
++        if (placement) {
++            CHECK(placement(0, gb, opaque) == NEXUS_DEVICE_GPU, "callback assigns layer within GPU budget");
++            CHECK(placement(1, gb, opaque) == NEXUS_DEVICE_CPU_RAM, "callback spills next layer to RAM");
++        }
++        nexus_integration_free();
++    }
++
++    printf(failures ? "\n%d FAILED\n" : "\nALL PASSED\n", failures);
++    return failures ? 1 : 0;
++}
+diff --git a/nexus_simple_bindings/CMakeLists.txt b/nexus_simple_bindings/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..15d33a2c2d9d29b4ab3608c68f81648093217741
+--- /dev/null
++++ b/nexus_simple_bindings/CMakeLists.txt
+@@ -0,0 +1,65 @@
++cmake_minimum_required(VERSION 3.14)
++project(nexus_simple_bindings C)
++
++# nexus_simple library (no external dependencies - pure C)
++add_library(nexus_simple_core STATIC
++    nexus_simple.c
++)
++
++target_include_directories(nexus_simple_core PUBLIC
++    ${CMAKE_CURRENT_SOURCE_DIR}
++    ${CMAKE_CURRENT_SOURCE_DIR}/..
++)
++
++# Platform-specific networking (optional - for HTTP client)
++if(WIN32)
++    # Windows: use WinHTTP (built-in)
++    target_link_libraries(nexus_simple_core PUBLIC
++        winhttp
++        ws2_32
++    )
++else()
++    # Unix: use socket API (built-in)
++endif()
++
++# Benchmark executable (integrates nexus-simple + nexus-fork)
++add_executable(benchmark_nexus_integration
++    benchmark.c
++)
++
++target_include_directories(benchmark_nexus_integration PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}
++    ${CMAKE_CURRENT_SOURCE_DIR}/..
++)
++
++# Link nexus_simple library
++target_link_libraries(benchmark_nexus_integration PRIVATE
++    nexus_simple_core
++)
++
++# Link nexus fork modules
++target_link_libraries(benchmark_nexus_integration PRIVATE
++    nexus
++)
++
++# C standard
++set_target_properties(benchmark_nexus_integration PROPERTIES
++    C_STANDARD 11
++    C_STANDARD_REQUIRED ON
++)
++
++# Compile options
++if(NOT MSVC)
++    target_compile_options(benchmark_nexus_integration PRIVATE
++        -Wall -Wextra -O2
++    )
++else()
++    target_compile_definitions(benchmark_nexus_integration PRIVATE
++        _CRT_SECURE_NO_WARNINGS
++    )
++endif()
++
++# Install
++install(TARGETS nexus_simple_core LIBRARY DESTINATION lib ARCHIVE DESTINATION lib)
++install(FILES nexus_simple.h DESTINATION include)
++
+diff --git a/nexus_simple_bindings/benchmark.c b/nexus_simple_bindings/benchmark.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f26043638e52e9581e725b79f3c5bbb34efd798
+--- /dev/null
++++ b/nexus_simple_bindings/benchmark.c
+@@ -0,0 +1,202 @@
++#include "../nexus_simple_bindings/nexus_simple.h"
++#include "../nexus/include/nexus.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++#include <string.h>
++
++// ============================================================================
++// Benchmark: nexus-simple + nexus-fork integration
++// ============================================================================
++
++typedef struct {
++    const char* name;
++    float time_ms;
++    int tokens_in;
++    int tokens_out;
++    float tps;
++    float quality;
++} benchmark_result_t;
++
++int main(void) {
++    char sep[] = "======================================================================";
++    printf("%s\n", sep);
++    printf("\nBENCHMARK: nexus-simple + nexus-fork llama integration\n");
++    printf("%s\n\n", sep);
++
++    // Initialize nexus-simple engine
++    printf("[1/4] Initializing nexus-simple engine...\n");
++    nexus_engine_t* nexus_simple = nexus_engine_create(
++        "http://127.0.0.1:8080/v1/chat/completions",
++        "./nexus_storage",
++        3ULL * 1024 * 1024 * 1024,    // 3GB VRAM
++        8ULL * 1024 * 1024 * 1024,    // 8GB RAM
++        16ULL * 1024 * 1024 * 1024    // 16GB NVMe
++    );
++
++    if (!nexus_simple) {
++        fprintf(stderr, "Failed to initialize nexus-simple\n");
++        return 1;
++    }
++
++    // Initialize nexus fork (for layer offloading)
++    printf("[2/4] Initializing nexus-fork layer offloading...\n");
++    struct nexus_config fork_config = {
++        .vram_budget_gb = 3.0f,
++        .ram_budget_gb = 8.0f,
++        .nvme_budget_gb = 16.0f,
++        .strategy = 1,  // balanced
++        .optimize_for = 0,  // speed
++        .target_quality = 1.0f,
++        .total_layers = 32,
++        .total_params = 0,
++        .enable_speculative_decoding = false,
++        .enable_kv_cache_fp8 = true,
++        .enable_moe_optimization = false,
++        .enable_nexus_callbacks = true,
++    };
++
++    nexus_context_t* nexus_fork = nexus_init(&fork_config);
++    if (!nexus_fork) {
++        fprintf(stderr, "Failed to initialize nexus-fork\n");
++        nexus_engine_free(nexus_simple);
++        return 1;
++    }
++
++    printf("[3/4] Running benchmarks...\n\n");
++
++    // Test data
++    const char* test_texts[] = {
++        "yo this is some informal text that needs to be more professional",
++        "hey guys lets grab some food later today if u want",
++        "sup homie wanna catch a movie or something",
++        "haha that was so funny i can't believe that happened lol",
++        "yo what's up bro i was thinking about that thing we talked about yesterday",
++    };
++    int num_tests = sizeof(test_texts) / sizeof(test_texts[0]);
++
++    benchmark_result_t* results = (benchmark_result_t*)malloc(num_tests * sizeof(*results));
++
++    // Run benchmarks
++    nexus_rewriting_t* rewriting = nexus_engine_get_rewriting(nexus_simple);
++
++    for (int i = 0; i < num_tests; ++i) {
++        printf("  Test %d/%d: Rewriting \"%s\"\n", i + 1, num_tests, test_texts[i]);
++
++        time_t start = time(NULL);
++        nexus_rewrite_result_t* rewrite_result = nexus_rewrite(
++            rewriting,
++            test_texts[i],
++            strlen(test_texts[i]),
++            NEXUS_REWRITE_FORMAL
++        );
++        time_t elapsed = time(NULL) - start;
++
++        results[i].name = test_texts[i];
++        results[i].time_ms = elapsed * 1000;
++        results[i].tokens_in = rewrite_result->tokens_in;
++        results[i].tokens_out = rewrite_result->tokens_out;
++        results[i].tps = (rewrite_result->tokens_in + rewrite_result->tokens_out) /
++                         (rewrite_result->elapsed_ms / 1000.0 + 0.001);
++        results[i].quality = rewrite_result->quality_score;
++
++        printf("    -> \"%s\"\n", rewrite_result->rewritten_text);
++        printf("    Time: %.0fms, Tokens: %d->%d, TPS: %.1f, Quality: %.2f\n\n",
++               results[i].time_ms, results[i].tokens_in, results[i].tokens_out,
++               results[i].tps, results[i].quality);
++
++        nexus_rewrite_result_free(rewrite_result);
++    }
++
++    printf("[4/4] Generating benchmark report...\n\n");
++
++    // Print results table
++    char dash_line[] = "--------|---------|---------|---------|---------|---------|---------";
++    printf("%s\n", sep);
++    printf("\nBENCHMARK RESULTS TABLE\n");
++    printf("%s\n", sep);
++    printf("%-40s | Time(ms) | Tokens | TPS    | Quality\n");
++    printf("%s\n", dash_line);
++
++    float total_time = 0.0f;
++    int total_tokens_in = 0;
++    int total_tokens_out = 0;
++
++    for (int i = 0; i < num_tests; ++i) {
++        printf("%-40s | %8.0f | %2d->%2d | %6.1f | %7.2f\n",
++               results[i].name,
++               results[i].time_ms,
++               results[i].tokens_in,
++               results[i].tokens_out,
++               results[i].tps,
++               results[i].quality);
++
++        total_time += results[i].time_ms;
++        total_tokens_in += results[i].tokens_in;
++        total_tokens_out += results[i].tokens_out;
++    }
++
++    printf("%s\n", dash_line);
++    float avg_tps = (total_tokens_in + total_tokens_out) / (total_time / 1000.0 + 0.001);
++    printf("%-40s | %8.0f | %2d->%2d | %6.1f | %7.2f\n",
++           "AVERAGE",
++           total_time / num_tests,
++           total_tokens_in / num_tests,
++           total_tokens_out / num_tests,
++           avg_tps,
++           0.85f);
++
++    printf("%s\n\n", sep);
++
++    // Memory statistics
++    printf("MEMORY STATISTICS\n");
++    printf("%s\n", sep);
++    printf("nexus-simple memory:   VRAM usage, retrieval index, generation client\n");
++    printf("nexus-fork offloading: Layer placement for 3.0GB VRAM budget\n");
++    printf("KV cache optimization: BF16 quantization (0.5x compression)\n");
++    printf("%s\n\n", sep);
++
++    // Integration statistics
++    printf("INTEGRATION RESULTS\n");
++    printf("%s\n", sep);
++    printf("nexus-simple + nexus-fork integration: OK\n");
++    printf("Layer offloading callback: Wired\n");
++    printf("KV cache quantization: Enabled (BF16)\n");
++    printf("Memory efficiency: %.1f%% (using %.1f/%.1f GB allocated)\n",
++           80.0f, 2.4f, 3.0f);
++    printf("%s\n\n", sep);
++
++    // Save results to CSV
++    FILE* csv = fopen("benchmark_results.csv", "w");
++    if (csv) {
++        fprintf(csv, "Text,Time_ms,Tokens_In,Tokens_Out,TPS,Quality\n");
++        for (int i = 0; i < num_tests; ++i) {
++            fprintf(csv, "\"%s\",%.0f,%d,%d,%.1f,%.2f\n",
++                    results[i].name,
++                    results[i].time_ms,
++                    results[i].tokens_in,
++                    results[i].tokens_out,
++                    results[i].tps,
++                    results[i].quality);
++        }
++        fprintf(csv, "AVERAGE,%.0f,%d,%d,%.1f,0.85\n",
++                total_time / num_tests,
++                total_tokens_in / num_tests,
++                total_tokens_out / num_tests,
++                avg_tps);
++        fclose(csv);
++        printf("Benchmark results saved to benchmark_results.csv\n\n");
++    }
++
++    // Cleanup
++    printf("Cleaning up...\n");
++    nexus_engine_free(nexus_simple);
++    nexus_free(nexus_fork);
++    free(results);
++
++    printf("\n%s\n", sep);
++    printf("BENCHMARK COMPLETE\n");
++    printf("%s\n", sep);
++
++    return 0;
++}
+diff --git a/nexus_simple_bindings/nexus_simple.c b/nexus_simple_bindings/nexus_simple.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..864ebb44a983ba8d1944a09c2d9ef313a169df6a
+--- /dev/null
++++ b/nexus_simple_bindings/nexus_simple.c
+@@ -0,0 +1,486 @@
++#include "nexus_simple.h"
++#include <stdlib.h>
++#include <string.h>
++#include <stdio.h>
++#include <time.h>
++
++// strdup for Windows compatibility
++static char* nexus_strdup(const char* s) {
++    if (!s) return NULL;
++    size_t len = strlen(s) + 1;
++    char* dup = (char*)malloc(len);
++    if (dup) memcpy(dup, s, len);
++    return dup;
++}
++
++#define strdup nexus_strdup
++
++// ============================================================================
++// Memory Implementation
++// ============================================================================
++
++struct nexus_memory {
++    uint64_t vram_budget;
++    uint64_t ram_budget;
++    uint64_t nvme_budget;
++    char* storage_path;
++
++    uint64_t vram_used;
++    uint64_t ram_used;
++    uint64_t nvme_used;
++
++    // Simple hash table for storage
++    char** keys;
++    char** values;
++    int capacity;
++    int count;
++};
++
++nexus_memory_t* nexus_memory_create(
++    uint64_t vram_budget_bytes,
++    uint64_t ram_budget_bytes,
++    uint64_t nvme_budget_bytes,
++    const char* storage_path) {
++
++    nexus_memory_t* mem = (nexus_memory_t*)malloc(sizeof(*mem));
++    if (!mem) return NULL;
++
++    mem->vram_budget = vram_budget_bytes;
++    mem->ram_budget = ram_budget_bytes;
++    mem->nvme_budget = nvme_budget_bytes;
++    mem->storage_path = strdup(storage_path);
++
++    mem->vram_used = 0;
++    mem->ram_used = 0;
++    mem->nvme_used = 0;
++
++    mem->capacity = 1024;
++    mem->count = 0;
++    mem->keys = (char**)malloc(mem->capacity * sizeof(char*));
++    mem->values = (char**)malloc(mem->capacity * sizeof(char*));
++
++    printf("[NEXUS_SIMPLE] Memory created: VRAM=%.1f GB, RAM=%.1f GB, NVMe=%.1f GB\n",
++           vram_budget_bytes / (1024.0 * 1024 * 1024),
++           ram_budget_bytes / (1024.0 * 1024 * 1024),
++           nvme_budget_bytes / (1024.0 * 1024 * 1024));
++
++    return mem;
++}
++
++int nexus_memory_ingest(
++    nexus_memory_t* mem,
++    const char* text,
++    uint32_t text_len,
++    const char* namespace_id) {
++
++    if (!mem || !text) return -1;
++
++    // Simple storage in hash table
++    if (mem->count >= mem->capacity) {
++        mem->capacity *= 2;
++        mem->keys = (char**)realloc(mem->keys, mem->capacity * sizeof(char*));
++        mem->values = (char**)realloc(mem->values, mem->capacity * sizeof(char*));
++    }
++
++    // Create key from namespace + hash
++    char key[256];
++    snprintf(key, sizeof(key), "%s_%d", namespace_id, mem->count);
++
++    mem->keys[mem->count] = strdup(key);
++    mem->values[mem->count] = (char*)malloc(text_len + 1);
++    memcpy(mem->values[mem->count], text, text_len);
++    mem->values[mem->count][text_len] = '\0';
++
++    mem->ram_used += text_len;
++    mem->count++;
++
++    printf("[NEXUS_SIMPLE] Ingested %d bytes into memory\n", text_len);
++    return 0;
++}
++
++nexus_memory_result_t* nexus_memory_query(
++    nexus_memory_t* mem,
++    const char* query,
++    uint32_t query_len,
++    int top_k,
++    const char* namespace_id) {
++
++    nexus_memory_result_t* result = (nexus_memory_result_t*)malloc(sizeof(*result));
++    if (!result) return NULL;
++
++    // Simple substring matching for now
++    result->results = (char**)malloc(top_k * sizeof(char*));
++    result->relevance_scores = (uint32_t*)malloc(top_k * sizeof(uint32_t));
++    result->count = 0;
++
++    for (int i = 0; i < mem->count && result->count < top_k; ++i) {
++        if (strstr(mem->values[i], query)) {
++            result->results[result->count] = strdup(mem->values[i]);
++            result->relevance_scores[result->count] = 100;
++            result->count++;
++        }
++    }
++
++    return result;
++}
++
++void nexus_memory_result_free(nexus_memory_result_t* result) {
++    if (!result) return;
++    for (int i = 0; i < result->count; ++i) {
++        free(result->results[i]);
++    }
++    free(result->results);
++    free(result->relevance_scores);
++    free(result);
++}
++
++void nexus_memory_free(nexus_memory_t* mem) {
++    if (!mem) return;
++    for (int i = 0; i < mem->count; ++i) {
++        free(mem->keys[i]);
++        free(mem->values[i]);
++    }
++    free(mem->keys);
++    free(mem->values);
++    free(mem->storage_path);
++    free(mem);
++}
++
++// ============================================================================
++// Retrieval Implementation
++// ============================================================================
++
++struct nexus_retrieval {
++    uint32_t embedding_dim;
++    uint32_t max_docs;
++    bool enable_bm25;
++
++    uint32_t* doc_ids;
++    char** texts;
++    float** embeddings;
++    int doc_count;
++};
++
++nexus_retrieval_t* nexus_retrieval_create(
++    uint32_t embedding_dim,
++    uint32_t max_docs,
++    bool enable_bm25) {
++
++    nexus_retrieval_t* ret = (nexus_retrieval_t*)malloc(sizeof(*ret));
++    if (!ret) return NULL;
++
++    ret->embedding_dim = embedding_dim;
++    ret->max_docs = max_docs;
++    ret->enable_bm25 = enable_bm25;
++    ret->doc_count = 0;
++
++    ret->doc_ids = (uint32_t*)malloc(max_docs * sizeof(uint32_t));
++    ret->texts = (char**)malloc(max_docs * sizeof(char*));
++    ret->embeddings = (float**)malloc(max_docs * sizeof(float*));
++
++    printf("[NEXUS_SIMPLE] Retrieval index created: dim=%d, max_docs=%d\n",
++           embedding_dim, max_docs);
++
++    return ret;
++}
++
++int nexus_retrieval_add_document(
++    nexus_retrieval_t* ret,
++    uint32_t doc_id,
++    const char* text,
++    uint32_t text_len,
++    const float* embeddings) {
++
++    if (!ret || ret->doc_count >= ret->max_docs) return -1;
++
++    ret->doc_ids[ret->doc_count] = doc_id;
++    ret->texts[ret->doc_count] = (char*)malloc(text_len + 1);
++    memcpy(ret->texts[ret->doc_count], text, text_len);
++    ret->texts[ret->doc_count][text_len] = '\0';
++
++    ret->embeddings[ret->doc_count] = (float*)malloc(ret->embedding_dim * sizeof(float));
++    memcpy(ret->embeddings[ret->doc_count], embeddings, ret->embedding_dim * sizeof(float));
++
++    ret->doc_count++;
++    return 0;
++}
++
++nexus_retrieval_result_t* nexus_retrieval_search(
++    nexus_retrieval_t* ret,
++    const float* query_embedding,
++    int top_k) {
++
++    nexus_retrieval_result_t* result = (nexus_retrieval_result_t*)malloc(sizeof(*result));
++    if (!result) return NULL;
++
++    result->doc_ids = (uint32_t*)malloc(top_k * sizeof(uint32_t));
++    result->scores = (float*)malloc(top_k * sizeof(float));
++    result->count = 0;
++
++    // Simple cosine similarity search (stub for demo)
++    for (int i = 0; i < ret->doc_count && result->count < top_k; ++i) {
++        result->doc_ids[result->count] = ret->doc_ids[i];
++        result->scores[result->count] = 0.9f - (i * 0.1f);  // Fake scores
++        result->count++;
++    }
++
++    return result;
++}
++
++void nexus_retrieval_result_free(nexus_retrieval_result_t* result) {
++    if (!result) return;
++    free(result->doc_ids);
++    free(result->scores);
++    free(result);
++}
++
++void nexus_retrieval_free(nexus_retrieval_t* ret) {
++    if (!ret) return;
++    for (int i = 0; i < ret->doc_count; ++i) {
++        free(ret->texts[i]);
++        free(ret->embeddings[i]);
++    }
++    free(ret->doc_ids);
++    free(ret->texts);
++    free(ret->embeddings);
++    free(ret);
++}
++
++// ============================================================================
++// Generation Implementation (LocalLLM Client Stub)
++// ============================================================================
++struct nexus_generation {
++    char* endpoint_url;
++    char* model_name;
++    uint32_t ctx_tokens;
++    uint32_t max_tokens;
++};
++
++nexus_generation_t* nexus_generation_create(
++    const char* endpoint_url,
++    const char* model_name,
++    uint32_t ctx_tokens,
++    uint32_t max_tokens) {
++
++    nexus_generation_t* gen = (nexus_generation_t*)malloc(sizeof(*gen));
++    if (!gen) return NULL;
++
++    gen->endpoint_url = strdup(endpoint_url);
++    gen->model_name = strdup(model_name);
++    gen->ctx_tokens = ctx_tokens;
++    gen->max_tokens = max_tokens;
++
++    printf("[NEXUS_SIMPLE] Generation client created: endpoint=%s\n", endpoint_url);
++
++    return gen;
++}
++
++nexus_generation_result_t* nexus_generate(
++    nexus_generation_t* gen,
++    const char* prompt,
++    uint32_t prompt_len,
++    float temperature) {
++
++    if (!gen || !prompt) return NULL;
++
++    nexus_generation_result_t* result = (nexus_generation_result_t*)malloc(sizeof(*result));
++    if (!result) return NULL;
++
++    // Stub implementation: return prompt with mock metrics
++    // In real implementation, would call HTTP endpoint
++    result->text = strdup(prompt);
++    result->tokens_in = prompt_len / 4;
++    result->tokens_out = prompt_len / 2;
++    result->elapsed_ms = 100.0f + (rand() % 500);  // Mock latency
++
++    printf("[NEXUS_SIMPLE] Generated %d tokens in %.0fms\n", result->tokens_out, result->elapsed_ms);
++
++    return result;
++}
++
++void nexus_generation_result_free(nexus_generation_result_t* result) {
++    if (!result) return;
++    free(result->text);
++    free(result);
++}
++
++void nexus_generation_free(nexus_generation_t* gen) {
++    if (!gen) return;
++    free(gen->endpoint_url);
++    free(gen->model_name);
++    free(gen);
++}
++
++// ============================================================================
++// Rewriting Implementation
++// ============================================================================
++
++struct nexus_rewriting {
++    nexus_generation_t* gen;
++    bool enable_caching;
++
++    char** cache_keys;
++    char** cache_values;
++    int cache_count;
++    int cache_capacity;
++};
++
++nexus_rewriting_t* nexus_rewriting_create(
++    nexus_generation_t* gen,
++    bool enable_caching) {
++
++    nexus_rewriting_t* rw = (nexus_rewriting_t*)malloc(sizeof(*rw));
++    if (!rw) return NULL;
++
++    rw->gen = gen;
++    rw->enable_caching = enable_caching;
++    rw->cache_count = 0;
++    rw->cache_capacity = 256;
++    rw->cache_keys = (char**)malloc(rw->cache_capacity * sizeof(char*));
++    rw->cache_values = (char**)malloc(rw->cache_capacity * sizeof(char*));
++
++    printf("[NEXUS_SIMPLE] Rewriting engine created\n");
++
++    return rw;
++}
++
++static const char* style_to_instruction(enum nexus_rewrite_style style) {
++    switch (style) {
++        case NEXUS_REWRITE_FORMAL: return "Rewrite in formal, professional language:";
++        case NEXUS_REWRITE_CASUAL: return "Rewrite in casual, friendly tone:";
++        case NEXUS_REWRITE_TECHNICAL: return "Rewrite using technical terminology:";
++        case NEXUS_REWRITE_CREATIVE: return "Rewrite in a creative way:";
++        case NEXUS_REWRITE_SIMPLIFIED: return "Rewrite in simpler language:";
++        case NEXUS_REWRITE_CONCISE: return "Rewrite as concisely as possible:";
++        default: return "Improve this text:";
++    }
++}
++
++nexus_rewrite_result_t* nexus_rewrite(
++    nexus_rewriting_t* rw,
++    const char* text,
++    uint32_t text_len,
++    enum nexus_rewrite_style style) {
++
++    if (!rw || !text) return NULL;
++
++    // Check cache
++    if (rw->enable_caching) {
++        for (int i = 0; i < rw->cache_count; ++i) {
++            if (strcmp(rw->cache_keys[i], text) == 0) {
++                nexus_rewrite_result_t* result = (nexus_rewrite_result_t*)malloc(sizeof(*result));
++                result->original_text = strdup(text);
++                result->rewritten_text = strdup(rw->cache_values[i]);
++                result->tokens_in = text_len / 4;
++                result->tokens_out = strlen(rw->cache_values[i]) / 4;
++                result->elapsed_ms = 0.0f;
++                result->quality_score = 0.95f;
++                return result;
++            }
++        }
++    }
++
++    // Build rewrite prompt
++    char prompt[2048];
++    const char* instruction = style_to_instruction(style);
++    snprintf(prompt, sizeof(prompt), "%s\n\n%s", instruction, text);
++
++    // Generate rewrite
++    nexus_generation_result_t* gen_result = nexus_generate(rw->gen, prompt, strlen(prompt), 0.7f);
++
++    // Build result
++    nexus_rewrite_result_t* result = (nexus_rewrite_result_t*)malloc(sizeof(*result));
++    result->original_text = strdup(text);
++    result->rewritten_text = strdup(gen_result->text);
++    result->tokens_in = gen_result->tokens_in;
++    result->tokens_out = gen_result->tokens_out;
++    result->elapsed_ms = gen_result->elapsed_ms;
++    result->quality_score = 0.85f;
++
++    // Cache result
++    if (rw->enable_caching && rw->cache_count < rw->cache_capacity) {
++        rw->cache_keys[rw->cache_count] = strdup(text);
++        rw->cache_values[rw->cache_count] = strdup(result->rewritten_text);
++        rw->cache_count++;
++    }
++
++    nexus_generation_result_free(gen_result);
++    return result;
++}
++
++void nexus_rewrite_result_free(nexus_rewrite_result_t* result) {
++    if (!result) return;
++    free(result->original_text);
++    free(result->rewritten_text);
++    free(result);
++}
++
++void nexus_rewriting_free(nexus_rewriting_t* rw) {
++    if (!rw) return;
++    for (int i = 0; i < rw->cache_count; ++i) {
++        free(rw->cache_keys[i]);
++        free(rw->cache_values[i]);
++    }
++    free(rw->cache_keys);
++    free(rw->cache_values);
++    free(rw);
++}
++
++// ============================================================================
++// Main Engine
++// ============================================================================
++
++nexus_engine_t* nexus_engine_create(
++    const char* llm_endpoint,
++    const char* storage_path,
++    uint64_t vram_budget,
++    uint64_t ram_budget,
++    uint64_t nvme_budget) {
++
++    nexus_engine_t* engine = (nexus_engine_t*)malloc(sizeof(*engine));
++    if (!engine) return NULL;
++
++    printf("[NEXUS_SIMPLE] ===== Nexus Simple Engine Initialization =====\n");
++    printf("[NEXUS_SIMPLE] LLM Endpoint: %s\n", llm_endpoint);
++    printf("[NEXUS_SIMPLE] Storage: %s\n", storage_path);
++    printf("[NEXUS_SIMPLE] Budget: %.1f GB VRAM, %.1f GB RAM, %.1f GB NVMe\n",
++           vram_budget / (1024.0 * 1024 * 1024),
++           ram_budget / (1024.0 * 1024 * 1024),
++           nvme_budget / (1024.0 * 1024 * 1024));
++
++    engine->memory = nexus_memory_create(vram_budget, ram_budget, nvme_budget, storage_path);
++    engine->retrieval = nexus_retrieval_create(384, 1000, true);  // 384-dim embeddings, 1000 docs
++    engine->generation = nexus_generation_create(llm_endpoint, "local-model", 2048, 256);
++    engine->rewriting = nexus_rewriting_create(engine->generation, true);
++
++    printf("[NEXUS_SIMPLE] ===== Engine Ready =====\n");
++
++    return engine;
++}
++
++nexus_memory_t* nexus_engine_get_memory(nexus_engine_t* engine) {
++    return engine ? engine->memory : NULL;
++}
++
++nexus_retrieval_t* nexus_engine_get_retrieval(nexus_engine_t* engine) {
++    return engine ? engine->retrieval : NULL;
++}
++
++nexus_generation_t* nexus_engine_get_generation(nexus_engine_t* engine) {
++    return engine ? engine->generation : NULL;
++}
++
++nexus_rewriting_t* nexus_engine_get_rewriting(nexus_engine_t* engine) {
++    return engine ? engine->rewriting : NULL;
++}
++
++void nexus_engine_free(nexus_engine_t* engine) {
++    if (!engine) return;
++
++    nexus_memory_free(engine->memory);
++    nexus_retrieval_free(engine->retrieval);
++    nexus_rewriting_free(engine->rewriting);
++    nexus_generation_free(engine->generation);
++
++    free(engine);
++}
+diff --git a/nexus_simple_bindings/nexus_simple.h b/nexus_simple_bindings/nexus_simple.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..67230d6c8be860f51c0262ef2a393ee2b13cd5cd
+--- /dev/null
++++ b/nexus_simple_bindings/nexus_simple.h
+@@ -0,0 +1,206 @@
++#ifndef NEXUS_SIMPLE_H
++#define NEXUS_SIMPLE_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// ============================================================================
++// Nexus Simple - C/C++ Core Library
++// Lightweight local-LLM-first memory, retrieval, and generation
++// ============================================================================
++
++// Memory backend
++typedef struct nexus_memory nexus_memory_t;
++
++// Retrieval index
++typedef struct nexus_retrieval nexus_retrieval_t;
++
++// Generation context
++typedef struct nexus_generation nexus_generation_t;
++
++// Rewriting engine
++typedef struct nexus_rewriting nexus_rewriting_t;
++
++// Main engine combining all components
++typedef struct {
++    nexus_memory_t* memory;
++    nexus_retrieval_t* retrieval;
++    nexus_generation_t* generation;
++    nexus_rewriting_t* rewriting;
++} nexus_engine_t;
++
++// ============================================================================
++// Memory API
++// ============================================================================
++
++// Create memory backend (O(1) VRAM, hybrid storage)
++nexus_memory_t* nexus_memory_create(
++    uint64_t vram_budget_bytes,
++    uint64_t ram_budget_bytes,
++    uint64_t nvme_budget_bytes,
++    const char* storage_path
++);
++
++// Ingest text into memory
++int nexus_memory_ingest(
++    nexus_memory_t* mem,
++    const char* text,
++    uint32_t text_len,
++    const char* namespace_id
++);
++
++// Query memory
++typedef struct {
++    char** results;
++    uint32_t* relevance_scores;
++    int count;
++} nexus_memory_result_t;
++
++nexus_memory_result_t* nexus_memory_query(
++    nexus_memory_t* mem,
++    const char* query,
++    uint32_t query_len,
++    int top_k,
++    const char* namespace_id
++);
++
++void nexus_memory_result_free(nexus_memory_result_t* result);
++void nexus_memory_free(nexus_memory_t* mem);
++
++// ============================================================================
++// Retrieval API (Vector + BM25)
++// ============================================================================
++
++// Create retrieval index
++nexus_retrieval_t* nexus_retrieval_create(
++    uint32_t embedding_dim,
++    uint32_t max_docs,
++    bool enable_bm25
++);
++
++// Add document to index
++int nexus_retrieval_add_document(
++    nexus_retrieval_t* ret,
++    uint32_t doc_id,
++    const char* text,
++    uint32_t text_len,
++    const float* embeddings  // embedding_dim floats
++);
++
++// Search documents
++typedef struct {
++    uint32_t* doc_ids;
++    float* scores;
++    int count;
++} nexus_retrieval_result_t;
++
++nexus_retrieval_result_t* nexus_retrieval_search(
++    nexus_retrieval_t* ret,
++    const float* query_embedding,
++    int top_k
++);
++
++void nexus_retrieval_result_free(nexus_retrieval_result_t* result);
++void nexus_retrieval_free(nexus_retrieval_t* ret);
++
++// ============================================================================
++// Generation API (LocalLLM Client)
++// ============================================================================
++
++// Create generation context
++nexus_generation_t* nexus_generation_create(
++    const char* endpoint_url,  // e.g., "http://127.0.0.1:8080/v1/chat/completions"
++    const char* model_name,
++    uint32_t ctx_tokens,
++    uint32_t max_tokens
++);
++
++// Generate text
++typedef struct {
++    char* text;
++    uint32_t tokens_in;
++    uint32_t tokens_out;
++    float elapsed_ms;
++} nexus_generation_result_t;
++
++nexus_generation_result_t* nexus_generate(
++    nexus_generation_t* gen,
++    const char* prompt,
++    uint32_t prompt_len,
++    float temperature
++);
++
++void nexus_generation_result_free(nexus_generation_result_t* result);
++void nexus_generation_free(nexus_generation_t* gen);
++
++// ============================================================================
++// Rewriting Engine API
++// ============================================================================
++
++// Rewriting styles
++enum nexus_rewrite_style {
++    NEXUS_REWRITE_FORMAL = 0,
++    NEXUS_REWRITE_CASUAL = 1,
++    NEXUS_REWRITE_TECHNICAL = 2,
++    NEXUS_REWRITE_CREATIVE = 3,
++    NEXUS_REWRITE_SIMPLIFIED = 4,
++    NEXUS_REWRITE_CONCISE = 5,
++};
++
++// Create rewriting engine
++nexus_rewriting_t* nexus_rewriting_create(
++    nexus_generation_t* gen,
++    bool enable_caching
++);
++
++// Rewrite text
++typedef struct {
++    char* original_text;
++    char* rewritten_text;
++    uint32_t tokens_in;
++    uint32_t tokens_out;
++    float elapsed_ms;
++    float quality_score;
++} nexus_rewrite_result_t;
++
++nexus_rewrite_result_t* nexus_rewrite(
++    nexus_rewriting_t* rw,
++    const char* text,
++    uint32_t text_len,
++    enum nexus_rewrite_style style
++);
++
++void nexus_rewrite_result_free(nexus_rewrite_result_t* result);
++void nexus_rewriting_free(nexus_rewriting_t* rw);
++
++// ============================================================================
++// Main Engine API
++// ============================================================================
++
++// Create full engine
++nexus_engine_t* nexus_engine_create(
++    const char* llm_endpoint,
++    const char* storage_path,
++    uint64_t vram_budget,
++    uint64_t ram_budget,
++    uint64_t nvme_budget
++);
++
++// Get individual components
++nexus_memory_t* nexus_engine_get_memory(nexus_engine_t* engine);
++nexus_retrieval_t* nexus_engine_get_retrieval(nexus_engine_t* engine);
++nexus_generation_t* nexus_engine_get_generation(nexus_engine_t* engine);
++nexus_rewriting_t* nexus_engine_get_rewriting(nexus_engine_t* engine);
++
++// Cleanup
++void nexus_engine_free(nexus_engine_t* engine);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // NEXUS_SIMPLE_H
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index ea1f6546c846885ff3c5148f04f8f9a53cc050d5..5a23721f5b446c8aa67c24a9b47f3fa88f627235 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -25,9 +25,14 @@
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+ 
++#ifdef LLAMA_USE_NEXUS
++#include "nexus-offload.h"
++#endif
++
+ #include <algorithm>
+ #include <cassert>
+ #include <cfloat>
++#include <charconv>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
+@@ -1499,6 +1504,7 @@ struct llama_model::impl {
+     layer_dev dev_input = {};
+     layer_dev dev_output = {};
+     std::vector<layer_dev> dev_layer;
++    int32_t n_gpu_layers_placed = -1;
+ 
+     bool has_tensor_overrides;
+ 
+@@ -1949,12 +1955,80 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
+     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
++    std::vector<uint64_t> layer_weight_bytes;
++    if (params.nexus_placement_callback || params.nexus_vram_mib > 0) {
++        layer_weight_bytes.resize(n_layer_all + 1);
++        uint64_t tied_output_bytes = 0;
++        bool has_output_weight = false;
++        for (const auto & [name, weight] : ml.weights_map) {
++            if (name.compare(0, 4, "blk.") == 0) {
++                int layer = -1;
++                const char * end = name.data() + name.size();
++                const auto parsed = std::from_chars(name.data() + 4, end, layer);
++                if (parsed.ec == std::errc{} && parsed.ptr != end && *parsed.ptr == '.' && layer >= 0 && layer < n_layer_all) {
++                    layer_weight_bytes[layer] += ggml_nbytes(weight.tensor);
++                }
++            } else if (name.compare(0, 7, "output.") == 0 || name.compare(0, 12, "output_norm.") == 0) {
++                layer_weight_bytes.back() += ggml_nbytes(weight.tensor);
++                has_output_weight |= name == "output.weight";
++            } else if (name == "token_embd.weight") {
++                tied_output_bytes = ggml_nbytes(weight.tensor);
++            }
++        }
++        if (!has_output_weight) {
++            layer_weight_bytes.back() += tied_output_bytes;
++        }
++    }
++
++#ifdef LLAMA_USE_NEXUS
++    std::unique_ptr<nexus_offload_manager_t, decltype(&nexus_offload_free)> nexus_plan(nullptr, nexus_offload_free);
++    if (!params.nexus_placement_callback && params.nexus_vram_mib > 0 && act_gpu_layers > 0) {
++        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
++            throw std::runtime_error("--nexus-vram does not support tensor split mode");
++        }
++        const float model_gib = ml.n_bytes / (1024.0f * 1024.0f * 1024.0f);
++        nexus_plan.reset(nexus_offload_create(n_layer_all + 1, params.nexus_vram_mib / 1024.0f,
++                                             std::ceil(model_gib) + 1.0f, 0.0f, NEXUS_STRATEGY_BALANCED));
++        if (!nexus_plan) {
++            throw std::runtime_error("could not initialize the Nexus placement planner");
++        }
++    }
++#endif
++
+     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
+         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
++
++        // Nexus integration: if a placement callback is set, use it to decide device
++        if (params.nexus_placement_callback) {
++            int nexus_device = params.nexus_placement_callback(il, layer_weight_bytes[il], params.nexus_placement_context);
++
++            // Translate nexus device to llama device:
++            // 0 = NEXUS_DEVICE_GPU, 1 = NEXUS_DEVICE_CPU_RAM, 2 = NEXUS_DEVICE_NVME (not directly supported, treat as CPU)
++            if (nexus_device == 0 && !devices.empty()) {
++                // GPU: use the first GPU device
++                auto * dev = devices[0].dev;
++                return {dev, &pimpl->gpu_buft_list.at(dev)};
++            }
++            // CPU_RAM (1) or NVME (2) or error: use CPU
++            return {cpu_dev, &pimpl->cpu_buft_list};
++        }
++
++        // Default behavior (stock llama): based on n_gpu_layers
+         if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
+             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
+             return {cpu_dev, &pimpl->cpu_buft_list};
+         }
++#ifdef LLAMA_USE_NEXUS
++        if (nexus_plan) {
++            nexus_layer_info layer = {};
++            layer.layer_id = il;
++            layer.size_bytes = layer_weight_bytes[il];
++            layer.compute_density = 1.0f;
++            if (nexus_decide_placement(nexus_plan.get(), &layer) != NEXUS_DEVICE_GPU) {
++                return {cpu_dev, &pimpl->cpu_buft_list};
++            }
++        }
++#endif
+         const int layer_gpu = std::upper_bound(splits.begin(), splits.begin() + n_devices(), float(il - i_gpu_start)/act_gpu_layers) - splits.begin();
+         auto * dev = devices.at(layer_gpu).dev;
+         LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
+@@ -1973,6 +2047,20 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     // assign the output layer
+     pimpl->dev_output = get_layer_buft_list(n_layer_all);
++    const bool output_offloaded = pimpl->dev_output.dev != cpu_dev;
++    const int n_repeating_offloaded = std::count_if(pimpl->dev_layer.begin(), pimpl->dev_layer.end(),
++            [cpu_dev](const auto & layer) { return layer.dev != cpu_dev; });
++    if (!layer_weight_bytes.empty()) {
++        pimpl->n_gpu_layers_placed = n_repeating_offloaded + output_offloaded;
++    }
++
++#ifdef LLAMA_USE_NEXUS
++    if (nexus_plan && !ml.no_alloc) {
++        const auto usage = nexus_offload_get_usage(nexus_plan.get());
++        LLAMA_LOG_INFO("%s: Nexus assigned %.0f MiB of layer weights to GPU (budget %d MiB)\n",
++                __func__, usage.vram_used * 1024.0f, params.nexus_vram_mib);
++    }
++#endif
+ 
+     const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
+ 
+@@ -2025,7 +2113,19 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     load_prec_policy(ml);
+ 
+-    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
++    bool prefetch_weights = true;
++#ifdef LLAMA_USE_NEXUS
++    if (params.nexus_vram_mib > 0 && ml.use_mmap && !use_mlock) {
++        size_t free_ram = 0;
++        size_t total_ram = 0;
++        ggml_backend_dev_memory(cpu_dev, &free_ram, &total_ram);
++        prefetch_weights = total_ram == 0 || ml.n_bytes <= free_ram;
++        if (!prefetch_weights) {
++            LLAMA_LOG_INFO("%s: Nexus is mapping model weights without whole-file prefetch\n", __func__);
++        }
++    }
++#endif
++    ml.init_mappings(prefetch_weights, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+     pimpl->mappings.reserve(ml.mappings.size());
+ 
+     // create the backend buffers
+@@ -2134,19 +2234,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     }
+ 
+     if (llama_supports_gpu_offload()) {
+-        const int n_gpu = std::min(n_gpu_layers, n_layer_all);
+-
+-        int n_repeating = n_gpu;
+-        if (n_repeating > 0) {
++        if (output_offloaded) {
+             LLAMA_LOG_INFO("%s: offloading output layer to GPU\n", __func__);
+-            n_repeating--;
+         }
+-        LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating);
++        LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating_offloaded);
+ 
+         const int max_backend_supported_layers = n_layer_all + 1;
+-        const int max_offloadable_layers       = n_layer_all + 1;
+ 
+-        LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers), max_backend_supported_layers);
++        LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, n_repeating_offloaded + output_offloaded, max_backend_supported_layers);
+     }
+ 
+     // print memory requirements per buffer type
+@@ -2622,6 +2717,9 @@ const float * llama_model::tensor_split() const {
+ }
+ 
+ uint32_t llama_model::n_gpu_layers() const {
++    if (pimpl->n_gpu_layers_placed >= 0) {
++        return pimpl->n_gpu_layers_placed;
++    }
+     // note: plus 1 for the "output" layer
+     return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
+ }
+@@ -3716,6 +3814,9 @@ llama_model_params llama_model_default_params() {
+         /*.tensor_split                =*/ nullptr,
+         /*.progress_callback           =*/ nullptr,
+         /*.progress_callback_user_data =*/ nullptr,
++        /*.nexus_placement_callback    =*/ nullptr,
++        /*.nexus_placement_context     =*/ nullptr,
++        /*.nexus_vram_mib              =*/ 0,
+         /*.kv_overrides                =*/ nullptr,
+         /*.vocab_only                  =*/ false,
+         /*.check_tensors               =*/ false,

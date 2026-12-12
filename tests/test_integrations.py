@@ -7,7 +7,6 @@ import torch
 
 from nexus_simple import ACSOEClient, NexusMemory
 from nexus_simple.bpcn.bridge import BPCNEngine
-from nexus_simple.bpcn.compressed import load_state
 from nexus_simple.weight_compression import WeightOptClient, compress_weights, restore_weights
 
 

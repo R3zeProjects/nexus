@@ -514,10 +514,10 @@ def main():
     )
 
     logger.info("\n✅ Configuration complete!")
-    logger.info(f"Generated files:")
-    logger.info(f"  1. nexus_config_3gb.json - Nexus configuration")
-    logger.info(f"  2. launch_llama_3gb.bat - llama-server launcher")
-    logger.info(f"  3. nexus_inference_example.py - Python example")
+    logger.info("Generated files:")
+    logger.info("  1. nexus_config_3gb.json - Nexus configuration")
+    logger.info("  2. launch_llama_3gb.bat - llama-server launcher")
+    logger.info("  3. nexus_inference_example.py - Python example")
 
     return 0
 

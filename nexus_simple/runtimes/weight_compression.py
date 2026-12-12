@@ -5,7 +5,6 @@ Install the RNC distribution separately to use these integrations.
 from __future__ import annotations
 
 from argparse import Namespace
-import sys
 from pathlib import Path
 
 

@@ -7,7 +7,6 @@ Measures: cold start, warm inference, memory usage, context window, forgetting r
 import time
 import json
 import psutil
-import subprocess
 from pathlib import Path
 from datetime import datetime
 from dataclasses import dataclass, asdict

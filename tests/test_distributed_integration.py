@@ -5,7 +5,6 @@ from contextlib import closing
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 

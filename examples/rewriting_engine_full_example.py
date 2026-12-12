@@ -9,7 +9,6 @@ This example shows how to use the full rewriting engine with:
 """
 
 import asyncio
-from pathlib import Path
 from nexus_simple import RewritingEngine, RewritingEngineConfig
 
 
@@ -82,7 +81,7 @@ async def example_quality_speed_tradeoff():
     )
     fast_engine = RewritingEngine(config=fast_config)
     fast_result = await fast_engine.rewrite(text, style="formal")
-    print(f"\n[FAST MODE]")
+    print("\n[FAST MODE]")
     print(f"Original: {text}")
     print(f"Rewritten: {fast_result}")
     fast_engine.print_metrics_report()
@@ -97,7 +96,7 @@ async def example_quality_speed_tradeoff():
     )
     balanced_engine = RewritingEngine(config=balanced_config)
     balanced_result = await balanced_engine.rewrite(text, style="formal")
-    print(f"\n[BALANCED MODE]")
+    print("\n[BALANCED MODE]")
     print(f"Original: {text}")
     print(f"Rewritten: {balanced_result}")
     balanced_engine.print_metrics_report()
@@ -112,7 +111,7 @@ async def example_quality_speed_tradeoff():
     )
     quality_engine = RewritingEngine(config=quality_config)
     quality_result = await quality_engine.rewrite(text, style="formal")
-    print(f"\n[QUALITY MODE]")
+    print("\n[QUALITY MODE]")
     print(f"Original: {text}")
     print(f"Rewritten: {quality_result}")
     quality_engine.print_metrics_report()

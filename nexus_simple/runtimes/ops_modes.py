@@ -10,7 +10,6 @@ from pathlib import Path
 import platform
 import queue
 import re
-import shlex
 import shutil
 import subprocess
 import sys

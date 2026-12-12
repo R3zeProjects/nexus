@@ -4,7 +4,6 @@ Qwen4-35B-A3B Integration for nexus_simple
 Optimized profiles and utilities for inference with 3GB VRAM/RAM constraints.
 """
 
-import os
 import subprocess
 import logging
 from pathlib import Path

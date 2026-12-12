@@ -7,7 +7,6 @@ from typing import Any, Sequence
 from .math_core import (
     TensorCanvas,
     clamp,
-    fbm2d,
     parse_color,
 )
 

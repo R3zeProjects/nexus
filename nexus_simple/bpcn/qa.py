@@ -4,7 +4,7 @@ Non-autoregressive 4-byte answer head, not an unrestricted language model.
 from __future__ import annotations
 import torch
 from torch import nn
-from .fusion import ContextAdapter,encode_values
+from .fusion import ContextAdapter
 
 class QuestionTransformer(nn.Module):
     def __init__(self,d=64,layers=2,max_query=96,max_value=16,mode='svyaz',seed=11):

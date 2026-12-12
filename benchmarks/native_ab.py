@@ -1,6 +1,6 @@
 """Reproducible CPU, RSS, logical SSD usage and exact-output integration benchmark."""
 from pathlib import Path
-import argparse, os, sys, json, random, time, hashlib, subprocess, tempfile, resource, statistics, re, platform
+import argparse, os, sys, json, random, time, hashlib, subprocess, tempfile, resource, re, platform
 ROOT=Path(__file__).resolve().parent
 BASE=Path(os.environ.get('NEXUS_AB_BASELINE', ROOT)).resolve()
 CAND=Path(os.environ.get('NEXUS_AB_CANDIDATE', ROOT)).resolve()
@@ -26,7 +26,7 @@ def worker(profile,case,seed):
     root=BASE if profile=='baseline' else CAND
     sys.path.insert(0,str(root))
     import numpy as np
-    from nexus_simple import NexusMemory, EvidenceIndex, ACSOEClient
+    from nexus_simple import ACSOEClient
     rng=random.Random(seed)
     if case=='native':
         env=load_model_fixture(BASE);env['rng']=np.random.default_rng(seed)

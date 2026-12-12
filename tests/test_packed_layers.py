@@ -270,7 +270,7 @@ class PackedLayersTests(unittest.TestCase):
         self.assertEqual(m.spiky_mlp.bits, 8)
 
     def test_v017_fp8_e4m3_profile_and_accuracy(self):
-        from nexus_simple import pack, profile
+        from nexus_simple import profile
 
         cfg = profile("fp8")
         self.assertEqual(cfg.quant_mode, "fp8")

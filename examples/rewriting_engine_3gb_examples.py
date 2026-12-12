@@ -6,14 +6,11 @@ Integrates Nexus memory, optimized inference, and batch processing.
 
 import asyncio
 import time
-from pathlib import Path
-from typing import Optional
 
 # Import optimized runtime
 from nexus_simple.runtimes.inference_3gb import (
     RewritingEngineOptimized,
     InferenceProfile3GB,
-    RewriteTask,
 )
 
 
@@ -85,7 +82,7 @@ async def example_2_batch_processing():
 
     # Show first result
     if results:
-        print(f"Sample result:")
+        print("Sample result:")
         print(f"  Input:  {results[0].text[:60]}...")
         print(f"  Output: {results[0].output[:60]}...")
 
@@ -225,9 +222,9 @@ async def example_5_comparison_mode():
 
     # Analyze differences (would need LLM)
     print("Analysis:")
-    print(f"  • Formal: More structured, professional vocabulary")
-    print(f"  • Casual: Shorter sentences, conversational tone")
-    print(f"  • Technical: Precise terminology, detailed explanation")
+    print("  • Formal: More structured, professional vocabulary")
+    print("  • Casual: Shorter sentences, conversational tone")
+    print("  • Technical: Precise terminology, detailed explanation")
 
     engine.close()
 

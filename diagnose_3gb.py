@@ -5,7 +5,6 @@ Nexus Simple + llama.cpp - 3GB Environment Diagnostic
 Checks CUDA, models, llama.cpp build, and resource configuration.
 """
 
-import json
 import logging
 import os
 import subprocess

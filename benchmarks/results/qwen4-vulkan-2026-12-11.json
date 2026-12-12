@@ -1,0 +1,166 @@
+{
+  "date": "2026-12-11",
+  "model": {
+    "file": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+    "snapshot_revision": "f9ebb3e9b658c49927a4b7b45891cf0bc307ef2c",
+    "size_bytes": 40877348704
+  },
+  "host": {
+    "os": "Windows",
+    "gpu": "NVIDIA GeForce RTX 4060 Ti",
+    "backend": "Vulkan"
+  },
+  "llama_cpp": {
+    "version": "1.1.1-dev",
+    "upstream_base_revision": "ab8c2a34c0aa7731a7c7e79892cf18989d0c56ec",
+    "fork_patch": "patches/llama.cpp-nexus.patch"
+  },
+  "server_arguments": [
+    "-c",
+    "512",
+    "-np",
+    "1",
+    "-b",
+    "64",
+    "-ub",
+    "32",
+    "-t",
+    "8",
+    "--load-mode",
+    "mmap",
+    "--fit",
+    "off",
+    "--no-warmup",
+    "--nexus-vram",
+    "6144",
+    "-ngl",
+    "all",
+    "--reasoning",
+    "off"
+  ],
+  "placement_from_rewriting_run": {
+    "gpu_model_buffer_mib": 5828.61,
+    "gpu_weight_budget_mib": 6144,
+    "gpu_layers": 10,
+    "total_offloadable_layers": 42,
+    "mmap_whole_file_prefetch": false,
+    "flash_attention_over_kv_rows": false
+  },
+  "chat_probe": {
+    "script": "scripts/probe_llama_server.py",
+    "prompt": "Respond with exactly the word ready, without punctuation.",
+    "max_tokens": 12,
+    "server_ready_seconds": 20.6,
+    "server_timings": [
+      {
+        "task": 0,
+        "phase": "prefill",
+        "ms": 26521.49,
+        "tokens_reported": 48
+      },
+      {
+        "task": 0,
+        "phase": "decode",
+        "ms": 2377.54,
+        "tokens_reported": 2
+      },
+      {
+        "task": 6,
+        "phase": "prefill",
+        "ms": 638.61,
+        "tokens_reported": 4
+      },
+      {
+        "task": 6,
+        "phase": "decode",
+        "ms": 339.83,
+        "tokens_reported": 2
+      }
+    ],
+    "health": {
+      "status": "ok"
+    },
+    "build_info": "b0-unknown",
+    "total_slots": 1,
+    "n_ctx": 512,
+    "chat_template_caps": {
+      "supports_object_arguments": true,
+      "supports_parallel_tool_calls": true,
+      "supports_preserve_reasoning": true,
+      "supports_reasoning_effort": true,
+      "supports_string_content": true,
+      "supports_system_role": true,
+      "supports_tool_calls": true,
+      "supports_tools": true,
+      "supports_typed_content": true,
+      "reasoning_effort_levels": [
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "reasoning_effort_rejected": [
+        "minimal",
+        "medium",
+        "max"
+      ]
+    },
+    "supports_reasoning_effort": true,
+    "supports_tools": true,
+    "endpoints": {
+      "slots": true,
+      "metrics": false,
+      "props": false
+    },
+    "template_has_thinking": true,
+    "template_has_tools": true,
+    "chat": {
+      "plain": {
+        "text": "ready",
+        "thinking_chars": 0,
+        "prompt_tokens": 48,
+        "completion_tokens": 2,
+        "tok_per_sec": 0.1,
+        "wall_ms_reported": 28918.26,
+        "wall_ms_measured": 28918.3,
+        "reasoning_mode": "fast"
+      },
+      "stream": {
+        "text": "ready",
+        "delta_count": 1,
+        "ttft_ms": 656.82,
+        "completion_tokens": 2,
+        "wall_ms_measured": 997.1
+      },
+      "stream_matches_plain": true
+    }
+  },
+  "rewriting_probe": {
+    "api": "nexus_simple.RewritingEngine",
+    "style": "concise",
+    "temperature": 0.0,
+    "streaming": true,
+    "max_tokens": 24,
+    "server_timings": [
+      {
+        "task": 0,
+        "phase": "prefill",
+        "ms": 49922.83,
+        "tokens_reported": 83
+      },
+      {
+        "task": 0,
+        "phase": "decode",
+        "ms": 3671.13,
+        "tokens_reported": 8
+      }
+    ],
+    "input": "Please be advised that the meeting has been postponed until Friday.",
+    "rewrite": "The meeting is postponed to Friday.",
+    "cache_hits": 1
+  },
+  "measurement_notes": [
+    "Single local smoke run for each probe, with no speedup baseline.",
+    "The ordinary chat request used a fresh slot. The streaming request reused its prompt cache, so the two wall times are not comparable as a transport benchmark.",
+    "The repeated rewrite was served by the Python library's rewrite cache."
+  ]
+}

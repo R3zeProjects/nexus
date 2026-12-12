@@ -1,6 +1,5 @@
 """BPCN 512-neuron / 10-bank streaming memory engine bridge for nexus_simple."""
 from __future__ import annotations
-from collections import OrderedDict
 from functools import lru_cache
 import hashlib
 import re

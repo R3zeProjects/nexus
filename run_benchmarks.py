@@ -4,7 +4,6 @@ Master Benchmark Orchestrator for nexus_simple + Qwen4
 Runs comprehensive benchmarks and saves results with commit info.
 """
 
-import os
 import sys
 import json
 import subprocess
@@ -12,7 +11,6 @@ import logging
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, List
-import time
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +80,7 @@ def run_benchmark_suite() -> Dict[str, Any]:
         except Exception as e:
             logger.error(f"Could not parse Qwen4 results: {e}")
     else:
-        logger.error(f"✗ Qwen4 benchmarks failed")
+        logger.error("✗ Qwen4 benchmarks failed")
 
     # Run main benchmark suite
     logger.info("\n=== Running Main Benchmark Suite ===")
@@ -99,7 +97,7 @@ def run_benchmark_suite() -> Dict[str, Any]:
         except Exception as e:
             logger.error(f"Could not parse main benchmark results: {e}")
     else:
-        logger.error(f"✗ Main benchmarks failed")
+        logger.error("✗ Main benchmarks failed")
 
     return results
 
@@ -130,11 +128,12 @@ def print_summary(results: Dict[str, Any]):
         if 'results' in main:
             print(f"\nMain Benchmarks: {len(main.get('results', []))} tests")
             for r in main.get('results', []):
-                print(f"  • {r.get('name', 'unknown')}: {r.get('tokens_per_second', 0):.2f} tok/s")
+                unit = r.get("throughput_unit", "tok/s")
+                print(f"  • {r.get('name', 'unknown')}: {r.get('tokens_per_second', 0):.2f} {unit}")
 
     if 'qwen4_presets' in results.get('benchmarks', {}):
         qwen = results['benchmarks']['qwen4_presets']
-        print(f"\nQwen4 Presets:")
+        print("\nQwen4 Presets:")
         for preset, data in qwen.items():
             if isinstance(data, dict) and 'avg_tps' in data:
                 print(f"  • {preset}: {data['avg_tps']:.2f} tok/s avg")
@@ -156,11 +155,11 @@ def commit_results(results: Dict[str, Any]) -> bool:
         # For now, just document the results
         logger.info(f"Generated {len(benchmark_files)} benchmark files")
 
-        # Create commit message
-        commit_msg = (
-            f"perf(benchmarks): Qwen4-35B inference benchmarks with nexus_simple\n\n"
-            f"Branch: {results['git_info'].get('branch', 'unknown')}\n"
-            f"Timestamp: {results['timestamp']}\n"
+        logger.debug(
+            "Suggested commit message:\nperf(benchmarks): Qwen4-35B inference benchmarks with nexus_simple"
+            "\n\nBranch: %s\nTimestamp: %s",
+            results["git_info"].get("branch", "unknown"),
+            results["timestamp"],
         )
 
         logger.info("Benchmark results ready for commit (manual commit recommended)")

@@ -140,7 +140,7 @@ def print_analysis_report(report: Dict[str, Any]):
     print("QWEN4-35B BENCHMARK ANALYSIS REPORT")
     print("="*80)
     print(f"Timestamp: {report['timestamp']}")
-    print(f"System: 4GB VRAM + 4GB RAM free")
+    print("System: 4GB VRAM + 4GB RAM free")
     print("-"*80)
 
     print("\nPRESET PERFORMANCE ANALYSIS:")

@@ -8,7 +8,7 @@ from threading import RLock
 from typing import Callable, Iterator, Sequence
 
 from .components import ComponentFactories
-from .context.chunking import chunk_text
+from .context.chunking import chunk_text as chunk_text
 from .context.intent_buffer import IntentBuffer
 from .context.pipeline import ContextPipeline
 from .context.tiered_store import HotColdContextManager

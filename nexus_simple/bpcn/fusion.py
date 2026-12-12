@@ -5,7 +5,6 @@ One recurrent update per observed chunk (chunk boundaries are part of the interf
 from __future__ import annotations
 import torch
 from torch import nn
-from torch.nn import functional as F
 
 
 def encode_values(values,max_bytes=128):

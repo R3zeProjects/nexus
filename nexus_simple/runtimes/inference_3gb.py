@@ -4,7 +4,7 @@ Optimized Inference Backend for Rewriting Engine (3GB VRAM/RAM)
 Provides drop-in configurations and utilities for LocalLLMClient tuning.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional, Callable
 import time
 import asyncio

@@ -163,8 +163,8 @@ def print_report(report):
     print("FILES LOCATION")
     print("-"*80)
     print(f"  Benchmarks: {RESULTS_DIR}/")
-    print(f"  Source: C:\\Users\\r3ze\\downloads\\nexus-simple\\")
-    print(f"  Branch: opt/qwen4-compress-speed")
+    print("  Source: C:\\Users\\r3ze\\downloads\\nexus-simple\\")
+    print("  Branch: opt/qwen4-compress-speed")
 
     print("\n" + "="*80)
     print("[COMPLETE] READY FOR PRODUCTION DEPLOYMENT")

@@ -4,8 +4,6 @@ Local Telegram Analog - Web-based chat with Nexus + Qwen4
 Features: Real-time messaging, memory persistence, context management
 """
 
-import asyncio
-import json
 import time
 import logging
 from pathlib import Path
@@ -17,9 +15,7 @@ import uuid
 from flask import Flask, request, jsonify, render_template_string
 from flask_cors import CORS
 
-import nexus_simple
 from nexus_simple import NexusEngine, LocalLLMClient, LocalLLMConfig
-from nexus_simple.engine_rewriting import RewritingEngine, RewritingEngineConfig
 
 # Configure logging
 logging.basicConfig(
