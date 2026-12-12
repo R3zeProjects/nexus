@@ -6,6 +6,7 @@ from .ai_composer import (
     detect_prefabs_from_prompt,
     expand_ai_scene_spec,
 )
+from .rewriting_pipeline import ImageRewriteRequest, ImageRewriteResult, ImageRewritingPipeline
 from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, edit, register_mode, resolve_image_mode
 from .reference_bank import analyze_references, harmonize_image_with_references, resolve_reference_paths
 from .continuity import (
@@ -80,6 +81,7 @@ from .z_image_backend import (
     find_cuda_python,
     generate_with_z_image_turbo,
     get_heavy_zimage_session,
+    release_heavy_zimage_session,
     has_inprocess_diffusers_cuda,
     register_post_hook,
 )
@@ -87,6 +89,9 @@ from .z_image_backend import (
 __version__ = "0.6.8"
 
 __all__ = [
+    "ImageRewriteRequest",
+    "ImageRewriteResult",
+    "ImageRewritingPipeline",
     "AI_COMPOSER_SYS_PROMPT",
     "ContourCritic",
     "CriticIssue",
@@ -148,6 +153,7 @@ __all__ = [
     "generate_variant_frame",
     "generate_with_z_image_turbo",
     "get_heavy_zimage_session",
+    "release_heavy_zimage_session",
     "has_inprocess_diffusers_cuda",
     "is_backdrop_layer",
     "layer_pivot",

@@ -33,16 +33,26 @@ except ImportError:  # pragma: no cover
 
 from nexus_simple import NexusMemory
 from nexus_simple.runtimes.bus_io import MappedSlab, PinnedBusStreamer, write_aligned_slab
-from nexus_simple.runtimes.packed_layers import (
-    DEFAULT_GROUP_SIZE,
-    PackedLinear,
-    ResourceProfile,
-    _DEFAULT_SENSITIVE_PATTERNS,
-    has_fp8_tensor_cores,
-    module_tensor_bytes,
-    resolve_resource_profile,
-    weight_outlier_ratio,
-)
+# Packed layers depend on torch. Procedural rendering and the optional
+# external CUDA worker do not require torch inside this Python environment.
+if torch is not None:
+    from nexus_simple.runtimes.packed_layers import (
+        DEFAULT_GROUP_SIZE,
+        PackedLinear,
+        _DEFAULT_SENSITIVE_PATTERNS,
+        has_fp8_tensor_cores,
+        module_tensor_bytes,
+        resolve_resource_profile,
+        weight_outlier_ratio,
+    )
+else:
+    # Default arguments only: all quantization methods check torch before use.
+    DEFAULT_GROUP_SIZE = 64
+    _DEFAULT_SENSITIVE_PATTERNS = ()
+
+    def resolve_resource_profile(*args, **kwargs):
+        raise RuntimeError("The in-process diffusion backend requires PyTorch. "
+                           "Use attach_nexus_image for procedural CPU rendering.")
 
 DEFAULT_SLAB_CACHE_DIR = Path(
     os.environ.get("NEXUS_IMAGE_CACHE_DIR")
@@ -547,7 +557,7 @@ class NexusPromptEmbedCache:
 
     @staticmethod
     def key_for(model_id: str, prompt: str, max_sequence_length: int = 512) -> str:
-        raw = f"{Path(model_id).name}|{int(max_sequence_length)}|{prompt}"
+        raw = json.dumps([str(Path(model_id).resolve()), int(max_sequence_length), prompt], ensure_ascii=False)
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
     def _slab_path(self, key: str) -> Path:

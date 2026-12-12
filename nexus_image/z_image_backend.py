@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import gc
+import hashlib
+from functools import wraps
+from threading import RLock
 import json
 import os
 from pathlib import Path
@@ -29,6 +32,7 @@ try:
 except ImportError:  # pragma: no cover
     _PILImage = None
 
+from .regions import box_alpha, composite, mask_plane
 from .continuity import estimate_pseudo_depth_and_regions, estimate_scene_lighting
 from .generative_diffusion import apply_detail_micro_enhance_np
 from .heavy_bridge import (
@@ -47,6 +51,46 @@ from .style_engine import apply_style_grading_np
 DEFAULT_Z_IMAGE_DIR = Path(r"G:\mdels\Z-Image-Turbo")
 _SESSION_CACHE: dict[tuple[Any, ...], "HeavyZImageSession"] = {}
 POST_HOOKS: dict[str, Any] = {}
+
+
+_SESSION_LOCK = RLock()
+
+
+def _exclusive(fn):
+    """Hold ownership across encoding, loading, denoising and persistence, not just lookup."""
+    @wraps(fn)
+    def protected(*args, **kwargs):
+        with _SESSION_LOCK:
+            return fn(*args, **kwargs)
+    return protected
+
+
+def _model_key(path):
+    # Different folders with identical basenames are different checkpoints.
+    # Also invalidate in-place replacements. Do not read multi-GB weights.
+    root = Path(path).resolve()
+    h = hashlib.sha256(str(root).encode())
+    for name in ("text_encoder", "tokenizer", "transformer", "vae", "scheduler"):
+        for file in sorted((root / name).glob("*")):
+            if file.is_file():
+                stat = file.stat()
+                h.update(str((name, file.name, stat.st_size, stat.st_mtime_ns)).encode())
+    return h.hexdigest()[:20]
+
+
+@_exclusive
+def release_heavy_zimage_session():
+    """Release cached references and close persistent stores on profile switch."""
+    for session in _SESSION_CACHE.values():
+        session.close()
+    _SESSION_CACHE.clear()
+    gc.collect()
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def register_post_hook(name: str, fn: Any) -> None:
@@ -503,7 +547,9 @@ class HeavyZImageSession:
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
     ) -> None:
-        self.model_dir = Path(model_dir)
+        self.model_dir = Path(model_dir).resolve()
+        self.model_key = _model_key(self.model_dir)
+        self._closed = False
         overrides: dict[str, Any] = {}
         if quant_bits is not None:
             overrides["quant_bits"] = int(quant_bits)
@@ -556,6 +602,28 @@ class HeavyZImageSession:
         self._pipes: dict[str, Any] = {}
         self.load_telemetry: dict[str, Any] = {}
 
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._pipes.clear()
+        self.transformer = self.vae = self.scheduler = self.tokenizer = self._cached_te = None
+        self.prompt_cache.close()
+
+    def _apply_budget(self, torch):
+        if self._closed:
+            raise RuntimeError("session was released")
+        if not torch.cuda.is_available():
+            return
+        # Apply the cap before *both* text and transformer staging. A fraction
+        # applies only to PyTorch's allocator, not the driver or other processes.
+        cap = self.resource_profile.max_vram_gb
+        total = torch.cuda.get_device_properties(0).total_memory
+        if cap is not None and not 0 < float(cap):
+            raise ValueError("max_vram_gb must be positive")
+        fraction = min(1.0, float(cap) * (1 << 30) / total) if cap is not None else 1.0
+        torch.cuda.set_per_process_memory_fraction(fraction)
+
     @property
     def transformer_slab_path(self) -> Path:
         scheme = self.resource_profile.quant_scheme
@@ -572,22 +640,29 @@ class HeavyZImageSession:
         oc = int(getattr(self.resource_profile, "outlier_cols", 0))
         if oc > 0 and self.quant_bits < 8:
             tag += f"_oc{oc}"
-        return self.cache_dir / "slabs" / f"{self.model_dir.name}_transformer_{tag}.nxsb"
+        variant = hashlib.sha256(repr(self.resource_profile).encode()).hexdigest()[:12]
+        return self.cache_dir / "slabs" / f"{self.model_key}_{variant}_{self.model_dir.name}_transformer_{tag}.nxsb"
 
     @property
     def text_encoder_slab_path(self) -> Path:
-        return self.cache_dir / "slabs" / f"{self.model_dir.name}_text_encoder_nf4_dq.nxsb"
+        return self.cache_dir / "slabs" / f"{self.model_key}_{self.model_dir.name}_text_encoder_nf4_dq.nxsb"
 
     def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
         """Return prompt_embeds for each prompt, loading Qwen3 ONLY on cache misses and freeing it immediately."""
         import torch
 
         t0 = time.perf_counter()
+        self._apply_budget(torch)
+        cache_id = str(self.model_dir / self.model_key)
         results: list[list[Any] | None] = [None] * len(prompts)
+        canonical: dict[str, int] = {}
         missing_idx: list[int] = []
         cache_hits = 0
         for idx, p in enumerate(prompts):
-            cached = self.prompt_cache.get(str(self.model_dir), p, max_sequence_length=max_sequence_length)
+            if p in canonical:
+                continue
+            canonical[p] = idx
+            cached = self.prompt_cache.get(cache_id, p, max_sequence_length=max_sequence_length) if self.use_slab_cache else None
             if cached is not None:
                 results[idx] = cached
                 cache_hits += 1
@@ -609,7 +684,9 @@ class HeavyZImageSession:
             if torch.cuda.is_available():
                 free_vram, _ = torch.cuda.mem_get_info()
                 # v0.5.3: Keep >= 2.0 GB VRAM free even while staging the 2.1 GB Qwen3-4B text encoder
-                if free_vram >= int(4.2 * (1024 ** 3)):
+                cap = self.resource_profile.max_vram_gb
+                available = (float(cap) * (1 << 30) - torch.cuda.memory_allocated()) if cap is not None else free_vram
+                if free_vram >= int(4.2 * (1 << 30)) and available >= int(2.2 * (1 << 30)):
                     te_dev = "cuda"
 
             # v0.5.7 (#4): Reuse RAM-resident quantized Qwen3-4B text encoder on cache misses (-3.5s/prompt!)
@@ -682,7 +759,8 @@ class HeavyZImageSession:
                         ).hidden_states[-2]
                         emb = [hidden[0][mask[0]].detach().cpu()]
                         del input_ids, mask, hidden
-                        self.prompt_cache.put(str(self.model_dir), p, emb, max_sequence_length=max_sequence_length)
+                        if self.use_slab_cache:
+                            self.prompt_cache.put(cache_id, p, emb, max_sequence_length=max_sequence_length)
                         results[idx] = emb
             finally:
                 # Keep quantized Qwen3-4B (2.1 GB) in CPU RAM ONLY when max_ram_gb is unset and >= 10 GB RAM is free
@@ -709,7 +787,11 @@ class HeavyZImageSession:
                     _trim_process_ram()
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return [r for r in results if r is not None], {
+        ordered = [results[canonical[p]] for p in prompts]
+        if any(emb is None for emb in ordered):
+            raise RuntimeError("missing prompt embedding")
+        return ordered, {
+            "prompt_duplicates": len(prompts) - len(canonical),
             "prompt_cache_hits": cache_hits,
             "prompt_cache_misses": len(missing_idx),
             "prompt_encode_ms": elapsed_ms,
@@ -724,19 +806,8 @@ class HeavyZImageSession:
             return self.load_telemetry
 
         if torch.cuda.is_available():
-            max_vram = getattr(self.resource_profile, "max_vram_gb", None)
-            total_vram_gb = float(torch.cuda.get_device_properties(0).total_memory) / (1024.0 ** 3)
-            if max_vram is not None and 0.0 < float(max_vram) < total_vram_gb:
-                frac = max(0.05, min(0.95, float(max_vram) / total_vram_gb))
-                try:
-                    torch.cuda.set_per_process_memory_fraction(frac)
-                except Exception:
-                    pass
-            else:
-                try:
-                    torch.cuda.set_per_process_memory_fraction(1.0)
-                except Exception:
-                    pass
+            self._apply_budget(torch)
+            max_vram = self.resource_profile.max_vram_gb
             torch.backends.cuda.matmul.allow_tf32 = bool(self.allow_tf32)
             torch.backends.cudnn.allow_tf32 = bool(self.allow_tf32)
             # Disable cuDNN benchmark under strict VRAM caps to prevent 10+ GB scratch workspace spikes
@@ -975,6 +1046,7 @@ class HeavyZImageSession:
         return pipe
 
 
+@_exclusive
 def get_heavy_zimage_session(
     model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
     *,
@@ -1017,38 +1089,11 @@ def get_heavy_zimage_session(
             if v is not None
         },
     )
-    key = (
-        str(mdir),
-        probe.quant_mode,
-        probe.quant_scheme,
-        probe.quant_bits,
-        probe.group_size,
-        int(getattr(probe, "outlier_cols", 0)),
-        probe.stream_blocks,
-        probe.max_vram_gb,
-        probe.max_ram_gb,
-        probe.vae_offload,
-        probe.vae_tiling,
-        probe.vae_slicing,
-        str(cdir),
-    )
-    if key not in _SESSION_CACHE:
-        # v0.5.0: Evict prior GPU session cleanly before switching profiles so two DiTs never occupy VRAM together
+    key = (_model_key(mdir), repr(probe), str(cdir.resolve()), bool(use_slab_cache))
+    current = _SESSION_CACHE.get(key)
+    if current is None or current._closed:
         if _SESSION_CACHE:
-            for old_sess in list(_SESSION_CACHE.values()):
-                old_sess.transformer = None
-                old_sess.vae = None
-                old_sess._cached_te = None
-                old_sess._pipes.clear()
-            _SESSION_CACHE.clear()
-            gc.collect()
-            try:
-                import torch
-
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except Exception:
-                pass
+            release_heavy_zimage_session()
         _SESSION_CACHE[key] = HeavyZImageSession(
             mdir,
             profile=profile,
@@ -1070,6 +1115,7 @@ def get_heavy_zimage_session(
     return _SESSION_CACHE[key]
 
 
+@_exclusive
 def run_z_image_inprocess(
     prompt: str,
     *,
@@ -1163,12 +1209,12 @@ def run_z_image_inprocess(
     if ref_stats.get("prompt_suffix"):
         effective_prompt = f"{effective_prompt}, {ref_stats['prompt_suffix']}"
 
+    torch.cuda.reset_peak_memory_stats()
     embeds_batch, prompt_stats = session.encode_prompts([effective_prompt])
     pe_gpu = [p.to("cuda", dtype=torch.bfloat16) for p in embeds_batch[0]]
 
     # Stage 2: Ensure quantized transformer + bfloat16 VAE are loaded
     load_stats = session.ensure_loaded()
-    torch.cuda.reset_peak_memory_stats()
     t_gen0 = time.perf_counter()
     gen = torch.Generator("cuda").manual_seed(int(seed))
     infer_ctx = torch.inference_mode() if session.resource_profile.inference_mode else torch.no_grad()
@@ -1184,51 +1230,13 @@ def run_z_image_inprocess(
             mode = "inpaint"
             init_im = _ensure_rgb_pil(base_image, (w16, h16))
             orig_np = _np.asarray(init_im, dtype=_np.float32) / 255.0
-            if mask_image is not None:
-                m_im = (
-                    _PILImage.open(str(mask_image)).convert("L").resize((w16, h16))
-                    if isinstance(mask_image, (str, Path))
-                    else _PILImage.fromarray(
-                        _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
-                        mode="L",
-                    ).resize((w16, h16))
-                )
-                m_arr = _np.asarray(m_im, dtype=_np.float32) / 255.0
-            else:
-                x0, y0, x1, y1 = [float(v) for v in bbox]  # type: ignore[misc]
-                if max(abs(x0), abs(y0), abs(x1), abs(y1)) <= 1.05:
-                    x0, x1 = x0 * w16, x1 * w16
-                    y0, y1 = y0 * h16, y1 * h16
-                x0_i, x1_i = max(0, min(w16 - 1, int(round(x0)))), max(0, min(w16, int(round(x1))))
-                y0_i, y1_i = max(0, min(h16 - 1, int(round(y0)))), max(0, min(h16, int(round(y1))))
-                m_arr = _np.zeros((h16, w16), dtype=_np.float32)
-                if str(mask_shape).lower() == "ellipse":
-                    yy, xx = _np.ogrid[:h16, :w16]
-                    cx = 0.5 * (x0_i + x1_i)
-                    cy = 0.5 * (y0_i + y1_i)
-                    rx = max(1.0, 0.5 * (x1_i - x0_i))
-                    ry = max(1.0, 0.5 * (y1_i - y0_i))
-                    dist = _np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
-                    fr = max(0.02, min(0.50, float(feather_ratio)))
-                    core_r = 1.0 - fr
-                    # Core 1.0 inside r<=core_r, smooth cosine feather to 0.0 at r=1.0, strict 0.0 outside
-                    m_arr = _np.where(
-                        dist <= core_r,
-                        1.0,
-                        _np.where(dist < 1.0, 0.5 * (1.0 + _np.cos(_np.pi * (dist - core_r) / fr)), 0.0),
-                    ).astype(_np.float32)
-                else:
-                    yy, xx = _np.mgrid[0:h16, 0:w16].astype(_np.float32)
-                    hard = _np.zeros((h16, w16), dtype=_np.float32)
-                    hard[y0_i:y1_i, x0_i:x1_i] = 1.0
-                    fr = max(0.02, min(0.50, float(feather_ratio)))
-                    pad_x = max(3.0, (x1_i - x0_i) * fr)
-                    pad_y = max(3.0, (y1_i - y0_i) * fr)
-                    ix = _np.clip(_np.minimum(xx - x0_i, x1_i - 1 - xx) / pad_x, 0.0, 1.0)
-                    iy = _np.clip(_np.minimum(yy - y0_i, y1_i - 1 - yy) / pad_y, 0.0, 1.0)
-                    t_ramp = _np.minimum(ix, iy)
-                    m_arr = (hard * 0.5 * (1.0 - _np.cos(_np.pi * t_ramp))).astype(_np.float32)
-                m_im = _PILImage.fromarray((m_arr * 255.0).clip(0, 255).astype(_np.uint8), mode="L")
+            if mask_image is not None and bbox is not None:
+                raise ValueError("choose a mask or a bounding box")
+            if out_p.suffix.casefold() != ".png":
+                raise ValueError("local edits require a lossless PNG output")
+            m_arr = (mask_plane(mask_image, (w16, h16), allow_resize=True)
+                     if mask_image is not None else box_alpha(h16, w16, bbox, mask_shape, feather_ratio))
+            m_im = _PILImage.fromarray(_np.rint(m_arr * 255).astype(_np.uint8))
 
             pipe = session.get_pipeline("inpaint")
             guided_init = (
@@ -1254,20 +1262,18 @@ def run_z_image_inprocess(
                 grade=grade,
                 optics=optics,
             )
-            outer = m_arr > 0.02
-            alpha = m_arr.copy()
-            for _ in range(3):
-                alpha = alpha * 0.5 + (
-                    _np.roll(alpha, -1, 0) + _np.roll(alpha, 1, 0) + _np.roll(alpha, -1, 1) + _np.roll(alpha, 1, 1)
-                ) * 0.125
-            alpha = alpha * outer
-            a3 = alpha[..., None]
-            blended = _np.clip(orig_np * (1.0 - a3) + res_np * a3, 0.0, 1.0)
-            blended[~outer] = orig_np[~outer]
-            max_out = float(_np.max(_np.abs(blended[~outer] - orig_np[~outer]))) if bool(_np.any(~outer)) else 0.0
-            preserved_ratio = round(float(_np.sum(~outer)) / max(1, w16 * h16), 4)
-            final_np = blended
-            _PILImage.fromarray((final_np * 255.0 + 0.5).clip(0, 255).astype(_np.uint8), mode="RGB").save(str(out_p))
+            final_np = composite(orig_np, res_np, m_arr)
+            locked = m_arr == 0
+            preserved_ratio = round(float(locked.mean()), 4)
+            pixels = _np.rint(final_np * 255).astype(_np.uint8)
+            _PILImage.fromarray(pixels).save(str(out_p))
+            with _PILImage.open(out_p) as saved:
+                actual = _np.asarray(saved.convert("RGB"))
+            diff = _np.abs(actual[locked].astype(_np.int16) - _np.asarray(init_im)[locked])
+            max_out = float(diff.max(initial=0)) / 255.0
+            if max_out:
+                raise RuntimeError("saved image changed outside the mask")
+            session.prompt_cache.save_scene_context(out_p, effective_prompt)
         elif base_image is not None:
             mode = "img2img"
             init_im = _ensure_rgb_pil(base_image, (w16, h16))
@@ -1471,12 +1477,19 @@ def generate_with_z_image_turbo(
                 mask_arg = str(mask_image)
             else:
                 mp = td_p / "mask_in.png"
-                _PILImage.fromarray(
-                    _np.clip(_np.asarray(mask_image, dtype=_np.float32) * 255.0, 0, 255).astype(_np.uint8),
-                    mode="L",
-                ).save(str(mp))
+                _PILImage.fromarray(_np.rint(mask_plane(mask_image) * 255).astype(_np.uint8)).save(mp)
                 mask_arg = str(mp)
 
+        ref_args = []
+        if references is not None:
+            refs = references if isinstance(references, (list, tuple)) else [references]
+            for i, ref in enumerate(refs):
+                if isinstance(ref, (str, Path)):
+                    ref_args.append(str(ref))
+                else:
+                    file = td_p / f"reference_{i}.png"
+                    _ensure_rgb_pil(ref).save(file)
+                    ref_args.append(str(file))
         payload = {
             "prompt": prompt,
             "model_dir": str(model_dir),
@@ -1487,7 +1500,7 @@ def generate_with_z_image_turbo(
             "guidance_scale": float(guidance_scale),
             "seed": int(seed),
             "base_image": base_arg,
-            "references": [str(r) for r in references] if isinstance(references, (list, tuple)) else (str(references) if isinstance(references, (str, Path)) else None),
+            "references": ref_args or None,
             "ref_blend": float(ref_blend),
             "mask_image": mask_arg,
             "bbox": list(bbox) if bbox is not None else None,
@@ -1509,6 +1522,8 @@ def generate_with_z_image_turbo(
             "vae_tiling": vae_tiling,
             "vae_slicing": vae_slicing,
             "allow_tf32": allow_tf32,
+            "max_vram_gb": max_vram_gb,
+            "max_ram_gb": max_ram_gb,
             "cache_dir": str(cache_dir),
             "use_slab_cache": bool(use_slab_cache),
             "sequential_offload": bool(sequential_offload),

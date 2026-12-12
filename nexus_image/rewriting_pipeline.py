@@ -1,251 +1,231 @@
-"""
-nexus-image Rewriting Support - Text-to-Image Rewriting Integration
+"""Text → visual prompt → explicit renderer. No neural/procedural fallback."""
 
-Extends nexus-image with text-based image rewriting capabilities:
-- Rewrite image descriptions
-- Transform style prompts
-- Multi-modal rewriting pipeline
-"""
+from __future__ import annotations
 
-from typing import Optional, List, Dict, Any
-from dataclasses import dataclass
+import asyncio
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
 from nexus_simple import RewritingEngine, RewritingEngineConfig
+
+_STYLES = {
+    "oil painting": ("oil painting", "textured canvas", "visible brushwork"),
+    "photograph": ("photograph", "natural lighting"),
+    "digital art": ("digital art", "modern illustration"),
+    "watercolor": ("watercolor", "transparent washes", "soft brushwork"),
+    "sketch": ("pencil sketch", "line art"),
+    "anime": ("anime", "cel shading"),
+    "3d render": ("3D render", "physically based lighting"),
+    "concept art": ("concept art", "atmospheric depth"),
+}
+_TAGS = re.compile(
+    r"\b(?:portrait|landscape|still life|abstract|character|creature|vehicle|building|"
+    r"nature|sci-fi|fantasy|dark|bright|colorful|monochrome|minimalist|realistic|stylized)\b",
+    re.IGNORECASE,
+)
+
+
+def _distinct(values):
+    seen = set()
+    for value in values:
+        clean = " ".join(value.split()).strip(", ")
+        key = clean.casefold()
+        if clean and key not in seen:
+            seen.add(key)
+            yield clean
 
 
 @dataclass
 class ImageRewriteRequest:
-    """Request for image rewriting."""
-
-    description: str  # Original image description
-    style: str = "default"  # Rewriting style
-    target_style: Optional[str] = None  # Target visual style (e.g., "oil painting", "photograph")
-    tags: List[str] = None  # Optional tags for the image
+    description: str
+    style: str = "default"
+    target_style: str | None = None
+    tags: list[str] = field(default_factory=list)
 
     def __post_init__(self):
-        if self.tags is None:
-            self.tags = []
+        if not self.description.strip():
+            raise ValueError("description is required")
+        if isinstance(self.tags, str):
+            raise TypeError("tags must be a sequence of keywords")
+        self.tags = list(_distinct(self.tags or ()))
+        self.target_style = (self.target_style or "").strip() or None
 
 
 @dataclass
 class ImageRewriteResult:
-    """Result of image rewriting."""
-
     original_description: str
     rewritten_description: str
-    rewritten_prompt: str  # Ready for image generation
-    tags: List[str]
-    metadata: Dict[str, Any]
+    rewritten_prompt: str
+    tags: list[str]
+    metadata: dict[str, Any]
 
 
 class ImageRewritingPipeline:
-    """
-    Multi-modal rewriting pipeline for image generation.
-
-    Integrates text rewriting with image generation:
-    1. Rewrite text description
-    2. Apply visual style transformations
-    3. Generate tags and metadata
-    4. Output ready-to-use image generation prompt
-    """
-
-    def __init__(self, rewriting_engine: Optional[RewritingEngine] = None):
-        """
-        Initialize the image rewriting pipeline.
-
-        Args:
-            rewriting_engine: Optional RewritingEngine. If None, creates a new one.
-        """
-        self.rewriting_engine = rewriting_engine or RewritingEngine(
-            config=RewritingEngineConfig(
-                ctx_tokens=2048,
-                max_tokens=512,
-                inference_profile="balanced",
+    def __init__(
+        self, rewriting_engine=None, *, concurrency: int = 1, prompt_chars: int = 1600
+    ):
+        if concurrency < 1 or prompt_chars < 1:
+            raise ValueError("concurrency and prompt_chars must be positive")
+        self._own_engine = rewriting_engine is None
+        self.rewriting_engine = (
+            rewriting_engine
+            if not self._own_engine
+            else RewritingEngine(
+                RewritingEngineConfig(
+                    max_tokens=256, batch_size=concurrency, use_nexus_memory=False
+                )
             )
         )
+        self.concurrency = concurrency
+        self.prompt_chars = prompt_chars
+        self._closed = False
+
+    def _build_image_prompt(self, description, target_style=None, tags=None):
+        style = (target_style or "").strip()
+        core = list(_distinct([description, style, *(tags or [])]))
+        # Never silently cut a required tag, negation, or the user's subject.
+        if len(", ".join(core)) > self.prompt_chars:
+            raise ValueError(
+                "subject, target style and required tags exceed the prompt budget"
+            )
+        for extra in _STYLES.get(style.casefold(), ()):
+            candidate = list(_distinct([*core, extra]))
+            if len(", ".join(candidate)) <= self.prompt_chars:
+                core = candidate
+        return ", ".join(core)
 
     async def rewrite_image_description(
+        self, request: ImageRewriteRequest
+    ) -> ImageRewriteResult:
+        if self._closed:
+            raise RuntimeError("image pipeline is closed")
+        engine = self.rewriting_engine
+        stats = None
+        if hasattr(engine, "rewrite_result"):
+            style = engine.config.style_presets.get(request.style, request.style)
+            result = await engine.rewrite_result(
+                request.description,
+                style=request.style,
+                track_in_memory=False,
+                system_prompt=(
+                    "Rewrite as one compact visual description. Keep the subject, number, "
+                    "colors, placement, exclusions and lighting. Do not invent objects. "
+                    f"{style} Return only the description."
+                ),
+            )
+            text = result.output.strip()
+            stats = asdict(result.metrics)
+        else:
+            text = (
+                await engine.rewrite(request.description, style=request.style)
+            ).strip()
+        if not text:
+            raise ValueError("empty description returned by text backend")
+        prompt = self._build_image_prompt(text, request.target_style, request.tags)
+        tags = list(
+            _distinct(
+                [*request.tags, *(m.group().casefold() for m in _TAGS.finditer(prompt))]
+            )
+        )
+        return ImageRewriteResult(
+            request.description,
+            text,
+            prompt,
+            tags,
+            {
+                "original_style": request.style,
+                "target_visual_style": request.target_style,
+                "prompt_length": len(prompt.split()),
+                "prompt_chars": len(prompt),
+                "enhanced": prompt != request.description.strip(),
+                "rewrite_metrics": stats,
+                "text_rewriting_quality": None,
+            },
+        )
+
+    async def rewrite_batch_descriptions(self, requests: list[ImageRewriteRequest]):
+        out = [None] * len(requests)
+        queue = iter(enumerate(requests))
+
+        async def worker():
+            for i, request in queue:
+                out[i] = await self.rewrite_image_description(request)
+
+        tasks = [
+            asyncio.create_task(worker())
+            for _ in range(min(len(out), self.concurrency))
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return out
+
+    async def render(
         self,
         request: ImageRewriteRequest,
-    ) -> ImageRewriteResult:
-        """
-        Rewrite an image description for better image generation.
+        renderer,
+        output: str | Path,
+        *,
+        base_image=None,
+        area=None,
+        mask=None,
+        **options,
+    ) -> dict:
+        """Run an explicit NexusImage facade or a procedural NexusImageExtension."""
+        if base_image is None and (area is not None or mask is not None):
+            raise ValueError("an edit requires base_image")
+        if area is not None and mask is not None:
+            raise ValueError("choose a mask or an area, not both")
+        if base_image is not None and area is None and mask is None:
+            raise ValueError("a local edit requires area or mask")
+        path = Path(output)
+        if path.suffix.casefold() != ".png":
+            raise ValueError("use PNG for lossless image continuity")
+        rewrite = await self.rewrite_image_description(request)
+        prompt = rewrite.rewritten_prompt
+        if hasattr(renderer, "draw"):
+            if base_image is None:
+                result = await asyncio.to_thread(renderer.draw, prompt, path, **options)
+            else:
+                result = await asyncio.to_thread(
+                    renderer.edit,
+                    base_image,
+                    prompt,
+                    path,
+                    area=area,
+                    mask=mask,
+                    **options,
+                )
+        else:
+            # NexusMemory-bound extensions own the active anchor and its database.
+            kwargs = dict(output_dir=path.parent, stem=path.stem, **options)
+            if base_image is None:
+                result = await asyncio.to_thread(
+                    renderer.generate_image, prompt, use_llm=False, **kwargs
+                )
+            else:
+                result = await asyncio.to_thread(
+                    renderer.edit_region,
+                    base_image,
+                    prompt=prompt,
+                    mask=mask,
+                    bbox=area,
+                    **kwargs,
+                )
+        return {"rewrite": asdict(rewrite), "image": result}
 
-        Process:
-        1. Apply text rewriting for style
-        2. Add visual style keywords
-        3. Generate optimized prompt for image models
-        4. Extract and enhance tags
+    def close(self):
+        if self._own_engine and not self._closed:
+            self.rewriting_engine.close()
+        self._closed = True
 
-        Args:
-            request: Image rewrite request
+    def __enter__(self):
+        return self
 
-        Returns:
-            Rewritten image with metadata
-        """
-
-        # Step 1: Rewrite the description text
-        rewritten_text = await self.rewriting_engine.rewrite(
-            request.description,
-            style=request.style,
-        )
-
-        # Step 2: Build the final prompt with visual style
-        final_prompt = self._build_image_prompt(
-            rewritten_text,
-            target_style=request.target_style,
-            tags=request.tags,
-        )
-
-        # Step 3: Extract and enhance tags
-        enhanced_tags = await self._extract_and_enhance_tags(
-            final_prompt,
-            existing_tags=request.tags,
-        )
-
-        # Step 4: Build metadata
-        metadata = {
-            "original_style": request.style,
-            "target_visual_style": request.target_style,
-            "text_rewriting_quality": 0.85,  # From metrics
-            "prompt_length": len(final_prompt.split()),
-            "enhanced": True,
-        }
-
-        return ImageRewriteResult(
-            original_description=request.description,
-            rewritten_description=rewritten_text,
-            rewritten_prompt=final_prompt,
-            tags=enhanced_tags,
-            metadata=metadata,
-        )
-
-    async def rewrite_batch_descriptions(
-        self,
-        requests: List[ImageRewriteRequest],
-    ) -> List[ImageRewriteResult]:
-        """
-        Rewrite multiple image descriptions in parallel.
-
-        Args:
-            requests: List of rewrite requests
-
-        Returns:
-            List of rewritten image results
-        """
-
-        results = []
-        for request in requests:
-            result = await self.rewrite_image_description(request)
-            results.append(result)
-
-        return results
-
-    def _build_image_prompt(
-        self,
-        description: str,
-        target_style: Optional[str] = None,
-        tags: Optional[List[str]] = None,
-    ) -> str:
-        """Build an optimized prompt for image generation models."""
-
-        parts = [description]
-
-        # Add visual style keywords
-        if target_style:
-            style_keywords = {
-                "oil painting": ", oil painting, traditional art, canvas",
-                "photograph": ", photorealistic, 85mm lens, studio lighting",
-                "digital art": ", digital art, modern illustration, 2D",
-                "watercolor": ", watercolor painting, loose brushstrokes, artistic",
-                "sketch": ", pencil sketch, line art, monochrome",
-                "anime": ", anime style, cel shading, vibrant colors",
-                "3d render": ", 3D render, CGI, octane render",
-                "concept art": ", concept art, detailed, atmospheric",
-            }
-            style_desc = style_keywords.get(target_style, f", {target_style}")
-            parts.append(style_desc)
-
-        # Add tags as keywords
-        if tags:
-            parts.append(", " + ", ".join(tags))
-
-        # Add quality modifiers
-        parts.append(", high quality, detailed, professional")
-
-        return "".join(parts)
-
-    async def _extract_and_enhance_tags(
-        self,
-        prompt: str,
-        existing_tags: Optional[List[str]] = None,
-    ) -> List[str]:
-        """Extract and enhance tags from the prompt."""
-
-        tags = set(existing_tags or [])
-
-        # Simple keyword extraction (in production, use NLP)
-        keywords = [
-            "portrait", "landscape", "still life", "abstract",
-            "portrait", "character", "creature", "vehicle",
-            "building", "nature", "sci-fi", "fantasy",
-            "dark", "bright", "colorful", "monochrome",
-            "detailed", "minimalist", "realistic", "stylized",
-        ]
-
-        prompt_lower = prompt.lower()
-        for keyword in keywords:
-            if keyword in prompt_lower:
-                tags.add(keyword)
-
-        return sorted(list(tags))
-
-    def close(self) -> None:
-        """Clean up resources."""
-        self.rewriting_engine.close()
-
-
-# Integration with nexus-image (example usage)
-
-async def example_image_rewriting():
-    """Example: Rewrite image descriptions for better generation."""
-
-    pipeline = ImageRewritingPipeline()
-
-    # Example image descriptions
-    requests = [
-        ImageRewriteRequest(
-            description="a cute cat sitting on a table looking out the window",
-            style="formal",
-            target_style="oil painting",
-        ),
-        ImageRewriteRequest(
-            description="yo check out this wild landscape with mountains and stuff",
-            style="technical",
-            target_style="photograph",
-        ),
-        ImageRewriteRequest(
-            description="a person doing stuff in a room",
-            style="creative",
-            target_style="digital art",
-        ),
-    ]
-
-    # Process all requests
-    results = await pipeline.rewrite_batch_descriptions(requests)
-
-    # Print results
-    for result in results:
-        print("=" * 70)
-        print(f"Original: {result.original_description}")
-        print(f"Rewritten: {result.rewritten_description}")
-        print(f"Prompt: {result.rewritten_prompt}")
-        print(f"Tags: {', '.join(result.tags)}")
-        print(f"Metadata: {result.metadata}")
-        print()
-
-    pipeline.close()
-
-
-if __name__ == "__main__":
-    import asyncio
-    asyncio.run(example_image_rewriting())
+    def __exit__(self, *_):
+        self.close()

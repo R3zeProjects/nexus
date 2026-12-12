@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover
 
 from nexus_simple.media.math_core import TensorCanvas, clamp, encode_png
 
+from .regions import box_alpha, composite, cosine, mask_plane, smooth
 from .ai_composer import detect_prefabs_from_prompt, expand_ai_scene_spec
 from .generative_diffusion import apply_detail_micro_enhance_np
 from .micro_experts import MicroExpertRegistry
@@ -140,18 +141,11 @@ def _save_rgb_png(rgb, path: str | Path) -> str:
 
 def raised_cosine_feather_np(t):
     """Map linear normalized ramp t in [0..1] to C^1-smooth raised-cosine weight 0.5*(1 - cos(pi*t))."""
-    tc = _np.clip(_np.asarray(t, dtype=_np.float32), 0.0, 1.0)
-    return (0.5 * (1.0 - _np.cos(_np.pi * tc))).astype(_np.float32)
+    return cosine(t)
 
 
 def _smooth_mask(mask_2d, passes: int = 3):
-    m = _np.clip(mask_2d.astype(_np.float32), 0.0, 1.0)
-    for _ in range(passes):
-        m = (
-            m * 0.40
-            + (_np.roll(m, -1, axis=0) + _np.roll(m, 1, axis=0) + _np.roll(m, -1, axis=1) + _np.roll(m, 1, axis=1)) * 0.15
-        )
-    return _np.clip(m, 0.0, 1.0)
+    return smooth(mask_2d, passes)
 
 
 def estimate_scene_lighting(rgb) -> dict[str, Any]:
@@ -247,30 +241,16 @@ def _resolve_edit_mask(
 ) -> tuple[Any, int]:
     """Build hard outer support mask + blurred feather strictly contained inside outer support."""
     if mask is not None:
-        m = _np.clip(_np.asarray(mask, dtype=_np.float32), 0.0, 1.0)
-        if m.shape[:2] != (h, w):
-            raise ValueError(f"mask shape {m.shape} does not match image {h}x{w}")
-        outer = m > 0.01
-        feather = raised_cosine_feather_np(_smooth_mask(m, passes=4)) * outer
-        return _np.where(m > 0.88, 1.0, feather), int(_np.sum(outer))
+        if bbox is not None:
+            raise ValueError("choose mask or bbox")
+        m = mask_plane(mask, (w, h))
+        # Keep soft masks proportional; never extend support with a blur.
+        alpha = _np.minimum(m, cosine(smooth(m, passes=4)))
+        return alpha, int(_np.count_nonzero(alpha))
 
-    yy, xx = _np.mgrid[0:h, 0:w].astype(_np.float32)
-    if bbox is not None and len(bbox) == 4:
-        x0, y0, x1, y1 = [float(v) for v in bbox]
-        if max(abs(x0), abs(y0), abs(x1), abs(y1)) <= 1.05:
-            x0, x1 = x0 * w, x1 * w
-            y0, y1 = y0 * h, y1 * h
-        x0_i, x1_i = max(0, min(w - 1, int(round(x0)))), max(0, min(w, int(round(x1))))
-        y0_i, y1_i = max(0, min(h - 1, int(round(y0)))), max(0, min(h, int(round(y1))))
-        hard = _np.zeros((h, w), dtype=_np.float32)
-        hard[y0_i:y1_i, x0_i:x1_i] = 1.0
-        # C^1 raised-cosine feather strictly inside bbox so outside pixels stay mathematically untouched!
-        pad_x = max(2.0, (x1_i - x0_i) * 0.12)
-        pad_y = max(2.0, (y1_i - y0_i) * 0.12)
-        ix = _np.clip(_np.minimum(xx - x0_i, x1_i - 1 - xx) / pad_x, 0.0, 1.0)
-        iy = _np.clip(_np.minimum(yy - y0_i, y1_i - 1 - yy) / pad_y, 0.0, 1.0)
-        alpha = hard * raised_cosine_feather_np(_np.minimum(ix, iy))
-        return _np.clip(alpha, 0.0, 1.0), int(_np.sum(hard > 0.0))
+    if bbox is not None:
+        alpha = box_alpha(h, w, bbox)
+        return alpha, int(_np.count_nonzero(alpha))
 
     if region and detected_regions and region.lower() in detected_regions:
         rm = _np.clip(detected_regions[region.lower()], 0.0, 1.0)
@@ -405,12 +385,8 @@ def edit_image_region(
         patch_rgb = tc._arr[..., :3]
 
     # Exact pixel-locked composition: untouched region stays identical byte-for-byte!
-    a3 = _np.clip(edit_alpha, 0.0, 1.0)[..., None]
-    out_rgb = _np.clip(base_rgb * (1.0 - a3) + patch_rgb * a3, 0.0, 1.0)
-
-    # Strict zero-drift guard outside edit support
-    locked = edit_alpha <= 1e-6
-    out_rgb[locked] = base_rgb[locked]
+    out_rgb = composite(base_rgb, patch_rgb, edit_alpha)
+    edit_px = int(_np.count_nonzero(edit_alpha))
 
     saved_path = _save_rgb_png(out_rgb, output_path) if output_path is not None else ""
     return {
