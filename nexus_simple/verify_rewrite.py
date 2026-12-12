@@ -198,6 +198,9 @@ def server(args, mib, report):
         "--nexus-vram",
         str(mib),
     ]
+    if mib:
+        # The default verbosity can omit the layer placement records used by the GPU gate.
+        flags.extend(["--log-verbosity", "4"])
     if args.profile == "reference":
         flags.append("--no-warmup")
     report["server_args_without_paths"] = flags
