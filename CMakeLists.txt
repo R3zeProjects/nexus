@@ -232,6 +232,20 @@ endif()
 
 add_subdirectory(src)
 
+# Nexus fork module (layer offloading, GPU detection).
+option(LLAMA_NEXUS "llama: build the nexus optimization module" ON)
+if (LLAMA_NEXUS)
+    add_subdirectory(nexus)
+    target_link_libraries(llama PRIVATE nexus-objects)
+    target_compile_definitions(llama PUBLIC LLAMA_USE_NEXUS)
+endif()
+
+# Nexus Simple C/C++ bindings (integration with nexus-fork)
+option(LLAMA_NEXUS_SIMPLE_BINDINGS "llama: build nexus-simple C/C++ bindings with benchmarks" ON)
+if (LLAMA_NEXUS_SIMPLE_BINDINGS AND LLAMA_NEXUS)
+    add_subdirectory(nexus_simple_bindings)
+endif()
+
 #
 # utils, programs, examples and tests
 #

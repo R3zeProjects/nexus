@@ -25,9 +25,14 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 
+#ifdef LLAMA_USE_NEXUS
+#include "nexus-offload.h"
+#endif
+
 #include <algorithm>
 #include <cassert>
 #include <cfloat>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1499,6 +1504,7 @@ struct llama_model::impl {
     layer_dev dev_input = {};
     layer_dev dev_output = {};
     std::vector<layer_dev> dev_layer;
+    int32_t n_gpu_layers_placed = -1;
 
     bool has_tensor_overrides;
 
@@ -1949,12 +1955,80 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
+    std::vector<uint64_t> layer_weight_bytes;
+    if (params.nexus_placement_callback || params.nexus_vram_mib > 0) {
+        layer_weight_bytes.resize(n_layer_all + 1);
+        uint64_t tied_output_bytes = 0;
+        bool has_output_weight = false;
+        for (const auto & [name, weight] : ml.weights_map) {
+            if (name.compare(0, 4, "blk.") == 0) {
+                int layer = -1;
+                const char * end = name.data() + name.size();
+                const auto parsed = std::from_chars(name.data() + 4, end, layer);
+                if (parsed.ec == std::errc{} && parsed.ptr != end && *parsed.ptr == '.' && layer >= 0 && layer < n_layer_all) {
+                    layer_weight_bytes[layer] += ggml_nbytes(weight.tensor);
+                }
+            } else if (name.compare(0, 7, "output.") == 0 || name.compare(0, 12, "output_norm.") == 0) {
+                layer_weight_bytes.back() += ggml_nbytes(weight.tensor);
+                has_output_weight |= name == "output.weight";
+            } else if (name == "token_embd.weight") {
+                tied_output_bytes = ggml_nbytes(weight.tensor);
+            }
+        }
+        if (!has_output_weight) {
+            layer_weight_bytes.back() += tied_output_bytes;
+        }
+    }
+
+#ifdef LLAMA_USE_NEXUS
+    std::unique_ptr<nexus_offload_manager_t, decltype(&nexus_offload_free)> nexus_plan(nullptr, nexus_offload_free);
+    if (!params.nexus_placement_callback && params.nexus_vram_mib > 0 && act_gpu_layers > 0) {
+        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+            throw std::runtime_error("--nexus-vram does not support tensor split mode");
+        }
+        const float model_gib = ml.n_bytes / (1024.0f * 1024.0f * 1024.0f);
+        nexus_plan.reset(nexus_offload_create(n_layer_all + 1, params.nexus_vram_mib / 1024.0f,
+                                             std::ceil(model_gib) + 1.0f, 0.0f, NEXUS_STRATEGY_BALANCED));
+        if (!nexus_plan) {
+            throw std::runtime_error("could not initialize the Nexus placement planner");
+        }
+    }
+#endif
+
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
+
+        // Nexus integration: if a placement callback is set, use it to decide device
+        if (params.nexus_placement_callback) {
+            int nexus_device = params.nexus_placement_callback(il, layer_weight_bytes[il], params.nexus_placement_context);
+
+            // Translate nexus device to llama device:
+            // 0 = NEXUS_DEVICE_GPU, 1 = NEXUS_DEVICE_CPU_RAM, 2 = NEXUS_DEVICE_NVME (not directly supported, treat as CPU)
+            if (nexus_device == 0 && !devices.empty()) {
+                // GPU: use the first GPU device
+                auto * dev = devices[0].dev;
+                return {dev, &pimpl->gpu_buft_list.at(dev)};
+            }
+            // CPU_RAM (1) or NVME (2) or error: use CPU
+            return {cpu_dev, &pimpl->cpu_buft_list};
+        }
+
+        // Default behavior (stock llama): based on n_gpu_layers
         if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
             return {cpu_dev, &pimpl->cpu_buft_list};
         }
+#ifdef LLAMA_USE_NEXUS
+        if (nexus_plan) {
+            nexus_layer_info layer = {};
+            layer.layer_id = il;
+            layer.size_bytes = layer_weight_bytes[il];
+            layer.compute_density = 1.0f;
+            if (nexus_decide_placement(nexus_plan.get(), &layer) != NEXUS_DEVICE_GPU) {
+                return {cpu_dev, &pimpl->cpu_buft_list};
+            }
+        }
+#endif
         const int layer_gpu = std::upper_bound(splits.begin(), splits.begin() + n_devices(), float(il - i_gpu_start)/act_gpu_layers) - splits.begin();
         auto * dev = devices.at(layer_gpu).dev;
         LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
@@ -1973,6 +2047,20 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     // assign the output layer
     pimpl->dev_output = get_layer_buft_list(n_layer_all);
+    const bool output_offloaded = pimpl->dev_output.dev != cpu_dev;
+    const int n_repeating_offloaded = std::count_if(pimpl->dev_layer.begin(), pimpl->dev_layer.end(),
+            [cpu_dev](const auto & layer) { return layer.dev != cpu_dev; });
+    if (!layer_weight_bytes.empty()) {
+        pimpl->n_gpu_layers_placed = n_repeating_offloaded + output_offloaded;
+    }
+
+#ifdef LLAMA_USE_NEXUS
+    if (nexus_plan && !ml.no_alloc) {
+        const auto usage = nexus_offload_get_usage(nexus_plan.get());
+        LLAMA_LOG_INFO("%s: Nexus assigned %.0f MiB of layer weights to GPU (budget %d MiB)\n",
+                __func__, usage.vram_used * 1024.0f, params.nexus_vram_mib);
+    }
+#endif
 
     const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
 
@@ -2025,7 +2113,19 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     load_prec_policy(ml);
 
-    ml.init_mappings(true, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+    bool prefetch_weights = true;
+#ifdef LLAMA_USE_NEXUS
+    if (params.nexus_vram_mib > 0 && ml.use_mmap && !use_mlock) {
+        size_t free_ram = 0;
+        size_t total_ram = 0;
+        ggml_backend_dev_memory(cpu_dev, &free_ram, &total_ram);
+        prefetch_weights = total_ram == 0 || ml.n_bytes <= free_ram;
+        if (!prefetch_weights) {
+            LLAMA_LOG_INFO("%s: Nexus is mapping model weights without whole-file prefetch\n", __func__);
+        }
+    }
+#endif
+    ml.init_mappings(prefetch_weights, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     pimpl->mappings.reserve(ml.mappings.size());
 
     // create the backend buffers
@@ -2134,19 +2234,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     if (llama_supports_gpu_offload()) {
-        const int n_gpu = std::min(n_gpu_layers, n_layer_all);
-
-        int n_repeating = n_gpu;
-        if (n_repeating > 0) {
+        if (output_offloaded) {
             LLAMA_LOG_INFO("%s: offloading output layer to GPU\n", __func__);
-            n_repeating--;
         }
-        LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating);
+        LLAMA_LOG_INFO("%s: offloading %d repeating layers to GPU\n", __func__, n_repeating_offloaded);
 
         const int max_backend_supported_layers = n_layer_all + 1;
-        const int max_offloadable_layers       = n_layer_all + 1;
 
-        LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, std::min(n_gpu_layers, max_offloadable_layers), max_backend_supported_layers);
+        LLAMA_LOG_INFO("%s: offloaded %d/%d layers to GPU\n", __func__, n_repeating_offloaded + output_offloaded, max_backend_supported_layers);
     }
 
     // print memory requirements per buffer type
@@ -2622,6 +2717,9 @@ const float * llama_model::tensor_split() const {
 }
 
 uint32_t llama_model::n_gpu_layers() const {
+    if (pimpl->n_gpu_layers_placed >= 0) {
+        return pimpl->n_gpu_layers_placed;
+    }
     // note: plus 1 for the "output" layer
     return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
 }
@@ -3716,6 +3814,9 @@ llama_model_params llama_model_default_params() {
         /*.tensor_split                =*/ nullptr,
         /*.progress_callback           =*/ nullptr,
         /*.progress_callback_user_data =*/ nullptr,
+        /*.nexus_placement_callback    =*/ nullptr,
+        /*.nexus_placement_context     =*/ nullptr,
+        /*.nexus_vram_mib              =*/ 0,
         /*.kv_overrides                =*/ nullptr,
         /*.vocab_only                  =*/ false,
         /*.check_tensors               =*/ false,

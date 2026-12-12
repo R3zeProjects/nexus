@@ -355,6 +355,20 @@ extern "C" {
         // context pointer passed to the progress callback
         void * progress_callback_user_data;
 
+        // Nexus integration: callback for per-layer device placement (optional, NULL to disable)
+        // Called during model loading to decide where each layer should be placed (GPU, CPU RAM, NVMe)
+        // Returns: NEXUS_DEVICE_GPU (0), NEXUS_DEVICE_CPU_RAM (1), or NEXUS_DEVICE_NVME (2)
+        // Set to NULL to use the default n_gpu_layers behavior
+        int (*nexus_placement_callback)(
+            int32_t layer_id,
+            uint64_t layer_size_bytes,
+            void * nexus_context
+        );
+        void * nexus_placement_context;
+        // Optional cap on GPU layer weight bytes in MiB. Zero disables the Nexus planner.
+        // An explicit nexus_placement_callback takes precedence.
+        int32_t nexus_vram_mib;
+
         // override key-value pairs of the model meta data
         const struct llama_model_kv_override * kv_overrides;
 

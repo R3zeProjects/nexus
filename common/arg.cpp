@@ -2811,6 +2811,18 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ).set_env("LLAMA_ARG_N_GPU_LAYERS"));
+#ifdef LLAMA_USE_NEXUS
+    add_opt(common_arg(
+        {"--nexus-vram"}, "MiB",
+        "cap GPU layer weights with the Nexus planner (0 disables the cap, default: 0)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("Nexus VRAM budget must be non-negative");
+            }
+            params.nexus_vram_mib = value;
+        }
+    ).set_env("LLAMA_ARG_NEXUS_VRAM"));
+#endif
     add_opt(common_arg(
         {"-sm", "--split-mode"}, "{none,layer,row,tensor}",
         "how to split the model across multiple GPUs, one of:\n"
