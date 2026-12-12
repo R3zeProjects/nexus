@@ -1,3 +1,5 @@
+> **Historical document.** Its performance figures, paths and examples are not current acceptance evidence. See [the verified measurement procedure](REWRITE_CHECK.md).
+
 # Nexus Simple Rewriting Engine - 3GB Optimization Delivery
 
 **Completion Date:** December 10, 2024  

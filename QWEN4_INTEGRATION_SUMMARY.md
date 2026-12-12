@@ -1,3 +1,5 @@
+> **Historical document.** Its performance figures, paths and examples are not current acceptance evidence. See [the verified measurement procedure](REWRITE_CHECK.md).
+
 # Qwen4-35B Integration & Benchmark Summary
 **Date:** December 11, 2026  
 **System:** 4GB VRAM + 4GB RAM free  

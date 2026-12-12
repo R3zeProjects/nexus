@@ -313,6 +313,8 @@ class LocalLLMReply:
     reasoning_mode: str = "fast"
     ttft_ms: float = 0.0
     tok_per_sec: float = 0.0
+    usage_reported: bool = True
+    finish_reason: str | None = None
 
 
 def _extract_http_error_detail(exc: urllib.error.HTTPError) -> str:
@@ -545,6 +547,8 @@ class LocalLLMClient:
             reasoning_mode=mode,
             ttft_ms=round(wall_ms, 2),
             tok_per_sec=tps,
+            usage_reported=completion_tokens > 0,
+            finish_reason=choice.get("finish_reason"),
         )
 
     def stream_chat(
@@ -588,6 +592,8 @@ class LocalLLMClient:
         completion_tokens = 0
         reasoning_tokens = 0
         ttft_ms = 0.0
+        finished = False
+        finish_reason = None
         t0 = time.perf_counter()
 
         def emit(kind: str, delta: str) -> None:
@@ -618,11 +624,14 @@ class LocalLLMClient:
                 if line.startswith("data:"):
                     line = line[5:].strip()
                 if line == "[DONE]":
+                    finished = True
                     break
                 try:
                     chunk = json.loads(line)
                 except ValueError:
                     continue
+                if chunk.get("error"):
+                    raise RuntimeError("inference server returned a stream error")
                 usage = chunk.get("usage")
                 if isinstance(usage, dict):
                     prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
@@ -633,6 +642,7 @@ class LocalLLMClient:
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
+                finish_reason = choices[0].get("finish_reason") or finish_reason
                 delta = choices[0].get("delta") or choices[0].get("message") or {}
                 r_delta = delta.get("reasoning_content") or delta.get("reasoning") or ""
                 c_delta = delta.get("content") or ""
@@ -647,6 +657,7 @@ class LocalLLMClient:
         answer = "".join(answer_parts).strip()
         if not reasoning_tokens and thinking:
             reasoning_tokens = _estimate_tokens(thinking)
+        reported = completion_tokens > 0
         if not completion_tokens:
             completion_tokens = _estimate_tokens(thinking) + _estimate_tokens(answer)
         decode_ms = (wall_ms - ttft_ms) if (ttft_ms > 0.0 and wall_ms > ttft_ms + 5.0 and completion_tokens > 1) else wall_ms
@@ -662,6 +673,8 @@ class LocalLLMClient:
             reasoning_mode=mode,
             ttft_ms=ttft_ms or wall_ms,
             tok_per_sec=tps,
+            usage_reported=reported,
+            finish_reason=finish_reason or (None if finished else "interrupted"),
         )
 
     def __call__(self, system_prompt: str, user_prompt: str) -> str:

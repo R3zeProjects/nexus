@@ -1,385 +1,430 @@
-"""
-Full Rewriting Engine - Integrates with NexusEngine for memory, retrieval, and generation.
+"""A single bounded async execution path for text and image-prompt rewriting."""
 
-This engine provides:
-- Text rewriting with style transfer
-- Batch processing with memory optimization
-- Real-time metrics collection
-- Integration with nexus_simple memory and generation backends
-- Streaming support
-- Quality/speed trade-off control
-"""
+from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Optional, AsyncIterator, Dict, List, Any
-from collections import OrderedDict
 import asyncio
+import hashlib
+import json
 import time
+from collections import OrderedDict, deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
-from nexus_simple.engine import NexusEngine
-from nexus_simple.contracts import GenerationBackend
-from nexus_simple.local_llm import LocalLLMClient
-from nexus_simple.runtimes.inference_3gb import InferenceProfile3GB, RewriteTask
+from .engine import NexusEngine
+from .runtimes.local_llm import LocalLLMClient, LocalLLMConfig
+
+
+def chat_endpoint(value: str) -> str:
+    """Accept an origin, /v1, a proxy prefix or the complete chat URL."""
+    url = urlsplit(value.strip())
+    if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password:
+        raise ValueError("Provide an HTTP(S) endpoint without embedded credentials")
+    path = url.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path += "/chat/completions" if path.endswith("/v1") else "/v1/chat/completions"
+    return urlunsplit((url.scheme, url.netloc, path, url.query, ""))
 
 
 @dataclass
 class RewritingEngineConfig:
-    """Configuration for the rewriting engine."""
-
-    # Nexus integration
     use_nexus_memory: bool = True
     use_nexus_retrieval: bool = True
-
-    # Generation settings
     model_endpoint: str = "http://127.0.0.1:8080/v1/chat/completions"
     model_name: str = "local-model"
-
-    # Memory constraints (3GB mode)
     ctx_tokens: int = 2048
     max_tokens: int = 256
-
-    # Quality/speed trade-off
-    inference_profile: str = "balanced"  # fast, balanced, quality
+    inference_profile: str = "balanced"
     temperature: float = 0.7
     top_p: float = 0.9
-
-    # Batch processing
     batch_size: int = 1
     enable_streaming: bool = False
-
-    # Metrics
     collect_metrics: bool = True
-
-    # Caching
     cache_similar_rewrites: bool = True
-    cache_ttl_seconds: int = 3600
+    cache_ttl_seconds: float = 3600
+    # Retained for source compatibility. Device KV caching belongs to the server.
+    use_vram_cache: bool = False
+    kv_cache_pool_size: int = 2
+    prefetch_embeddings: bool = False
+    style_presets: dict[str, str] = field(
+        default_factory=lambda: {
+            "default": "Improve clarity while preserving tone.",
+            "formal": "Use professional, grammatically correct language.",
+            "casual": "Use friendly, conversational language.",
+            "technical": "Use precise technical terminology.",
+            "creative": "Use vivid, original phrasing.",
+            "simplified": "Use simple, accessible language.",
+            "concise": "Convert each message to a brief direct sentence in its original language, at most half the original length if possible. Delete all greetings and introductory phrases. Keep facts and dates. Only output the rewritten sentence.",
+            "expanded": "Explain the existing ideas in more detail.",
+        }
+    )
+    max_cache_size: int = 128
+    cache_bytes: int = 4 << 20
+    history_size: int = 512
+    timeout_s: float = 60.0
+    max_retries: int = 1
+    seed: int | None = None
 
-    # Performance optimizations
-    use_vram_cache: bool = True  # Cache in VRAM for 3GB constraints
-    kv_cache_pool_size: int = 2  # Number of KV caches to pool
-    prefetch_embeddings: bool = True
-
-    # Style presets for optimization
-    style_presets: Dict[str, str] = field(default_factory=lambda: {
-        "formal": "Use formal, professional language. Optimize for clarity.",
-        "casual": "Use casual, conversational tone. Keep it friendly.",
-        "technical": "Use technical language and precise terminology.",
-        "concise": "Make it brief and to the point. Remove fluff.",
-        "creative": "Use vivid language and interesting phrasing.",
-        "simplified": "Use simpler language anyone can understand.",
-        "expanded": "Add more details and examples.",
-    })
+    def __post_init__(self):
+        if self.batch_size < 1 or self.history_size < 1:
+            raise ValueError("batch_size and history_size must be positive")
+        if min(self.cache_bytes, self.max_cache_size, self.cache_ttl_seconds) < 0:
+            raise ValueError("cache bounds must be non-negative")
+        if not 0 < self.max_tokens < self.ctx_tokens:
+            raise ValueError("reserve a positive part of the context for input")
+        if self.inference_profile not in {"fast", "balanced", "quality"}:
+            raise ValueError("unknown inference_profile")
+        if not 0 < self.top_p <= 1 or self.timeout_s <= 0 or self.max_retries < 0:
+            raise ValueError("invalid sampler or transport settings")
 
 
 @dataclass
 class RewriteMetrics:
-    """Metrics for a rewrite operation."""
-
     text_length: int = 0
     output_length: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
     elapsed_ms: float = 0.0
-    ttft_ms: float = 0.0  # Time to first token
+    ttft_ms: float | None = None
     cache_hit: bool = False
-    quality_score: float = 0.0  # 0.0-1.0
-    tps: float = 0.0  # tokens per second
+    quality_score: float | None = None
+    tps: float | None = None
+    usage_reported: bool = False
+    finish_reason: str | None = None
+    error: str | None = None
+    memory_error: str | None = None
 
-    def __str__(self):
-        return (
-            f"RewriteMetrics("
-            f"tokens: {self.tokens_in}→{self.tokens_out}, "
-            f"time: {self.elapsed_ms:.0f}ms, "
-            f"tps: {self.tps:.1f}, "
-            f"quality: {self.quality_score:.2f}"
-            f")"
-        )
+
+@dataclass(frozen=True)
+class RewriteResult:
+    output: str
+    metrics: RewriteMetrics
+
+
+class RewriteError(RuntimeError):
+    """No complete rewrite was produced; the input was not cached as an answer."""
 
 
 class RewritingEngine:
-    """
-    Full-featured text rewriting engine with:
-    - Integration with NexusEngine (memory, retrieval, generation)
-    - Multiple quality/speed profiles
-    - Batch processing
-    - Real-time metrics
-    - Caching for similar rewrites
-    - Streaming support
-    - VRAM-optimized for 3GB constraints
-    """
+    """Use one engine per event loop. Caller-owned NexusEngine instances stay open."""
 
-    def __init__(self, config: Optional[RewritingEngineConfig] = None, nexus_engine: Optional[NexusEngine] = None):
-        """
-        Initialize the rewriting engine.
+    def __init__(
+        self,
+        config: RewritingEngineConfig | None = None,
+        nexus_engine: NexusEngine | None = None,
+        *,
+        client=None,
+    ):
+        cfg = self.config = replace(config) if config is not None else RewritingEngineConfig()
+        self.llm_client = (
+            client
+            if client is not None
+            else LocalLLMClient(
+                LocalLLMConfig(
+                    endpoint_url=chat_endpoint(cfg.model_endpoint),
+                    model=cfg.model_name,
+                    ctx_tokens=cfg.ctx_tokens,
+                    max_tokens=cfg.max_tokens,
+                    temperature=cfg.temperature,
+                    top_p=cfg.top_p,
+                    stream=cfg.enable_streaming,
+                    reasoning_mode="fast",
+                    disable_thinking=True,
+                    timeout_s=cfg.timeout_s,
+                    max_retries=cfg.max_retries,
+                    seed=cfg.seed,
+                )
+            )
+        )
+        self._own_nexus = cfg.use_nexus_memory and nexus_engine is None
+        self.nexus = nexus_engine
+        if self._own_nexus:
+            self.nexus = NexusEngine(embed_provider="hash_offline", use_bpcn=False, vector_backend="memory")
+        self._slots = asyncio.Semaphore(cfg.batch_size)
+        self._pool = ThreadPoolExecutor(max_workers=cfg.batch_size, thread_name_prefix="nexus-rewrite")
+        self._closed = False
+        self._cache: OrderedDict[bytes, tuple[float, str, int]] = OrderedDict()
+        self._bytes = 0
+        self.max_cache_size = cfg.max_cache_size
+        self.history: deque[RewriteMetrics] = deque(maxlen=cfg.history_size)
+        self.total_rewrites = self.total_tokens_in = self.total_tokens_out = self.cache_hits = self.failed = 0
+        self.total_time_ms = self._metered_ms = 0.0
+        self._metered_tokens = 0
+        self._unmetered = 0
+        self._ttft_count = 0
+        self._ttft_sum = 0.0
 
-        Args:
-            config: Engine configuration (uses defaults if None)
-            nexus_engine: Optional NexusEngine instance for memory/retrieval. If None, creates a new one.
-        """
-        self.config = config or RewritingEngineConfig()
-        self.nexus = nexus_engine or NexusEngine()
+    def _record(self, m: RewriteMetrics) -> None:
+        if not self.config.collect_metrics:
+            return
+        self.history.append(replace(m))
+        self.total_rewrites += 1
+        self.total_time_ms += m.elapsed_ms
+        if m.cache_hit:
+            self.cache_hits += 1
+        elif m.error:
+            self.failed += 1
+        else:
+            self.total_tokens_in += m.tokens_in
+            self.total_tokens_out += m.tokens_out
+            if m.usage_reported:
+                self._metered_ms += m.elapsed_ms
+                self._metered_tokens += m.tokens_out
+            else:
+                self._unmetered += 1
+            if m.ttft_ms is not None:
+                self._ttft_count += 1
+                self._ttft_sum += m.ttft_ms
 
-        # LLM client for generation
-        self.llm_client = LocalLLMClient(endpoint_url=self.config.model_endpoint)
+    def _lookup(self, key: bytes) -> str | None:
+        hit = self._cache.get(key)
+        if hit is None:
+            return None
+        when, text, cost = hit
+        if time.monotonic() - when >= self.config.cache_ttl_seconds:
+            self._bytes -= cost
+            del self._cache[key]
+            return None
+        self._cache.move_to_end(key)
+        return text
 
-        # Caching with LRU for 3GB optimization
-        self.rewrite_cache: OrderedDict[str, str] = OrderedDict()
-        self.metrics_cache: OrderedDict[str, RewriteMetrics] = OrderedDict()
-        self.max_cache_size = 1000  # Limit cache for VRAM
+    def _store(self, key: bytes, text: str) -> None:
+        cost = len(key) + len(text.encode("utf-8"))
+        if cost > self.config.cache_bytes or self.max_cache_size <= 0:
+            return
+        old = self._cache.pop(key, None)
+        if old is not None:
+            self._bytes -= old[2]
+        while self._cache and (
+            len(self._cache) >= self.max_cache_size or self._bytes + cost > self.config.cache_bytes
+        ):
+            self._bytes -= self._cache.popitem(last=False)[1][2]
+        self._cache[key] = (time.monotonic(), text, cost)
+        self._bytes += cost
 
-        # KV cache pool for reuse
-        self.kv_cache_pool = []
+    def _instruction(self, style: str) -> str:
+        cfg = self.config
+        tone = cfg.style_presets.get(style, f"Use the following style: {style}.")
+        if style == "concise" and cfg.inference_profile == "balanced":
+            return tone
+        detail = {
+            "fast": "Be concise.",
+            "balanced": "",
+            "quality": "Check names, numbers, grammar and consistency before answering.",
+        }[cfg.inference_profile]
+        return (
+            "Rewrite the supplied text. Preserve meaning, names, facts and language. "
+            f"{tone} {detail} Return only the rewritten text."
+        ).strip()
 
-        # Metrics collection
-        self.total_rewrites: int = 0
-        self.total_tokens_in: int = 0
-        self.total_tokens_out: int = 0
-        self.total_time_ms: float = 0.0
-        self.cache_hits: int = 0
+    async def rewrite_result(
+        self,
+        text: str,
+        style: str = "default",
+        max_tokens: int | None = None,
+        stream: bool | None = None,
+        *,
+        system_prompt: str | None = None,
+        track_in_memory: bool = True,
+        on_token: Callable[[str], None] | None = None,
+    ) -> RewriteResult:
+        """Return the answer and per-call observations. on_token runs on the event loop."""
+        if self._closed:
+            raise RuntimeError("rewriting engine is closed")
+        cfg = self.config
+        limit = cfg.max_tokens if max_tokens is None else max_tokens
+        if not text.strip() or not 0 < limit < cfg.ctx_tokens:
+            raise ValueError("nonempty text and 0 < max_tokens < ctx_tokens are required")
+        live = (cfg.enable_streaming if stream is None else stream) or on_token is not None
+        loop = asyncio.get_running_loop()
+        start = time.perf_counter()
+        m = RewriteMetrics(text_length=len(text))
+        async with self._slots:
+            if self._closed:
+                raise RuntimeError("rewriting engine is closed")
+            try:
+                instruction = system_prompt or self._instruction(style)
+                user = "Text to rewrite:\n" + text
+                memory = self.get_nexus_memory() if cfg.use_nexus_memory else None
+                if memory is not None and cfg.use_nexus_retrieval:
+                    context = memory.ask_context(
+                        text, max_chars=min(800, cfg.ctx_tokens // 3), check_cold=False, promote_cold=False
+                    )
+                    if context.mode != "miss" and context.prompt_context:
+                        user = (
+                            "Terminology reference only:\n"
+                            + context.prompt_context
+                            + "\n\nText to rewrite:\n"
+                            + text
+                        )
+                key = hashlib.sha256(
+                    json.dumps(
+                        [
+                            instruction,
+                            user,
+                            style,
+                            limit,
+                            cfg.model_name,
+                            cfg.temperature,
+                            cfg.top_p,
+                            cfg.seed,
+                        ],
+                        ensure_ascii=False,
+                    ).encode()
+                ).digest()
+                cacheable = cfg.cache_similar_rewrites and cfg.cache_ttl_seconds > 0
+                hit = self._lookup(key) if cacheable else None
+                if hit is not None:
+                    if on_token:
+                        on_token(hit)
+                    m.cache_hit = True
+                    answer = hit
+                else:
+                    active = True
+                    first_ms = None
+                    callback_error = None
+
+                    def emit(delta: str):
+                        nonlocal first_ms
+                        if delta and first_ms is None:
+                            first_ms = (time.perf_counter() - start) * 1000
+                        if on_token and active:
+                            loop.call_soon_threadsafe(deliver, delta)
+
+                    def deliver(delta: str):
+                        nonlocal callback_error
+                        if active and callback_error is None:
+                            try:
+                                on_token(delta)
+                            except Exception as exc:  # noqa: BLE001 - re-raised on the awaiting task
+                                callback_error = exc
+
+                    call = partial(
+                        self.llm_client.chat,
+                        instruction,
+                        user,
+                        max_tokens=limit,
+                        stream=live,
+                        on_token=emit if live else None,
+                    )
+                    try:
+                        reply = await loop.run_in_executor(self._pool, call)
+                    finally:
+                        active = False
+                    if callback_error is not None:
+                        raise callback_error
+                    answer = reply.text.strip()
+                    m.finish_reason = getattr(reply, "finish_reason", None)
+                    if not answer or m.finish_reason not in (None, "stop", "eos"):
+                        raise RewriteError(f"empty or incomplete reply (finish_reason={m.finish_reason})")
+                    m.ttft_ms = first_ms
+                    m.usage_reported = getattr(reply, "usage_reported", True) and reply.completion_tokens > 0
+                    m.tokens_in = reply.prompt_tokens
+                    m.tokens_out = reply.completion_tokens if m.usage_reported else 0
+                if self._closed:
+                    raise RuntimeError("engine closed while generating")
+                if memory is not None and track_in_memory:
+                    # Cold history is searchable but must not overwrite exact user facts.
+                    try:
+                        memory.tiered.record_cold(
+                            json.dumps(
+                                {"source": text, "rewrite": answer, "style": style}, ensure_ascii=False
+                            ),
+                            source="rewrite",
+                            doc_id=key.hex(),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - the optional memory sink cannot invalidate an answer
+                        m.memory_error = type(exc).__name__
+                if cacheable and hit is None:
+                    self._store(key, answer)
+                m.output_length = len(answer)
+            except (Exception, asyncio.CancelledError) as exc:
+                m.error = type(exc).__name__
+                raise
+            finally:
+                m.elapsed_ms = (time.perf_counter() - start) * 1000
+                if m.usage_reported and m.elapsed_ms > 0:
+                    m.tps = m.tokens_out * 1000 / m.elapsed_ms
+                self._record(m)
+            return RewriteResult(answer, m)
 
     async def rewrite(
         self,
         text: str,
         style: str = "default",
-        max_tokens: Optional[int] = None,
-        stream: bool = False,
+        max_tokens: int | None = None,
+        stream: bool | None = None,
+        **kwargs,
     ) -> str:
-        """
-        Rewrite text in the specified style.
-
-        Args:
-            text: Text to rewrite
-            style: Rewriting style (formal, casual, technical, creative, etc.)
-            max_tokens: Override max tokens for this request
-            stream: Enable streaming output
-
-        Returns:
-            Rewritten text
-        """
-        task = RewriteTask(text=text, style=style, max_tokens=max_tokens or self.config.max_tokens)
-
-        # Check cache
-        cache_key = f"{text}:{style}"
-        if self.config.cache_similar_rewrites and cache_key in self.rewrite_cache:
-            task.output = self.rewrite_cache[cache_key]
-            if self.config.collect_metrics:
-                self._record_cache_hit(task)
-            return task.output
-
-        # Build prompt
-        prompt = self._build_rewrite_prompt(text, style)
-
-        # Call LLM
-        start_time = time.time()
-        try:
-            if stream:
-                output_text = ""
-                ttft = None
-                async for chunk in self._stream_generation(prompt, task):
-                    if ttft is None:
-                        ttft = (time.time() - start_time) * 1000
-                    output_text += chunk
-
-                task.output = output_text
-                task.ttft_ms = ttft or 0.0
-            else:
-                response = await self.llm_client.chat(
-                    messages=[{"role": "user", "content": prompt}],
-                    model=self.config.model_name,
-                    temperature=self.config.temperature,
-                    max_tokens=task.max_tokens,
-                )
-                task.output = response.get("choices", [{}])[0].get("message", {}).get("content", "")
-                task.ttft_ms = (time.time() - start_time) * 1000
-
-        except Exception as e:
-            print(f"[ERROR] Rewriting failed: {e}")
-            task.output = text  # Fallback: return original text
-
-        task.elapsed_ms = (time.time() - start_time) * 1000
-
-        # Collect metrics
-        if self.config.collect_metrics:
-            self._record_rewrite(task)
-
-        # Cache result
-        if self.config.cache_similar_rewrites:
-            self._manage_cache(cache_key, task.output)
-            self.metrics_cache[cache_key] = self._build_metrics(task)
-
-        return task.output
+        return (await self.rewrite_result(text, style, max_tokens, stream, **kwargs)).output
 
     async def rewrite_batch(
-        self,
-        texts: List[str],
-        style: str = "default",
-        max_tokens: Optional[int] = None,
-    ) -> List[str]:
-        """
-        Rewrite multiple texts in parallel.
+        self, texts: list[str], style: str = "default", max_tokens: int | None = None
+    ) -> list[str]:
+        # Only batch_size tasks are ever queued. Preserve input order.
+        out = [""] * len(texts)
+        queue = iter(enumerate(texts))
 
-        Args:
-            texts: List of texts to rewrite
-            style: Rewriting style (applied to all texts)
-            max_tokens: Override max tokens for all requests
+        async def worker():
+            for i, text in queue:
+                out[i] = await self.rewrite(text, style, max_tokens)
 
-        Returns:
-            List of rewritten texts
-        """
-        tasks = [
-            self.rewrite(text, style=style, max_tokens=max_tokens, stream=False)
-            for text in texts
-        ]
-        return await asyncio.gather(*tasks)
-
-    async def _stream_generation(self, prompt: str, task: RewriteTask) -> AsyncIterator[str]:
-        """Stream generated text."""
+        workers = [asyncio.create_task(worker()) for _ in range(min(len(texts), self.config.batch_size))]
         try:
-            async for chunk in self.llm_client.chat_stream(
-                messages=[{"role": "user", "content": prompt}],
-                model=self.config.model_name,
-                temperature=self.config.temperature,
-                max_tokens=task.max_tokens,
-            ):
-                yield chunk
-        except Exception as e:
-            print(f"[ERROR] Streaming failed: {e}")
+            await asyncio.gather(*workers)
+        finally:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+        return out
 
-    def _build_rewrite_prompt(self, text: str, style: str) -> str:
-        """Build the prompt for text rewriting."""
-        style_instructions = {
-            "formal": "Rewrite this text in formal, professional language. Use proper grammar and avoid colloquialisms.",
-            "casual": "Rewrite this text in a casual, friendly tone. Make it conversational and easy to read.",
-            "technical": "Rewrite this text using technical language and precise terminology appropriate for experts.",
-            "creative": "Rewrite this text in a creative way. Use vivid language and interesting phrasing.",
-            "simplified": "Rewrite this text in simpler language that anyone can understand.",
-            "concise": "Rewrite this text as concisely as possible while keeping the main idea.",
-            "expanded": "Expand this text with more details and examples.",
-            "default": "Improve this text while maintaining its meaning and tone.",
+    def get_metrics_summary(self) -> dict:
+        return {
+            "count": self.total_rewrites,
+            "successful": self.total_rewrites - self.failed,
+            "failed": self.failed,
+            "cache_hits": self.cache_hits,
+            "cache_entries": len(self._cache),
+            "cached_payload_bytes": self._bytes,
+            "tokens_in": self.total_tokens_in,
+            "tokens_out": self.total_tokens_out,
+            "avg_tokens_per_sec": self._metered_tokens * 1000 / self._metered_ms
+            if self._metered_ms
+            else None,
+            "unmetered": self._unmetered,
+            "avg_ttft_ms": self._ttft_sum / self._ttft_count if self._ttft_count else None,
         }
 
-        instruction = style_instructions.get(style, style_instructions["default"])
+    def save_metrics(self, filepath: Path | str) -> None:
+        payload = {"summary": self.get_metrics_summary(), "tasks": [asdict(m) for m in self.history]}
+        Path(filepath).write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
 
-        return f"""{instruction}
-
-Original text:
-{text}
-
-Rewritten text:"""
-
-    def _build_metrics(self, task: RewriteTask) -> RewriteMetrics:
-        """Build metrics from a rewrite task."""
-        tokens_out = len(task.output.split()) if task.output else 0
-        tokens_in = len(task.text.split())
-
-        elapsed_seconds = max(task.elapsed_ms / 1000.0, 0.001)
-        tps = (tokens_in + tokens_out) / elapsed_seconds if elapsed_seconds > 0 else 0.0
-
-        # Simple quality heuristic: longer output is better for some styles
-        quality_score = min(len(task.output) / max(len(task.text), 1), 1.5) * 0.7
-
-        return RewriteMetrics(
-            text_length=len(task.text),
-            output_length=len(task.output),
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
-            elapsed_ms=task.elapsed_ms,
-            ttft_ms=task.ttft_ms,
-            cache_hit=False,
-            quality_score=min(quality_score, 1.0),
-            tps=tps,
-        )
-
-    def _record_rewrite(self, task: RewriteTask) -> None:
-        """Record metrics for a rewrite operation."""
-        metrics = self._build_metrics(task)
-        self.total_rewrites += 1
-        self.total_tokens_in += metrics.tokens_in
-        self.total_tokens_out += metrics.tokens_out
-        self.total_time_ms += metrics.elapsed_ms
-
-    def _record_cache_hit(self, task: RewriteTask) -> None:
-        """Record a cache hit."""
-        self.total_rewrites += 1
-        self.cache_hits += 1
-
-    def _manage_cache(self, key: str, value: str) -> None:
-        """Add to cache with LRU eviction for VRAM constraints."""
-        if len(self.rewrite_cache) >= self.max_cache_size:
-            # Remove oldest item (FIFO LRU)
-            self.rewrite_cache.popitem(last=False)
-        # Add new item (move to end)
-        self.rewrite_cache[key] = value
-        self.rewrite_cache.move_to_end(key)
-
-    def print_metrics_report(self) -> None:
-        """Print a report of collected metrics."""
-        if self.total_rewrites == 0:
-            print("[METRICS] No rewrites performed yet")
-            return
-
-        avg_time_ms = self.total_time_ms / self.total_rewrites
-        avg_tps = (self.total_tokens_in + self.total_tokens_out) / (self.total_time_ms / 1000.0 + 0.001)
-        cache_hit_rate = (self.cache_hits / self.total_rewrites * 100) if self.total_rewrites > 0 else 0
-
-        print("=" * 70)
-        print("REWRITING ENGINE METRICS REPORT")
-        print("=" * 70)
-        print(f"Total rewrites:        {self.total_rewrites}")
-        print(f"Cache hits:            {self.cache_hits} ({cache_hit_rate:.1f}%)")
-        print(f"Total tokens in:       {self.total_tokens_in}")
-        print(f"Total tokens out:      {self.total_tokens_out}")
-        print(f"Total time:            {self.total_time_ms:.0f}ms")
-        print(f"Avg time per rewrite:  {avg_time_ms:.0f}ms")
-        print(f"Avg tokens/sec:        {avg_tps:.1f}")
-        print(f"Cache size:            {len(self.rewrite_cache)} items")
-        print("=" * 70)
-        print(f"Avg tokens/sec:        {avg_tps:.1f}")
-        print(f"Cache entries:         {len(self.rewrite_cache)}")
-        print("=" * 70)
+    def print_metrics_report(self):
+        print(json.dumps(self.get_metrics_summary(), indent=2))
 
     def get_nexus_memory(self):
-        """Get access to the underlying Nexus memory for advanced usage."""
-        return self.nexus.memory
+        return None if self.nexus is None else self.nexus.memory
 
-    def close(self) -> None:
-        """Clean up resources."""
-        self.nexus.close()
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._cache.clear()
+        self._bytes = 0
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        if self._own_nexus:
+            self.nexus.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
 
-# Convenience function for quick start
 async def rewrite_text_simple(text: str, style: str = "formal") -> str:
-    """Quick rewrite without engine setup."""
-    engine = RewritingEngine()
-    result = await engine.rewrite(text, style=style)
-    engine.close()
-    return result
-
-
-if __name__ == "__main__":
-    # Example usage
-    async def main():
-        engine = RewritingEngine()
-
-        # Simple rewrite
-        text = "hey, this is a pretty cool thing that happened yesterday and i thought you might want to know about it"
-        result = await engine.rewrite(text, style="formal")
-        print(f"Original: {text}")
-        print(f"Formal:   {result}\n")
-
-        # Batch rewriting
-        texts = [
-            "wat up bro, how r u doing?",
-            "yo this is lit fam",
-            "sup homie lets grab some grub",
-        ]
-        results = await engine.rewrite_batch(texts, style="professional")
-        for orig, formal in zip(texts, results):
-            print(f"Original: {orig}")
-            print(f"Professional: {formal}\n")
-
-        engine.print_metrics_report()
-        engine.close()
-
-    asyncio.run(main())
+    with RewritingEngine() as engine:
+        return await engine.rewrite(text, style)

@@ -1,3 +1,5 @@
+Historical 3 GB profile. For the separate RTX 4060 Ti / Qwen4 profile and current CLI see REWRITE_CHECK.md.
+
 ╔════════════════════════════════════════════════════════════════╗
 ║                                                                ║
 ║  NEXUS SIMPLE REWRITING ENGINE - 3GB OPTIMIZATION              ║

@@ -1,160 +1,95 @@
-#!/usr/bin/env python3
-"""
-Optimized Inference Backend for Rewriting Engine (3GB VRAM/RAM)
-Provides drop-in configurations and utilities for LocalLLMClient tuning.
-"""
+"""Compatibility adapter for constrained machines. All calls use the shared engine."""
 
-from dataclasses import dataclass
-from typing import Optional, Callable
-import time
-import asyncio
-from pathlib import Path
+from __future__ import annotations
+
 import json
+import math
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from ..engine_rewriting import RewritingEngine, RewritingEngineConfig, chat_endpoint
+from .local_llm import LocalLLMClient, LocalLLMConfig
 
 
 @dataclass
 class InferenceProfile3GB:
-    """Pre-tuned inference profiles for 3GB constraint."""
-
-    # LocalLLMClient parameters
     endpoint_url: str = "http://127.0.0.1:8080/v1/chat/completions"
     model: str = "local-model"
-
-    # Memory (critical for 3GB)
     ctx_tokens: int = 2048
     max_tokens: int = 256
-
-    # Speed tuning
     temperature: float = 0.7
-    disable_thinking: bool = True  # CRITICAL: 3-5× speed
+    disable_thinking: bool = True
     reasoning_mode: str = "fast"
-
-    # Reliability
     max_retries: int = 1
     timeout_s: float = 60.0
+    stream: bool = True
 
-    # Streaming
-    stream: bool = False  # Set per-call, not here
+    @classmethod
+    def for_fast_rewrite(cls):
+        return cls(ctx_tokens=1024, max_tokens=128, temperature=0.5)
 
-    @staticmethod
-    def for_fast_rewrite() -> "InferenceProfile3GB":
-        """Ultra-fast rewriting (< 500ms latency) - optimized for 4GB."""
-        return InferenceProfile3GB(
-            ctx_tokens=2048,      # Larger context with 4GB
-            max_tokens=256,       # Larger responses
-            temperature=0.5,      # Deterministic
-            disable_thinking=True,
-        )
+    @classmethod
+    def for_quality_rewrite(cls):
+        return cls(ctx_tokens=2048, max_tokens=384, temperature=0.7)
 
-    @staticmethod
-    def for_quality_rewrite() -> "InferenceProfile3GB":
-        """Better quality (balanced for 4GB VRAM/RAM)."""
-        return InferenceProfile3GB(
-            ctx_tokens=4096,      # Larger context for quality
-            max_tokens=512,       # More output tokens
-            temperature=0.7,
-            disable_thinking=True,  # Still no thinking for stability
-        )
-
-    @staticmethod
-    def for_batch_processing() -> "InferenceProfile3GB":
-        """Optimized for many documents (4GB available)."""
-        return InferenceProfile3GB(
-            ctx_tokens=2048,      # Balanced
-            max_tokens=256,
-            temperature=0.6,
-            stream=False,         # No streaming for batch
-            disable_thinking=True,
-        )
+    @classmethod
+    def for_batch_processing(cls):
+        return cls(temperature=0.6, stream=False)
 
     def to_local_llm_config(self):
-        """Convert to nexus_simple.LocalLLMConfig."""
-        from nexus_simple import LocalLLMConfig
-
-        return LocalLLMConfig(
-            endpoint_url=self.endpoint_url,
-            model=self.model,
-            ctx_tokens=self.ctx_tokens,
-            max_tokens=self.max_tokens,
-            temperature=self.temperature,
-            disable_thinking=self.disable_thinking,
-            reasoning_mode=self.reasoning_mode,
-            max_retries=self.max_retries,
-            timeout_s=self.timeout_s,
-        )
+        return LocalLLMConfig(**{**vars(self), "endpoint_url": chat_endpoint(self.endpoint_url)})
 
 
 @dataclass
 class RewriteTask:
-    """Single rewrite operation with metrics."""
-
     text: str
     style: str = "default"
-    max_tokens: Optional[int] = None
-
-    # Results (populated after inference)
+    max_tokens: int | None = None
     output: str = ""
     tokens_in: int = 0
     tokens_out: int = 0
     elapsed_ms: float = 0.0
-    ttft_ms: float = 0.0
+    ttft_ms: float | None = None
     tps: float = 0.0
     success: bool = False
     error: str = ""
+    usage_reported: bool = False
+    memory_error: str | None = None
 
     @property
     def throughput_ok(self) -> bool:
-        """Check if throughput meets 10 tok/sec minimum."""
-        return self.tps >= 10.0 if self.success else False
+        return self.success and self.usage_reported and self.tps >= 10.0
 
 
 class InferenceOptimizer:
-    """Utilities for inference optimization under 3GB constraint."""
+    """Estimates only. Pass real bytes/token for the selected KV geometry."""
 
     @staticmethod
     def estimate_vram_usage(
-        context_tokens: int = 2048,
-        batch_size: int = 1,
-        model_size_gb: float = 2.5,
-    ) -> float:
-        """Estimate VRAM usage for given config.
-
-        Rough formula:
-        - Model: model_size_gb
-        - KV cache: ~0.1 MB per token (fp16, batch=1)
-        """
-        kv_cache_gb = (context_tokens * batch_size * 0.0001) / 1024.0  # MB to GB
-        return model_size_gb + kv_cache_gb
+        context_tokens=2048, batch_size=1, model_size_gb=2.5, *, kv_bytes_per_token=102400
+    ):
+        if context_tokens < 0 or batch_size < 1 or kv_bytes_per_token < 1 or model_size_gb < 0:
+            raise ValueError("invalid memory dimensions")
+        return model_size_gb + context_tokens * batch_size * kv_bytes_per_token / 2**30
 
     @staticmethod
     def recommend_context_for_memory(
-        available_vram_gb: float = 3.0,
-        model_size_gb: float = 2.5,
-    ) -> int:
-        """Recommend max context size for given VRAM."""
-
-        buffer_gb = 0.3  # Safety margin
-        available_for_kv = available_vram_gb - model_size_gb - buffer_gb
-
-        # ~100 bytes per token for KV (fp16)
-        tokens_possible = int((available_for_kv * 1024.0 * 1024.0 * 1024.0) / 100.0)
-
-        # Round down to nearest 256
-        recommended = max(512, (tokens_possible // 256) * 256)
-        return min(4096, recommended)  # Cap at 4K
+        available_vram_gb=3.0, model_size_gb=2.5, *, kv_bytes_per_token=102400, batch_size=1, headroom_gb=0.3
+    ):
+        if min(available_vram_gb, model_size_gb, headroom_gb) < 0 or min(kv_bytes_per_token, batch_size) < 1:
+            raise ValueError("invalid memory geometry")
+        budget = max(0, available_vram_gb - model_size_gb - headroom_gb)
+        tokens = math.floor(budget * 2**30 / (kv_bytes_per_token * batch_size))
+        return min(4096, (tokens // 256) * 256)
 
     @staticmethod
-    def check_memory_headroom(
-        current_usage_gb: float,
-        total_available_gb: float = 3.0,
-        min_headroom_gb: float = 0.3,
-    ) -> bool:
-        """Check if memory usage is safe."""
-        return (total_available_gb - current_usage_gb) >= min_headroom_gb
+    def check_memory_headroom(current_usage_gb, total_available_gb=3.0, min_headroom_gb=0.3):
+        return total_available_gb - current_usage_gb >= min_headroom_gb
 
     @staticmethod
-    def parse_inference_metrics(reply) -> dict:
-        """Extract metrics from LocalLLMReply."""
+    def parse_inference_metrics(reply):
         return {
             "prompt_tokens": reply.prompt_tokens,
             "completion_tokens": reply.completion_tokens,
@@ -165,249 +100,95 @@ class InferenceOptimizer:
 
 
 class RewritingEngineOptimized:
-    """Optimized rewriting engine for 3GB inference."""
-
     def __init__(
         self,
-        profile: Optional[InferenceProfile3GB] = None,
-        endpoint_url: str = "http://127.0.0.1:8080",
+        profile: InferenceProfile3GB | None = None,
+        endpoint_url: str | None = None,
         enable_memory: bool = True,
         enable_metrics: bool = True,
     ):
-        """Initialize rewriting engine.
-
-        Args:
-            profile: InferenceProfile3GB config (uses default if None)
-            endpoint_url: llama-server endpoint
-            enable_memory: Track documents in Nexus memory
-            enable_metrics: Collect performance metrics
-        """
-
-        from nexus_simple import LocalLLMClient, NexusMemory
-
-        self.profile = profile or InferenceProfile3GB()
-        self.profile.endpoint_url = f"{endpoint_url}/v1/chat/completions"
-
-        self.client = LocalLLMClient(self.profile.to_local_llm_config())
-        self.memory = NexusMemory() if enable_memory else None
+        self.profile = p = replace(profile) if profile is not None else InferenceProfile3GB()
+        p.endpoint_url = chat_endpoint(endpoint_url or p.endpoint_url)
+        self.client = LocalLLMClient(p.to_local_llm_config())
         self.enable_metrics = enable_metrics
-        self.metrics: list[RewriteTask] = []
+        self._engine = RewritingEngine(
+            RewritingEngineConfig(
+                model_endpoint=p.endpoint_url,
+                model_name=p.model,
+                ctx_tokens=p.ctx_tokens,
+                max_tokens=p.max_tokens,
+                temperature=p.temperature,
+                timeout_s=p.timeout_s,
+                max_retries=p.max_retries,
+                enable_streaming=p.stream,
+                use_nexus_memory=enable_memory,
+                use_nexus_retrieval=False,
+                collect_metrics=enable_metrics,
+                cache_similar_rewrites=False,
+                batch_size=1,
+            ),
+            client=self.client,
+        )
+        self.memory = self._engine.get_nexus_memory()
+        self.metrics: deque[RewriteTask] = deque(maxlen=self._engine.config.history_size)
 
     async def rewrite(
         self,
         text: str,
         style: str = "default",
-        system_prompt: Optional[str] = None,
+        system_prompt: str | None = None,
         track_in_memory: bool = True,
     ) -> RewriteTask:
-        """Rewrite text with profiling.
-
-        Args:
-            text: Text to rewrite
-            style: Rewriting style
-            system_prompt: Custom system prompt (or None to auto-generate)
-            track_in_memory: Store original and rewritten in Nexus memory
-
-        Returns:
-            RewriteTask with results and metrics
-        """
-
-        task = RewriteTask(text=text, style=style)
-
-        # Generate system prompt if not provided
-        if system_prompt is None:
-            if style == "default":
-                system_prompt = "You are a helpful text rewriter."
-            else:
-                system_prompt = f"You are a {style} text rewriter. Rewrite the given text in a {style} manner."
-
+        task = RewriteTask(text, style, self.profile.max_tokens)
         try:
-            # Rewrite
-            start = time.time()
-            reply = self.client.chat(
-                system_prompt=system_prompt,
-                user_prompt=f"Rewrite:\n{text}",
-                stream=False,  # Collect metrics after
-                max_tokens=self.profile.max_tokens,
+            result = await self._engine.rewrite_result(
+                text, style, system_prompt=system_prompt, track_in_memory=track_in_memory
             )
-            elapsed = time.time() - start
-
-            # Store results
-            task.output = reply.text
-            task.tokens_in = reply.prompt_tokens
-            task.tokens_out = reply.completion_tokens
-            task.elapsed_ms = elapsed * 1000.0
-            task.ttft_ms = reply.ttft_ms
-            task.tps = reply.tok_per_sec
-            task.success = True
-
-            # Track in memory if enabled
-            if track_in_memory and self.memory is not None:
-                entity_id = f"rewrite_{hash(text)}"
-                self.memory.add_fact(
-                    entity=entity_id,
-                    relation="original",
-                    value=text[:300]
-                )
-                self.memory.add_fact(
-                    entity=entity_id,
-                    relation=f"rewrite_{style}",
-                    value=reply.text[:300]
-                )
-
-        except Exception as e:
-            task.success = False
-            task.error = str(e)
-
-        # Track metrics
+            m = result.metrics
+            task.output = result.output
+            task.tokens_in, task.tokens_out = m.tokens_in, m.tokens_out
+            task.ttft_ms, task.elapsed_ms, task.tps = m.ttft_ms, m.elapsed_ms, m.tps or 0
+            task.success, task.usage_reported, task.memory_error = True, m.usage_reported, m.memory_error
+        except Exception as exc:  # noqa: BLE001 - the legacy API returns failed tasks
+            task.error = str(exc)
         if self.enable_metrics:
-            self.metrics.append(task)
-
+            self.metrics.append(replace(task, text="", output=""))
         return task
 
     async def rewrite_batch(
         self,
         texts: list[str],
         style: str = "default",
-        progress_callback: Optional[Callable[[int, int], None]] = None,
-    ) -> list[RewriteTask]:
-        """Rewrite multiple texts.
-
-        Args:
-            texts: List of texts to rewrite
-            style: Rewriting style (applied to all)
-            progress_callback: Called as (current, total)
-
-        Returns:
-            List of RewriteTask results
-        """
-
-        results = []
-        for i, text in enumerate(texts):
+        progress_callback: Callable[[int, int], None] | None = None,
+    ):
+        out = []
+        for text in texts:
+            out.append(await self.rewrite(text, style))
             if progress_callback:
-                progress_callback(i + 1, len(texts))
+                progress_callback(len(out), len(texts))
+        return out
 
-            task = await self.rewrite(text, style=style)
-            results.append(task)
+    def get_metrics_summary(self):
+        data = self._engine.get_metrics_summary()
+        data["avg_output_tokens"] = data["tokens_out"] / max(1, data["successful"])
+        data["error_rate"] = data["failed"] / max(1, data["count"])
+        data["meets_10tps_target"] = (
+            not data["failed"] and not data["unmetered"] and (data["avg_tokens_per_sec"] or 0) >= 10
+        )
+        return data
 
-        return results
+    def print_metrics_report(self):
+        print(json.dumps(self.get_metrics_summary(), indent=2))
 
-    def get_metrics_summary(self) -> dict:
-        """Get summary of all rewrite metrics."""
-
-        if not self.metrics:
-            return {"count": 0}
-
-        successful = [m for m in self.metrics if m.success]
-        failed = [m for m in self.metrics if not m.success]
-
-        if not successful:
-            return {
-                "count": len(self.metrics),
-                "successful": 0,
-                "failed": len(failed),
-                "error_rate": 1.0,
-            }
-
-        avg_tps = sum(m.tps for m in successful) / len(successful)
-        avg_ttft = sum(m.ttft_ms for m in successful) / len(successful)
-        avg_tokens_out = sum(m.tokens_out for m in successful) / len(successful)
-
-        return {
-            "count": len(self.metrics),
-            "successful": len(successful),
-            "failed": len(failed),
-            "error_rate": len(failed) / len(self.metrics),
-            "avg_tokens_per_sec": round(avg_tps, 2),
-            "avg_ttft_ms": round(avg_ttft, 1),
-            "avg_output_tokens": round(avg_tokens_out, 1),
-            "meets_10tps_target": avg_tps >= 10.0,
-        }
-
-    def print_metrics_report(self) -> None:
-        """Print human-readable metrics report."""
-
-        summary = self.get_metrics_summary()
-
-        print("\n" + "=" * 60)
-        print("REWRITING ENGINE METRICS (3GB Profile)")
-        print("=" * 60)
-        print(f"Total tasks: {summary.get('count', 0)}")
-        print(f"Successful: {summary.get('successful', 0)}")
-        print(f"Failed: {summary.get('failed', 0)}")
-
-        if summary.get('successful', 0) > 0:
-            print(f"\nPerformance:")
-            tps = summary.get('avg_tokens_per_sec', 0)
-            status = "✅ PASS" if tps >= 10.0 else "⚠️  WARN"
-            print(f"  {status} Throughput: {tps} tok/sec (target: 10+)")
-            print(f"  TTFT: {summary.get('avg_ttft_ms', 0):.0f}ms")
-            print(f"  Avg output: {summary.get('avg_output_tokens', 0):.0f} tokens")
-
-        print("=" * 60 + "\n")
-
-    def save_metrics(self, filepath: Path) -> None:
-        """Save metrics to JSON file."""
-
+    def save_metrics(self, filepath: Path | str):
         data = {
             "summary": self.get_metrics_summary(),
             "tasks": [
-                {
-                    "style": m.style,
-                    "tokens_out": m.tokens_out,
-                    "tps": m.tps,
-                    "ttft_ms": m.ttft_ms,
-                    "success": m.success,
-                }
-                for m in self.metrics
-            ]
+                {k: v for k, v in vars(t).items() if k not in {"text", "output", "error"}}
+                for t in self.metrics
+            ],
         }
+        Path(filepath).write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
 
-        with open(filepath, "w") as f:
-            json.dump(data, f, indent=2)
-
-    def close(self) -> None:
-        """Clean up resources."""
-        if self.memory is not None:
-            self.memory.close()
-
-
-# Example usage
-async def example_usage():
-    """Example: rewrite documents with 3GB optimization."""
-
-    # Create engine with optimized profile
-    engine = RewritingEngineOptimized(
-        profile=InferenceProfile3GB.for_quality_rewrite(),
-        endpoint_url="http://127.0.0.1:8080",
-    )
-
-    # Rewrite a single document
-    task = await engine.rewrite(
-        text="The quick brown fox jumps over the lazy dog.",
-        style="formal",
-    )
-    print(f"Output: {task.output}")
-    print(f"Speed: {task.tps:.1f} tok/sec")
-
-    # Batch rewrite
-    documents = [
-        "Hello world, this is a test.",
-        "This is another example text.",
-        "More content to rewrite goes here.",
-    ]
-
-    results = await engine.rewrite_batch(documents, style="casual")
-
-    # Print report
-    engine.print_metrics_report()
-
-    # Save metrics
-    engine.save_metrics(Path("rewrite_metrics.json"))
-
-    engine.close()
-
-
-if __name__ == "__main__":
-    # Run example
-    asyncio.run(example_usage())
+    def close(self):
+        self._engine.close()
