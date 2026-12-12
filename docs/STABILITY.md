@@ -18,6 +18,8 @@
 
 | РЎРёРјРІРѕР» | РўРёСЂ | РџСЂРёРјРµС‡Р°РЅРёРµ |
 |---|---|---|
+| `NativeConfig`, `NexusSession`, `EngineError` | Experimental | Конфигурация, сессия и ошибки нативного движка |
+| `RewritingEngine`, `RewritingEngineConfig`, `RewriteMetrics`, `RewriteResult`, `RewriteError`, `rewrite_text_simple` | Beta | Переписывание текста, результаты и метрики |
 | `NexusMemory` | Stable | РѕСЃРЅРѕРІРЅРѕР№ РІС…РѕРґ РґР»СЏ РїР°РјСЏС‚Рё Рё retrieval |
 | `NexusEngine` | Beta | РµРґРёРЅР°СЏ С‚РѕС‡РєР° РІС…РѕРґР°, Р·Р°РІРёСЃРёС‚ РѕС‚ РѕРїС†РёРѕРЅР°Р»СЊРЅС‹С… СЂР°РЅС‚Р°Р№РјРѕРІ |
 | `NexusConfig`, `ComponentFactories` | Beta | С†РµРЅС‚СЂР°Р»СЊРЅС‹Р№ РєРѕРЅС„РёРі Рё С„Р°Р±СЂРёРєРё Р±СЌРєРµРЅРґРѕРІ |

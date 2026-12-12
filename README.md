@@ -10,7 +10,7 @@ Nexus connects local models with persistent, searchable memory while keeping res
 
 - **Author:** `r3ze` (`r3ze.projects`)
 - **Security & Advisories:** https://github.com/R3zeProjects/nexus/security/advisories/new
-- **Version:** `0.6.8`
+- **Version:** `0.7.0`
 - **License:** Dual-licensed (`>= v0.3.1`: `PolyForm-Noncommercial-1.0.0` for personal/noncommercial open source OR paid Commercial License via `COMMERCIAL-LICENSE.md`; `<= v0.3.0`: MIT)
 
 ### What's new in 0.5.4 (500B–1T+ 3-Tier NVMe Streaming: VRAM + Pinned RAM + NVMe `.nxsb` Disk Overflow)

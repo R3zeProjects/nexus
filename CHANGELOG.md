@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+- Ship the native Nexus engine and the Python package together. `NativeConfig` and `NexusSession` run a local worker and support answering exact lookups from Nexus memory without starting it.
+- Add resident KV pages, bounded expert weight windows, Vulkan staging controls, and per-request rewrite metrics.
+- Verified Qwen4-35B-A3B Q5_K_M on Windows/Vulkan across three short requests. The sampled minima were 10,123 MiB of available RAM and 11,255 MiB of free VRAM.
+
 ## [0.6.8] - 2026-12-09
 
 ### Security & Governance
