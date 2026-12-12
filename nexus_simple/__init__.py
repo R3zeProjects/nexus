@@ -1,5 +1,6 @@
 """nexus_simple: Local-LLM-first O(1)-VRAM dynamic memory, hybrid retrieval & Map-Reduce library."""
 from .memory import NexusMemory, chunk_text
+from .native_engine import EngineError, NativeConfig, NexusSession
 from .context.intent_buffer import IntentBuffer, IntentEntry
 from .context.pipeline import ContextPipeline
 from .context.tiered_store import ColdRecord, CoverageReport, HotColdContextManager, HotEntry
@@ -79,6 +80,9 @@ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBa
 __version__ = "0.6.8"
 
 __all__ = [
+    "EngineError",
+    "NativeConfig",
+    "NexusSession",
     "ComponentFactories", "NexusConfig", "StorageSettings", "RetrievalSettings",
     "ContextSettings", "LLMSettings", "BPCNSettings", "WeightOptSettings", "ACSOESettings",
     "DistributedConfig", "NetworkSettings", "NodeConfig", "FactBackend", "EvidenceBackend",

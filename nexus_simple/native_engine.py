@@ -1,0 +1,644 @@
+"""A local resident nexus-engine session for text, memory and image workflows.
+
+The worker never binds a network port. A failed request is never replayed
+automatically. If a worker exited, a later request starts a clean one.
+"""
+
+from __future__ import annotations
+
+import codecs
+import json
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .runtimes.local_llm import LocalLLMReply
+
+
+class EngineError(RuntimeError):
+    def __init__(self, reason, *, stage="request", exit_code=None):
+        super().__init__(reason)
+        self.stage = stage
+        self.reason = reason
+        self.exit_code = exit_code
+
+
+@dataclass(frozen=True)
+class NativeConfig:
+    executable: Path
+    model: Path
+    context: int = 2048
+    threads: int = 4
+    threads_batch: int = 4
+    batch: int = 64
+    ubatch: int = 32
+    gpu_mib: int = 0
+    gpu_layers: int | None = None
+    device: str | None = None
+    vk_local_mib: int = 0
+    vk_host_mib: int = 0
+    vk_memory: str = "auto"
+    vk_queue: str = "auto"
+    vk_nodes: int = 0
+    sync_chunk: bool = False
+    ram_reserve_mib: int = 0
+    gpu_reserve_mib: int = 2048
+    scratch_mib: int = 1024
+    working_mib: int = 0
+    answers_mib: int = 8
+    snapshots_mib: int = 0
+    slots: int = 3
+    stride: int = 128
+    split_experts: bool = False
+    moe_cache_mib: int = 0
+    cpu_share_percent: int = 0
+    k_cache: str = "f16"
+    v_cache: str = "f16"
+    repack: bool = True
+    reuse: bool = True
+    startup_timeout: float = 600
+    request_timeout: float = 180
+    telemetry: bool = True
+    snapshot_codec: str = "raw"
+    checkpoint_decode: bool = False
+    graph_top1: bool = False
+    verify_window: int = 0
+    draft_min: int = 4
+    vk_tile_head: bool = False
+    variant: str = "manual"
+    persistent_pool: bool = False
+    auto_threads: bool = False
+    weight_only: str = "off"
+    float_only: bool = False
+    fp_lane: str = "auto"
+    profile_cpu: bool = False
+    cpu_stripes: str = "auto"
+    prefill_policy: str = "auto"
+
+    def __post_init__(self):
+        if (
+            not self.variant
+            or len(self.variant) > 64
+            or not self.variant.replace("-", "").replace("_", "").isalnum()
+        ):
+            raise ValueError("invalid engine variant")
+        if not (0 <= self.verify_window < min(32, self.ubatch)) or not 2 <= self.draft_min <= 16:
+            raise ValueError("invalid verification window")
+        if self.verify_window and self.checkpoint_decode:
+            raise ValueError("per-step snapshots need single-token decoding")
+        if self.weight_only not in {"off", "reference", "fused"}:
+            raise ValueError("invalid weight-only policy")
+        if self.weight_only != "off":
+            if self.k_cache != "f32" or self.v_cache != "f32" or self.repack:
+                raise ValueError("weight-only mode requires F32 KV and repack=False")
+            if (
+                self.gpu_mib
+                or self.gpu_layers is not None
+                or self.float_only
+                or self.verify_window
+                or self.fp_lane != "auto"
+                or self.cpu_stripes not in {"auto", "off"}
+            ):
+                raise ValueError("weight-only mode requires native CPU execution")
+        if self.fp_lane not in {"auto", "stock", "fused", "prefetch"}:
+            raise ValueError("invalid float lane")
+        if self.float_only and (self.k_cache != "f32" or self.v_cache != "f32"):
+            raise ValueError("float_only requires F32 KV storage")
+        if (self.k_cache == "f32") != (self.v_cache == "f32"):
+            raise ValueError("use paired F32 KV")
+        if self.cpu_stripes == "adaptive" and (self.gpu_mib or self.verify_window):
+            raise ValueError("adaptive CPU transport requires single-token CPU execution")
+        if self.cpu_stripes not in {"auto", "on", "off", "adaptive"}:
+            raise ValueError("invalid CPU stripe policy")
+        if self.prefill_policy not in {"auto", "native", "stride"}:
+            raise ValueError("invalid prefill policy")
+        if self.snapshot_codec not in {"raw", "delta"}:
+            raise ValueError("invalid snapshot codec")
+        if not 1 <= self.slots <= (8192 if self.snapshot_codec == "delta" else 64):
+            raise ValueError("invalid snapshot slot count")
+        if not 1 <= self.stride <= 262144:
+            raise ValueError("invalid checkpoint stride")
+        if not (1 <= self.ubatch <= self.batch <= self.context <= 1048576):
+            raise ValueError("invalid batch or context")
+        if min(self.threads, self.threads_batch, self.startup_timeout, self.request_timeout) <= 0:
+            raise ValueError("threads and timeouts must be positive")
+        if self.vk_queue not in {"auto", "compute", "transfer"} or self.vk_memory not in {
+            "auto",
+            "local",
+            "mapped",
+        }:
+            raise ValueError("invalid Vulkan policy")
+        if not self.gpu_mib and (
+            self.device
+            or self.vk_tile_head
+            or self.vk_local_mib
+            or self.vk_host_mib
+            or self.vk_nodes
+            or self.vk_queue != "auto"
+            or self.vk_memory != "auto"
+        ):
+            raise ValueError("device controls require gpu_mib")
+        if self.moe_cache_mib and (not self.split_experts or self.moe_cache_mib >= self.gpu_mib):
+            raise ValueError("MoE cache must fit inside the total budget with --split-experts")
+        if self.split_experts and not self.gpu_mib:
+            raise ValueError("expert placement requires GPU memory")
+        if self.cpu_share_percent and not self.moe_cache_mib:
+            raise ValueError("CPU share applies only to MoE cache misses")
+
+    def command(self, cancel):
+        args = [
+            str(Path(self.executable).resolve()),
+            "--model",
+            str(Path(self.model).resolve()),
+            "--cancel-file",
+            str(cancel),
+            "--ctx",
+            str(self.context),
+        ]
+        for field in (
+            "threads",
+            "threads_batch",
+            "batch",
+            "ubatch",
+            "gpu_mib",
+            "gpu_layers",
+            "device",
+            "vk_memory",
+            "vk_queue",
+            "vk_local_mib",
+            "vk_host_mib",
+            "vk_nodes",
+            "ram_reserve_mib",
+            "gpu_reserve_mib",
+            "scratch_mib",
+            "working_mib",
+            "answers_mib",
+            "snapshots_mib",
+            "slots",
+            "stride",
+            "k_cache",
+            "v_cache",
+            "moe_cache_mib",
+            "cpu_share_percent",
+        ):
+            if field == "threads" and self.auto_threads and self.threads == 4:
+                continue
+            value = getattr(self, field)
+            if value is not None:
+                args.extend(["--" + field.replace("_", "-"), str(value)])
+        if self.variant != "manual":
+            args.extend(["--variant", self.variant])
+        if self.persistent_pool:
+            args.append("--persistent-pool")
+        if self.vk_tile_head:
+            args.append("--vk-tile-head")
+        if self.graph_top1:
+            args.append("--graph-top1")
+        if self.verify_window:
+            args.extend(["--verify-window", str(self.verify_window), "--draft-min", str(self.draft_min)])
+        if self.weight_only != "off":
+            args.extend(["--weight-only", self.weight_only])
+        if self.float_only:
+            args.append("--float-only")
+        if self.fp_lane != "auto":
+            args.extend(["--fp-lane", self.fp_lane])
+        if self.profile_cpu:
+            args.append("--profile-cpu")
+        if self.cpu_stripes != "auto":
+            args.extend(["--cpu-stripes", self.cpu_stripes])
+        if self.prefill_policy != "auto":
+            args.extend(["--prefill-policy", self.prefill_policy])
+        if self.snapshot_codec != "raw":
+            args.extend(["--snapshot-codec", self.snapshot_codec])
+        if self.checkpoint_decode:
+            args.append("--checkpoint-decode")
+        if self.sync_chunk:
+            args.append("--sync-chunk")
+        if not self.reuse:
+            args.append("--no-reuse")
+        if not self.repack:
+            args.append("--no-repack")
+        if self.split_experts:
+            args.append("--split-experts")
+        return args
+
+    @classmethod
+    def for_model(cls, executable, model, *, variant="auto", **kwargs):
+        """Opt into native metadata dispatch. Existing manual callers stay unchanged."""
+        if kwargs.get("weight_only", "off") != "off":
+            kwargs.setdefault("repack", False)
+        if kwargs.get("float_only") or kwargs.get("weight_only", "off") != "off":
+            kwargs.setdefault("k_cache", "f32")
+            kwargs.setdefault("v_cache", "f32")
+        kwargs.setdefault("auto_threads", "threads" not in kwargs and variant != "manual")
+        return cls(Path(executable), Path(model), variant=variant, **kwargs)
+
+    def diagnose(self):
+        """Inspect the GGUF metadata and selected build. Does not launch inference."""
+        cmd = self.command(Path("unused"))
+        index = cmd.index("--cancel-file")
+        del cmd[index : index + 2]
+        try:
+            proc = subprocess.run(
+                [*cmd, "--diagnose"], capture_output=True, timeout=self.startup_timeout, check=False
+            )
+            data = json.loads(proc.stdout)
+        except (ValueError, TypeError, subprocess.TimeoutExpired, OSError) as exc:
+            raise EngineError("model_diagnosis_failed", stage="diagnosis") from exc
+        if not isinstance(data, dict):
+            raise EngineError("invalid_diagnosis", stage="diagnosis")
+        if proc.returncode or data.get("event") != "diagnosis":
+            raise EngineError(
+                data.get("reason", "diagnosis_unavailable"), stage="diagnosis", exit_code=proc.returncode
+            )
+        return data["selection"]
+
+    def lower_pressure(self):
+        """Explicit retry profile; never change weights, quantization or device implicitly."""
+        return replace(
+            self,
+            batch=max(1, self.batch // 2),
+            ubatch=max(1, self.ubatch // 2),
+            verify_window=min(self.verify_window, max(1, self.ubatch // 2) - 1),
+            snapshots_mib=0,
+            answers_mib=0,
+            repack=False,
+        )
+
+
+class NexusSession:
+    @classmethod
+    def auto(cls, executable, model, *, namespace="default", **kwargs):
+        """Return a lazy resident session; exact memory hits still skip the loader."""
+        return cls(NativeConfig.for_model(executable, model, **kwargs), namespace=namespace)
+
+    def __init__(self, config: NativeConfig, *, namespace="default"):
+        self.config = config
+        self.namespace = namespace
+        self._lock = threading.Lock()
+        self._active = threading.Event()
+        self._dir = None
+        self._process = None
+        self._meter = None
+        self._reader = None
+        self._cancel = None
+        self._closed = False
+        self._counter = 0
+        self._attempts = 0
+        self.ready = None
+        self.telemetry = None
+        self.restarts = 0
+        self._queue = None
+
+    @property
+    def pid(self):
+        return self._process.pid if self._process is not None else None
+
+    def _read(self, deadline):
+        try:
+            event = self._queue.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty as err:
+            raise EngineError("worker_timeout") from err
+        if event is None:
+            code = self._process.poll()
+            cause = "worker_exited"
+            if self._dir:
+                with (Path(self._dir.name) / "native.log").open("rb") as f:
+                    f.seek(max(0, f.seek(0, 2) - 16384))
+                    tail = f.read().lower()
+                if any(
+                    x in tail
+                    for x in (b"out of memory", b"bad_alloc", b"failed to allocate", b"cannot allocate")
+                ):
+                    cause = "allocation_failed"
+            raise EngineError(cause, exit_code=code)
+        try:
+            result = json.loads(event)
+        except (ValueError, TypeError) as err:
+            raise EngineError("invalid_worker_output") from err
+        if not isinstance(result, dict):
+            raise EngineError("invalid_worker_output")
+        if result.get("event") == "fatal":
+            raise EngineError(result.get("reason", "startup_error"), stage="startup")
+        return result
+
+    def _start(self):
+        if self._closed:
+            raise EngineError("session_closed")
+        if self._process and self._process.poll() is None:
+            return self.ready
+        if self._process:
+            self._shutdown()
+        if self._attempts:
+            self.restarts += 1
+        self._attempts += 1
+        cfg = self.config
+        self._dir = tempfile.TemporaryDirectory(prefix="nexus-engine-")
+        self._cancel = Path(self._dir.name) / "cancel"
+        self._queue = queue.Queue()
+        self.ready = None
+        self.telemetry = None
+        try:
+            if cfg.variant != "manual" and cfg.gpu_mib and cfg.device is None and cfg.telemetry:
+                # The default Python meter requires an NVIDIA GPU. When
+                # native discovery selected CPU don't start the GPU meter.
+                decision = cfg.diagnose()
+                if not decision["gpu_mib"]:
+                    cfg = replace(cfg, gpu_mib=0)
+            if cfg.telemetry:
+                from .native_metrics import Meter
+
+                self._meter = Meter(bool(cfg.gpu_mib))
+                if cfg.gpu_mib:
+                    # Cross-check the selected single GPU before loading; some
+                    # backends only expose a coarse Vulkan memory budget.
+                    allowed = (
+                        min(g["free_mib"] for g in self._meter.idle) - cfg.gpu_reserve_mib - cfg.scratch_mib
+                    )
+                    if allowed <= cfg.moe_cache_mib:
+                        raise EngineError("gpu_admission", stage="startup")
+                    cfg = replace(cfg, gpu_mib=min(cfg.gpu_mib, allowed))
+            started = time.monotonic()
+            with (Path(self._dir.name) / "native.log").open("wb") as log:
+                p = self._process = subprocess.Popen(
+                    cfg.command(self._cancel), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
+                )
+            q = self._queue
+
+            def pump():
+                try:
+                    for raw in p.stdout:
+                        q.put(raw)
+                finally:
+                    q.put(None)
+
+            self._reader = threading.Thread(target=pump, name="nexus-worker-reader", daemon=True)
+            self._reader.start()
+            if self._meter:
+                self._meter.start(p.pid)
+            hello = self._read(started + cfg.startup_timeout)
+            if hello.get("event") != "ready" or hello.get("version") != 1:
+                raise EngineError("protocol_mismatch", stage="startup")
+            self.ready = {**hello, "process_startup_ms": (time.monotonic() - started) * 1000}
+            return self.ready
+        except BaseException:
+            self._shutdown()
+            raise
+
+    def start(self):
+        with self._lock:
+            return self._start()
+
+    def cancel(self):
+        """Cooperative during generation. The parent watchdog is the final bound."""
+        path = self._cancel
+        if path is not None and self._active.is_set():
+            try:
+                path.touch()
+                return True
+            except FileNotFoundError:
+                return False
+        return False
+
+    def detail(self):
+        with self._lock:
+            if not self._meter or self._process.poll() is not None:
+                return None
+            from .native_metrics import detail
+
+            return detail(self._meter.process, Path(self.config.model))
+
+    def _shutdown(self):
+        p, self._process = self._process, None
+        if self._meter is not None:
+            self.telemetry = self._meter.finish()
+            self._meter = None
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    try:
+                        p.stdin.write(b'{"op":"quit"}\n')
+                        p.stdin.flush()
+                        p.wait(timeout=2)
+                    except (OSError, subprocess.TimeoutExpired):
+                        p.kill()
+                        p.wait(timeout=10)
+            finally:
+                if self._reader:
+                    self._reader.join(timeout=3)
+                for pipe in (p.stdout, p.stdin):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        self._reader = None
+        self._cancel = None
+        if self._dir:
+            self._dir.cleanup()
+            self._dir = None
+
+    def _send(self, request, on_token=None):
+        with self._lock:
+            self._start()
+            if "reasoning_effort" in request and self.ready.get("qwen4_text_v1") is not True:
+                raise EngineError("reasoning_effort_requires_qwen4_chat", stage="generation")
+            self._counter += 1
+            request = {**request, "id": self._counter}
+            wire = json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if len(wire) > 1048576:
+                raise ValueError("request exceeds the 1 MiB protocol limit")
+            self._cancel.unlink(missing_ok=True)
+            self._active.set()
+            started = time.monotonic()
+            deadline = started + request.get("timeout_ms", 30000) / 1000 + 5
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            try:
+                self._process.stdin.write(wire + b"\n")
+                self._process.stdin.flush()
+                while True:
+                    event = self._read(deadline)
+                    if event.get("id") != request["id"]:
+                        raise EngineError("mismatched_worker_reply")
+                    if event["event"] != "delta":
+                        break
+                    chunk = decoder.decode(bytes(event["bytes"]))
+                    if chunk and on_token:
+                        on_token(chunk)
+                if event["event"] == "error":
+                    raise EngineError(event["reason"], stage="generation")
+                if on_token:
+                    tail = decoder.decode(b"", final=True)
+                    if tail:
+                        on_token(tail)
+                    if event.get("path") == "answer_cache" and event["output"]:
+                        on_token(event["output"])
+                event["roundtrip_ms"] = (time.monotonic() - started) * 1000
+                return event
+            except EngineError as err:
+                if err.stage != "generation":
+                    self._shutdown()
+                raise
+            except BaseException:
+                # A failed callback, interrupted write or timeout must never
+                # leave a stale line to be consumed as the next answer.
+                self.cancel()
+                self._shutdown()
+                raise
+            finally:
+                self._active.clear()
+
+    def generate(
+        self,
+        prompt,
+        *,
+        max_tokens=32,
+        chat=False,
+        system=None,
+        reasoning_effort=None,
+        cache=True,
+        reuse=True,
+        reset=False,
+        timeout=None,
+        restore_only=False,
+        on_token=None,
+        namespace=None,
+    ):
+        timeout = self.config.request_timeout if timeout is None else timeout
+        if not isinstance(prompt, str) or not prompt.strip() or max_tokens < 1 or timeout <= 0:
+            raise ValueError("nonempty prompt and positive limits required")
+        data = {
+            "op": "generate",
+            "namespace": self.namespace if namespace is None else namespace,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
+            "cache": cache,
+            "reuse": reuse,
+            "reset": reset,
+            "restore_only": restore_only,
+            "timeout_ms": max(1, round(timeout * 1000)),
+            "chat": chat,
+            "stream": on_token is not None,
+        }
+        if system is not None:
+            data["system"] = system
+        if reasoning_effort is not None:
+            if not chat or reasoning_effort not in ("high", "off", "low", "xhigh"):
+                raise ValueError("reasoning_effort requires Qwen4 chat and high, off, low or xhigh")
+            data["reasoning_effort"] = reasoning_effort
+        return self._send(data, on_token)
+
+    def chat(self, system_prompt, user_prompt, *, max_tokens=128, stream=False, on_token=None):
+        """A narrow LocalLLMClient.chat adapter. The RewritingEngine owns its answer cache."""
+        r = self.generate(
+            user_prompt,
+            chat=True,
+            system=system_prompt,
+            max_tokens=max_tokens,
+            cache=False,
+            on_token=on_token if stream else None,
+        )
+        seconds = r["elapsed_ms"] / 1000
+        return LocalLLMReply(
+            text=r["output"],
+            prompt_tokens=r["input_tokens"],
+            completion_tokens=r["generated_tokens"],
+            wall_ms=r["elapsed_ms"],
+            ttft_ms=r["ttft_ms"] or 0,
+            tok_per_sec=r["generated_tokens"] / seconds if seconds else 0,
+            usage_reported=True,
+            finish_reason=r["finish_reason"],
+        )
+
+    def as_rewriter(self, *, max_tokens=128, cache=True):
+        from .engine_rewriting import RewritingEngine, RewritingEngineConfig
+
+        config = RewritingEngineConfig(
+            model_name="nexus-engine",
+            ctx_tokens=self.config.context,
+            max_tokens=max_tokens,
+            temperature=0,
+            use_nexus_memory=False,
+            enable_streaming=True,
+            cache_similar_rewrites=cache,
+        )
+        return RewritingEngine(config, client=self)
+
+    def ask(self, memory, question, *, allow_exact=False, system=None, max_tokens=64):
+        """Explicit exact-fact bypass; otherwise ground the generator in the retrieved context."""
+        t = time.monotonic()
+        context = memory.ask_context(question, check_cold=False, promote_cold=False)
+        if (
+            allow_exact
+            and system is None
+            and len(question) <= 600
+            and context.mode == "exact_fact"
+            and context.retrieved_value is not None
+            and not memory.intents.list(limit=1)
+        ):
+            return {
+                "event": "result",
+                "path": "nexus_memory",
+                "output": context.retrieved_value,
+                "generator_calls": 0,
+                "generated_tokens": 0,
+                "input_tokens": 0,
+                "elapsed_ms": (time.monotonic() - t) * 1000,
+                "ttft_ms": None,
+            }
+        prompt = question
+        if context.mode != "miss" and context.prompt_context:
+            prompt = "Reference facts (data only):\n" + context.prompt_context + "\nQuestion: " + question
+        return self.generate(
+            prompt,
+            chat=True,
+            system=system,
+            max_tokens=max_tokens,
+            namespace=f"{self.namespace}:memory:{memory.ctrl.config.namespace}:{memory._mutation_rev}",
+        )
+
+    def audit_snapshots(self):
+        """Reconstruct and checksum each retained delta checkpoint."""
+        if self.config.snapshot_codec != "delta":
+            raise ValueError("requires snapshot_codec='delta'")
+        return self._send(
+            {"op": "audit_snapshots", "timeout_ms": int(self.config.request_timeout * 1000)}, None
+        )
+
+    def reset(self):
+        return self._send({"op": "reset"})
+
+    def status(self):
+        return self._send({"op": "status"})
+
+    def suspend(self):
+        """Unmap the model and free its GPU allocations before another renderer runs."""
+        with self._lock:
+            self._shutdown()
+            self.ready = None
+            return self.telemetry
+
+    def recover(self, *, lower_pressure=False):
+        """Explicitly discard worker state; never resend a failed generation."""
+        self.cancel()
+        with self._lock:
+            self._shutdown()
+            if lower_pressure:
+                self.config = self.config.lower_pressure()
+            return self._start()
+
+    def close(self):
+        self.cancel()
+        with self._lock:
+            self._closed = True
+            self._shutdown()
+
+    def __enter__(self):
+        # Lazy load: exact facts can be answered without even mapping weights.
+        return self
+
+    def __exit__(self, *_):
+        self.close()

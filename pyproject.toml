@@ -15,6 +15,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+native = ["psutil>=5.9"]
 fast = ["numpy>=1.24"]
 distributed = ["numpy>=1.24"]
 faiss = ["faiss-cpu"]

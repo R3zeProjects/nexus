@@ -1,5 +1,7 @@
 # nexus_simple
 
+> [Native nexus-engine session, memory and measurement API](NATIVE_ENGINE.md)
+
 > [Rewriting checks and CLI migration](REWRITE_CHECK.md). Earlier preset speeds are not validation of the current model.
 
 **`nexus_simple`** is a lightweight, **local-LLM-first** O(1)-VRAM dynamic memory, hybrid retrieval, and giant-context processing library built for local inference engines (`llama.cpp` / `llama-server`, LM Studio, Ollama, vLLM, Qwen, Ternary Bonsai).
