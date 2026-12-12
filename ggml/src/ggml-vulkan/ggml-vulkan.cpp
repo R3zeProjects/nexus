@@ -1,4 +1,5 @@
 #include "ggml-vulkan-common.h"
+#include <ggml-nexus-pick.hpp>
 
 #define GGML_COMMON_DECL_CPP
 #define GGML_COMMON_IMPL_CPP
@@ -363,6 +364,8 @@ bool ggml_vk_concat_supported(const ggml_tensor * src0, const ggml_tensor * src1
 static bool vk_instance_initialized = false;
 
 vk_instance_t vk_instance;
+static std::mutex nexus_device_mutex;
+static std::shared_ptr<nxvk::Ledger> nexus_ledgers[GGML_VK_MAX_DEVICES];
 
 static VkDeviceSize ggml_vk_get_max_buffer_range(const ggml_backend_vk_context * ctx, const vk_buffer &buf, const VkDeviceSize offset) {
     const VkDeviceSize range = std::min(VkDeviceSize{buf->size - offset},
@@ -1054,6 +1057,9 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
     }
 
     ctx->p->q->handle->submit(submit_infos, fence);
+    if (auto d = ctx->p->q->handle->device.lock()) {
+        if (d->nexus) d->nexus->submit(ctx->p->q->transfer_only);
+    }
 
     ctx->seqs.clear();
 }
@@ -4400,6 +4406,18 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     ggml_vk_create_pipeline(device, device->pipeline_argmax_f32, "argmax_f32", argmax_f32_len, argmax_f32_data, "main", 2, sizeof(vk_op_push_constants), {1, 1, 1}, { device->subgroup_size }, 1);
 
+    // A single subgroup serializes thousands of iterations for a 150k vocabulary.
+    // Keep upstream's shader for small rows and non-Nexus callers. Only a
+    // greedy Nexus row can use this larger, power-of-two reduction.
+    const uint32_t nx_limit = std::min({512u,device->properties.limits.maxComputeWorkGroupInvocations,
+        device->properties.limits.maxComputeWorkGroupSize[0],device->properties.limits.maxComputeSharedMemorySize/8});
+    const uint32_t nx_group = nx_limit>=512 ? 512 : nx_limit>=256 ? 256 : nx_limit>=128 ? 128 : 0;
+    if (nx_group>device->subgroup_size) {
+        ggml_vk_create_pipeline(device,device->pipeline_nexus_argmax_f32,"nexus_argmax_f32",
+            argmax_f32_len,argmax_f32_data,"main",2,sizeof(vk_op_push_constants),{1,1,1},{nx_group},1);
+        device->nexus_top1_workgroup=nx_group;
+    }
+
     ggml_vk_create_pipeline(device, device->pipeline_sum_rows_f32, "sum_rows_f32", sum_rows_f32_len, sum_rows_f32_data, "main", 2, sizeof(vk_op_sum_rows_push_constants), {1, 1, 1}, { device->subgroup_size }, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_sum_rows_short_f32, "sum_rows_short_f32", sum_rows_short_f32_len, sum_rows_short_f32_data, "main", 2, sizeof(vk_op_sum_rows_push_constants), {256, 1, 1}, { 256 }, 1, true);
     ggml_vk_create_pipeline(device, device->pipeline_cross_entropy_loss_f32, "cross_entropy_loss_f32", cross_entropy_loss_f32_len, cross_entropy_loss_f32_data, "main", 3, sizeof(vk_op_push_constants), {1, 1, 1}, { device->subgroup_size }, 1);
@@ -5014,12 +5032,12 @@ static void ggml_vk_device_start_keepalive(vk_device& device);
 vk_device ggml_vk_get_device(size_t idx) {
     VK_LOG_DEBUG("ggml_vk_get_device(" << idx << ")");
 
-    static std::mutex mutex;
-    std::lock_guard<std::mutex> lock(mutex);
+    std::lock_guard<std::mutex> lock(nexus_device_mutex);
 
     if (vk_instance.devices[idx] == nullptr) {
         VK_LOG_DEBUG("Initializing new vk_device");
         vk_device device = std::make_shared<vk_device_struct>();
+        if (idx < GGML_VK_MAX_DEVICES) device->nexus = nexus_ledgers[idx];
 
         device->memory_logger = std::unique_ptr<vk_memory_logger>(new vk_memory_logger());
 
@@ -5309,6 +5327,8 @@ vk_device ggml_vk_get_device(size_t idx) {
             device->max_nodes_per_submit = std::max(max_nodes_per_submit, 1u);
         }
 
+        if (device->nexus && device->nexus->policy.submit_nodes)
+            device->max_nodes_per_submit = device->nexus->policy.submit_nodes;
         const bool force_disable_f16 = getenv("GGML_VK_DISABLE_F16") != nullptr;
 
         device->fp16 = !force_disable_f16 && fp16_storage && fp16_compute;
@@ -6035,6 +6055,9 @@ vk_device ggml_vk_get_device(size_t idx) {
             device->transfer_queue = ggml_vk_create_queue(device, transfer_queue_family_index, transfer_queue_index, { vk::PipelineStageFlagBits::eTransfer }, true);
 
             device->async_use_transfer_queue = prefers_transfer_queue || (getenv("GGML_VK_ASYNC_USE_TRANSFER_QUEUE") != nullptr);
+            if (device->nexus && device->nexus->policy.queue != NXVK_DEFAULT) {
+                device->async_use_transfer_queue = device->nexus->policy.queue == NXVK_TRANSFER;
+            }
         } else {
             device->transfer_queue = ggml_vk_create_aliased_queue(device, device->compute_queue);
 
@@ -8771,7 +8794,14 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
     const bool needs_split = dst->ne[2] == 1 && dst->ne[3] == 1 && nbytes > ctx->device->properties.limits.maxStorageBufferRange;
     if (needs_split) {
         // Choose the number of rows that can fit (and divide by two, to allow for any additional offsets)
-        const uint32_t M_split = ctx->device->properties.limits.maxStorageBufferRange / (2 * src0->nb[1]);
+        uint32_t M_split = ctx->device->properties.limits.maxStorageBufferRange / (2 * src0->nb[1]);
+        if (ctx->device->nexus && std::strcmp(src0->name,"output.weight")==0 && ctx->device->nexus->head().output_rows) {
+            const uint32_t rows = nxvk::tile_rows(ctx->device->properties.limits.maxStorageBufferRange,src0->nb[1],src0->ne[0]);
+            if (rows) {
+                M_split = rows;
+                ctx->device->nexus->tiled(uint32_t((dst->ne[0]+rows-1)/rows));
+            }
+        }
         uint32_t m_offset = 0;
         while (m_offset < dst->ne[0]) {
             const uint32_t cur_M_size = std::min(M_split, (uint32_t)(dst->ne[0] - m_offset));
@@ -11137,6 +11167,8 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
         return nullptr;
     case GGML_OP_ARGMAX:
         if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_I32) {
+            if (dst->op_params[0]==GGML_NEXUS_TOP1_TAG && src0->ne[0]>=8192 &&
+                ctx->device->nexus_top1_workgroup) return ctx->device->pipeline_nexus_argmax_f32;
             return ctx->device->pipeline_argmax_f32;
         }
         return nullptr;
@@ -13994,7 +14026,8 @@ void ggml_vk_cross_entropy_loss_back(ggml_backend_vk_context * ctx, vk_context& 
 }
 
 void ggml_vk_argmax(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
-    ggml_vk_op_f32<vk_op_push_constants>(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_ARGMAX, { (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], 0.0f, 0.0f, 0.0f, 0.0f });
+    ggml_vk_op_f32<vk_op_push_constants>(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_ARGMAX, { (uint32_t)src0->ne[0], (uint32_t)src0->ne[1],
+            dst->op_params[0] == GGML_NEXUS_TOP1_TAG ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f });
 }
 
 void ggml_vk_count_equal(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
@@ -17897,6 +17930,21 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
     const bool non_compute = ggml_op_is_empty(op->op);
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && !non_compute && !tensor_size_supported(ggml_nbytes(op->src[i]))) {
+            // Opt-in, single-matrix quantized output heads only. Bind slices
+            // of the existing device buffer; never waive the allocation limit,
+            // or the range test for activations, scales or the full result.
+            const auto * a = op->src[i];
+            const auto & limits = device->properties.limits;
+            if (i==0 && device->nexus && op->op==GGML_OP_MUL_MAT && !op->src[2] &&
+                !device->shader_64b_indexing && op->src[1] && op->src[1]->type==GGML_TYPE_F32 &&
+                std::strcmp(a->name,"output.weight")==0 && !a->view_src &&
+                (a->type==GGML_TYPE_Q8_0 || a->type==GGML_TYPE_Q6_K || a->type==GGML_TYPE_Q5_K) &&
+                a->ne[2]==1 && a->ne[3]==1 && op->ne[2]==1 && op->ne[3]==1 &&
+                op->ne[1]>0 && op->ne[1]<=device->nexus->head().output_rows &&
+                ggml_is_contiguous(a) && ggml_is_contiguous(op) &&
+                ggml_nbytes(a)<=device->max_buffer_size && ggml_nbytes(a)<=device->max_memory_allocation_size &&
+                limits.minStorageBufferOffsetAlignment<=256 &&
+                nxvk::tile_rows(limits.maxStorageBufferRange,a->nb[1],a->ne[0])) continue;
             return false;
         }
     }
@@ -18763,8 +18811,58 @@ static ggml_backend_dev_t ggml_backend_vk_reg_get_device(ggml_backend_reg_t reg,
     return devices[device];
 }
 
+static bool ggml_nexus_vk_configure_v1(ggml_backend_dev_t dev, const nxvk_policy_v1 * policy) {
+    if (!dev || !policy || dev->iface.get_name != ggml_backend_vk_device_get_name ||
+            policy->memory > NXVK_MAPPED_LOCAL || policy->queue > NXVK_TRANSFER ||
+            policy->submit_nodes > 65536) return false;
+    const size_t idx = static_cast<ggml_backend_vk_device_context *>(dev->context)->device;
+    std::lock_guard<std::mutex> lock(nexus_device_mutex);
+    if (idx >= GGML_VK_MAX_DEVICES || vk_instance.devices[idx] || nexus_ledgers[idx]) return false;
+    nexus_ledgers[idx] = std::make_shared<nxvk::Ledger>(*policy);
+    return true;
+}
+
+static bool ggml_nexus_vk_head_v1(ggml_backend_dev_t dev, uint32_t rows, nxvk_head_v1 * out) {
+    if (!dev || !out || dev->iface.get_name != ggml_backend_vk_device_get_name) return false;
+    const size_t idx = static_cast<ggml_backend_vk_device_context *>(dev->context)->device;
+    std::lock_guard<std::mutex> lock(nexus_device_mutex);
+    if (idx >= GGML_VK_MAX_DEVICES || !nexus_ledgers[idx]) return false;
+    if (rows && (vk_instance.devices[idx] || !nexus_ledgers[idx]->enable_head(rows))) return false;
+    *out = nexus_ledgers[idx]->head();
+    if (vk_instance.devices[idx]) out->max_storage_range=vk_instance.devices[idx]->properties.limits.maxStorageBufferRange;
+    return true;
+}
+
+static uint32_t ggml_nexus_vk_top1_width_v1(ggml_backend_dev_t dev) {
+    if (!dev || dev->iface.get_name!=ggml_backend_vk_device_get_name) return 0;
+    const size_t idx = static_cast<ggml_backend_vk_device_context *>(dev->context)->device;
+    std::lock_guard<std::mutex> lock(nexus_device_mutex);
+    if (idx>=GGML_VK_MAX_DEVICES || !vk_instance.devices[idx]) return 0;
+    return vk_instance.devices[idx]->nexus_top1_workgroup;
+}
+
+static bool ggml_nexus_vk_read_v1(ggml_backend_dev_t dev, nxvk_usage_v1 * out) {
+    if (!dev || !out || dev->iface.get_name != ggml_backend_vk_device_get_name) return false;
+    const size_t idx = static_cast<ggml_backend_vk_device_context *>(dev->context)->device;
+    std::lock_guard<std::mutex> lock(nexus_device_mutex);
+    if (idx >= GGML_VK_MAX_DEVICES || !vk_instance.devices[idx] || !nexus_ledgers[idx]) return false;
+    const auto & d = vk_instance.devices[idx];
+    *out = nexus_ledgers[idx]->read();
+    out->compute_family = d->compute_queue->queue_family_index;
+    out->transfer_family = d->transfer_queue->queue_family_index;
+    out->async_transfer = d->async_use_transfer_queue;
+    out->single_queue = d->single_queue;
+    out->submit_nodes = d->max_nodes_per_submit;
+    out->memory_budget_ext = vk_instance.device_supports_membudget[idx];
+    return true;
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, "ggml_nexus_vk_top1_width_v1")==0) return (void *)ggml_nexus_vk_top1_width_v1;
+    if (strcmp(name, "ggml_nexus_vk_head_v1") == 0) return (void *) ggml_nexus_vk_head_v1;
+    if (strcmp(name, "ggml_nexus_vk_configure_v1") == 0) return (void *) ggml_nexus_vk_configure_v1;
+    if (strcmp(name, "ggml_nexus_vk_read_v1") == 0) return (void *) ggml_nexus_vk_read_v1;
 #if !defined(_WIN32)
     if (strcmp(name, "ggml_backend_comm_init") == 0) {
         return (void *) ggml_backend_vk_comm_init;

@@ -67,6 +67,12 @@ nexus_offload_manager_t* nexus_offload_create(
 int32_t nexus_gpu_suffix(const uint64_t * sizes, int32_t active_layers, int32_t output_index,
                          int32_t first_eligible, uint64_t capacity);
 
+// Single GPU: reserve the vocabulary head, pack a dense suffix, then
+// whole per-layer expert bundles without reordering routed expert IDs.
+// Return the first dense block and write the first device expert block.
+int32_t nexus_moe_suffix(const uint64_t * total, const uint64_t * experts, int32_t active,
+                         int32_t output, int32_t eligible, uint64_t budget, int32_t * first_expert);
+
 // Decide placement for a layer
 int nexus_decide_placement(
     nexus_offload_manager_t* mgr,

@@ -1669,6 +1669,15 @@ bool llama_arch_supports_save(llm_arch arch) {
     }
 }
 
+uint32_t llama_nexus_arch_traits(llm_arch arch) {
+    uint32_t flags = 0;
+    if (llm_arch_is_recurrent(arch))      flags |= NX_ARCH_RECURRENT;
+    if (llm_arch_is_hybrid(arch))         flags |= NX_ARCH_HYBRID;
+    if (llm_arch_is_diffusion(arch))      flags |= NX_ARCH_DIFFUSION;
+    if (llm_arch_supports_rs_rollback(arch)) flags |= NX_ARCH_ROLLBACK;
+    return flags;
+}
+
 std::vector<llm_arch> llama_arch_all() {
     return llm_arch_all();
 }

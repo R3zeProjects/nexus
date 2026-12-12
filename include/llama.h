@@ -379,6 +379,7 @@ extern "C" {
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
         bool load_mtp;        // whether to load MTP layers
+        bool nexus_split_experts; // opt-in single-GPU Qwen4Exp dense-first placement
     };
 
     struct llama_sampler_seq_config {
@@ -450,6 +451,8 @@ extern "C" {
         // a source/target/parent context
         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
         struct llama_context * ctx_other;
+        // Opt-in native greedy-only output. No raw logits, embeddings or chain samplers.
+        bool nexus_top1;
     };
 
     struct llama_model_tensor_override {

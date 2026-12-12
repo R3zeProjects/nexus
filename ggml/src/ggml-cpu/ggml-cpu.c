@@ -7,6 +7,7 @@
 #include "ggml-cpu-impl.h"
 #include "ggml-impl.h"
 #include "quants.h"
+#include "nexus-matvec.h"
 #include "ggml-threading.h"
 #include "unary-ops.h"
 #include "binary-ops.h"
@@ -508,10 +509,27 @@ struct ggml_threadpool {
     struct ggml_compute_state * workers;   // per thread state
     int          n_threads;   // Number of threads in the pool
     int32_t      prio;        // Scheduling priority
+    nx_cpu_profile_v1 * nexus_profile;
+    nx_decode_trace_v1 * nexus_trace;
+    int nexus_fp;
+    int64_t nexus_fp_calls;
+    int nexus_weights;
+    atomic_int nexus_route_error;
+    nx_weight_stats_v1 * nexus_weight_stats;
+    nx_dag_stats_v1 * nexus_dag;
+    nx_factor_stats_v1 * nexus_factors;
+    bool         nexus_stripes;
+    int64_t      nexus_stripe_calls;
     uint32_t     poll;        // Polling level (0 - no polling)
 
     enum ggml_status ec;
 };
+
+int64_t ggml_nexus_cpu_stripes_v1(struct ggml_threadpool * pool, int mode) {
+    if (!pool || mode < -1 || mode>1) return -1;
+    if (mode>=0) pool->nexus_stripes = mode!=0;
+    return pool->nexus_stripe_calls;
+}
 
 // Per-thread state
 struct ggml_compute_state {
@@ -1338,6 +1356,126 @@ static void ggml_compute_forward_mul_mat_scale(
     }
 }
 
+#include "arch/x86/nexus-rowpair.h"
+#include "arch/x86/nexus-float.h"
+
+int64_t ggml_nexus_cpu_fp_v1(struct ggml_threadpool * pool, int mode) {
+#if defined(NX_FP_LANES)
+    if (!pool) return mode==-1 ? NX_FP_ROWS : -1;
+    if (mode < -1 || mode>2) return -1;
+    if (mode>=0) pool->nexus_fp=mode;
+    return pool->nexus_fp_calls;
+#else
+    GGML_UNUSED(pool); GGML_UNUSED(mode);
+    return -1;
+#endif
+}
+
+const char * ggml_nexus_cpu_kernel_v1(void) {
+#if defined(GGML_NEXUS_PAIR_0)
+    return "x86-avx512-vnni";
+#elif defined(__AVX2__)
+    return "x86-avx2";
+#else
+    return "portable-backend";
+#endif
+}
+void ggml_nexus_cpu_profile_v1(struct ggml_threadpool * pool, nx_cpu_profile_v1 * profile) {
+    if (pool) pool->nexus_profile=profile;
+}
+void ggml_nexus_cpu_trace_v1(struct ggml_threadpool * pool, nx_decode_trace_v1 * trace) {
+    if (pool) pool->nexus_trace=trace;
+}
+static int nx_profile_bucket(enum ggml_type t) {
+    switch (t) {
+        case GGML_TYPE_Q4_0:return 0;
+        case GGML_TYPE_Q5_0:return 1;
+        case GGML_TYPE_Q8_0:return 2;
+        case GGML_TYPE_Q4_K:return 3;
+        case GGML_TYPE_Q5_K:return 4;
+        case GGML_TYPE_Q6_K:return 5;
+        default:return 6;
+    }
+}
+
+// Must run on worker 0 after a graph/node barrier. One span per op,
+// not the sum over CPU cores. The body includes any internal quantization
+// barrier. Tail is idle opportunity, not necessarily actionable CPU time.
+static void nx_trace_reduce(nx_decode_trace_v1 * t, const struct ggml_tensor * w, int nth, int slot) {
+    const int k=w->type==GGML_TYPE_F16 ? 7 : w->type==GGML_TYPE_BF16 ? 8 :
+                w->type==GGML_TYPE_F32 ? 9 : w->type==GGML_TYPE_Q5_1 ? 10 :
+                w->type==GGML_TYPE_Q4_1 ? 11 : nx_profile_bucket(w->type);
+    int64_t start=t->lane[0].start[slot], end=t->lane[0].done[slot], early=end;
+    int late=0;
+    for (int i=1;i<nth;++i) {
+        const int64_t s=t->lane[i].start[slot], e=t->lane[i].done[slot];
+        if (s<start) start=s;
+        if (e<early) early=e;
+        if (e>end) {end=e;late=i;}
+    }
+    t->lane[late].last_count++;
+    for (int i=0;i<nth;++i) {
+        nx_trace_lane * l=t->lane+i;
+        l->body_us+=(uint64_t)(l->done[slot]-l->start[slot]);
+        l->tail_us+=(uint64_t)(end-l->done[slot]);
+        l->calls++;
+    }
+    t->calls[k]++;
+    t->wall_us[k]+=(uint64_t)(end-start);
+    t->span_us[k]+=(uint64_t)(end-early);
+    t->bytes[k]+=ggml_nbytes(w);
+}
+
+// Single-vector CPU decode only. Replicate the block-local activation
+// conversion in a bounded worker-private buffer and give each thread a
+// cache-line-aligned band of rows. No shared scratch, chunk atomics or
+// inner quantization barrier. All workers still meet at the graph barrier.
+// Prefill, scaled/batched ops, odd layouts and unrecognized quants retain
+// their regular kernels. Input rows and dot functions are unchanged.
+static bool ggml_nexus_stripe_matvec(
+    const struct ggml_compute_params * params, struct ggml_tensor * dst) {
+    const struct ggml_tensor * w = dst->src[0];
+    const struct ggml_tensor * v = dst->src[1];
+    const bool short_blocks = w->type==GGML_TYPE_Q4_0 || w->type==GGML_TYPE_Q5_0 || w->type==GGML_TYPE_Q8_0;
+    const enum ggml_type quant = short_blocks ? GGML_TYPE_Q8_0 : GGML_TYPE_Q8_K;
+    if (!params->threadpool || !params->threadpool->nexus_stripes || params->use_ref ||
+        dst->src[2] || v->type!=GGML_TYPE_F32 || dst->type!=GGML_TYPE_F32 ||
+        v->ne[1]!=1 || v->ne[2]!=1 || v->ne[3]!=1 || w->ne[2]!=1 || w->ne[3]!=1 ||
+        w->ne[0]!=v->ne[0] || w->ne[0]<256 || w->ne[0]>4096 || w->ne[0]%(short_blocks?QK8_0:QK_K) ||
+        w->ne[1]<params->nth*16 || w->ne[1]>262144 ||
+        (!short_blocks && w->type!=GGML_TYPE_Q4_K && w->type!=GGML_TYPE_Q5_K && w->type!=GGML_TYPE_Q6_K) ||
+        type_traits_cpu[w->type].vec_dot_type!=quant ||
+        type_traits_cpu[w->type].nrows!=1 ||
+        !ggml_is_contiguous(w) || !ggml_is_contiguous(v) || !ggml_is_contiguous(dst)) {
+        return false;
+    }
+    const int64_t tiles = (w->ne[1]+15)/16;
+    const int64_t start = (tiles*params->ith/params->nth)*16;
+    const int64_t end = MIN(w->ne[1],(tiles*(params->ith+1)/params->nth)*16);
+    const int n = (int) w->ne[0];
+    union { block_q8_K k[4096/QK_K]; block_q8_0 small[4096/QK8_0]; } buf;
+    void * activation=short_blocks ? (void *)buf.small : (void *)buf.k;
+    type_traits_cpu[quant].from_float((const float *)v->data,activation,n);
+#if defined(GGML_NEXUS_PAIR_0)
+    if (short_blocks) {
+        float * out=(float *)dst->data;
+        if (w->type==GGML_TYPE_Q4_0) nx_rowpair_run(w,buf.small,out,start,end,8,sizeof(block_q4_0));
+        if (w->type==GGML_TYPE_Q5_0) nx_rowpair_run(w,buf.small,out,start,end,16,sizeof(block_q5_0));
+        if (w->type==GGML_TYPE_Q8_0) nx_rowpair_run(w,buf.small,out,start,end,128,sizeof(block_q8_0));
+    } else
+#endif
+    {
+        const ggml_vec_dot_t dot = type_traits_cpu[w->type].vec_dot;
+        for (int64_t row=start;row<end;++row) {
+            dot(n, (float *)dst->data+row, 0,
+                (const unsigned char *)w->data+row*w->nb[1], 0, activation, 0, 1);
+        }
+    }
+    // A single writer on worker 0. Read via the control API only when idle.
+    if (params->ith==0) ++params->threadpool->nexus_stripe_calls;
+    return true;
+}
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
@@ -1356,6 +1494,10 @@ void ggml_compute_forward_mul_mat(
         ggml_compute_forward_mul_mat_scale(params, dst);
         return;
     }
+#if defined(NX_FP_LANES)
+    if (nx_fp_matvec(params,dst)) return;
+#endif
+    if (ggml_nexus_stripe_matvec(params,dst)) return;
 
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -1672,7 +1814,7 @@ static void ggml_compute_forward_mul_mat_id_scale(
         const int64_t i1 = ir % ne1;
         const int64_t i2 = ir / ne1;
         const int32_t expert = *(const int32_t *) ((const char *) ids->data + i1*ids->nb[0] + i2*ids->nb[1]);
-        if (expert < 0) {
+        if (expert < 0 || expert >= ne02) {
             continue;
         }
         float * dp = (float *) ((char *) dst->data + i1*nb1 + i2*nb2);
@@ -1890,6 +2032,38 @@ static void ggml_compute_forward_mul_mat_id(
 
 /////////////////////////////////
 
+#include "nexus-weight-only.h"
+
+void ggml_nexus_factor_v1(struct ggml_threadpool * pool, nx_factor_stats_v1 * stats) {
+    if (pool && pool->nexus_weights==2) {
+        pool->nexus_factors=stats;
+#if defined(NX_FACTOR_LEGACY_DECODE)
+        if (stats) stats->tiles_single_column=1;
+#else
+        if (stats) stats->tiles_single_column=0;
+#endif
+    }
+}
+
+void ggml_nexus_dag_v1(struct ggml_threadpool * pool, nx_dag_stats_v1 * stats) {
+    if (pool && pool->nexus_weights==2) pool->nexus_dag=stats;
+}
+int ggml_nexus_weight_only_v1(struct ggml_threadpool * pool, int mode, nx_weight_stats_v1 * stats) {
+    if (!pool) {
+#if defined(NX_WEIGHT_SIMD)
+        return 2;
+#else
+        return 1;
+#endif
+    }
+    if (mode<0 || mode>2 || (mode && (!stats || pool->n_threads>NX_TRACE_THREADS))) return -1;
+    pool->nexus_factors=NULL;
+    pool->nexus_dag=NULL;
+    pool->nexus_weight_stats=stats;
+    pool->nexus_weights=mode;
+    return mode;
+}
+
 static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor) {
     GGML_ASSERT(params);
 
@@ -1897,6 +2071,14 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         return;
     }
 
+    if (params->threadpool->nexus_weights &&
+        (tensor->op==GGML_OP_MUL_MAT || tensor->op==GGML_OP_MUL_MAT_ID) &&
+        nx_weight_is_encoded(tensor->src[0]->type)) {
+        nx_weight_product(params,tensor);
+        if (tensor->op==GGML_OP_MUL_MAT) ggml_compute_forward_mul_mat_scale(params,tensor);
+        else ggml_compute_forward_mul_mat_id_scale(params,tensor);
+        return;
+    }
     // extra_buffer op?
     if (ggml_cpu_extra_compute_forward(params, tensor)) {
         if (tensor->op == GGML_OP_MUL_MAT) {
@@ -3283,6 +3465,19 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
 #endif
 
+    // A wall-clock projection from worker zero only, never summed over cores.
+    // Includes wait at the existing node barrier. Disabled for speed tests.
+    nx_cpu_profile_v1 * profile = state->ith==0 ? tp->nexus_profile : NULL;
+    nx_decode_trace_v1 * trace=tp->nexus_trace;
+    if (trace && params.nth>NX_TRACE_THREADS) {
+        if (state->ith==0) trace->dropped++;
+        trace=NULL;
+    }
+    int phase=0;
+    int64_t last_fp=0;
+    const struct ggml_tensor * final_weight=NULL;
+    const int64_t graph_start = (profile || trace) ? ggml_time_us() : 0;
+    if (trace) trace->lane[state->ith].graph_start=graph_start;
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
@@ -3295,6 +3490,18 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             continue;
         }
 
+        // The prefill trace additionally accepts multiple columns. Preserve
+        // the original single-vector definition of the lightweight profile.
+        const bool dense = (profile || trace) && node->op==GGML_OP_MUL_MAT && node->src[1] &&
+                           node->src[1]->ne[2]==1 && node->src[1]->ne[3]==1 && !ggml_is_empty(node);
+        const bool single_mv = dense && node->src[1]->ne[1]==1;
+        const bool time_mv = single_mv || (trace && trace->include_matrix_columns && dense);
+        const int64_t mv_start=time_mv ? ggml_time_us() : 0;
+        const int64_t calls_start=(time_mv && profile) ? tp->nexus_stripe_calls : 0;
+        if (trace && time_mv) {
+            trace->lane[state->ith].start[phase]=mv_start;
+            if (state->ith==0) last_fp=tp->nexus_fp_calls;
+        }
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
@@ -3310,10 +3517,32 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             tp->ec    = GGML_STATUS_ABORTED;
         }
 
+        if (time_mv && trace) {
+            trace->lane[state->ith].done[phase]=ggml_time_us();
+            if (state->ith==0 && last_fp!=tp->nexus_fp_calls) {
+                trace->queue_calls[7]++;
+                trace->queue_us[7]+=(uint64_t)(trace->lane[0].done[phase]-mv_start);
+            }
+        }
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+        if (time_mv && trace) {
+            if (node_n+1==cgraph->n_nodes) final_weight=node->src[0];
+            else {
+                if (state->ith==0) nx_trace_reduce(trace,node->src[0],params.nth,phase);
+                phase=1-phase;
+            }
+        }
+        if (single_mv && profile) {
+            const int k=nx_profile_bucket(node->src[0]->type);
+            profile->matvec_us[k]+=(uint64_t)(ggml_time_us()-mv_start);
+            profile->calls[k]++;
+            profile->striped[k]+=(uint64_t)(tp->nexus_stripe_calls-calls_start);
+        }
     }
+    if (trace) trace->lane[state->ith].graph_done=ggml_time_us();
+    if (profile) profile->graph_us+=(uint64_t)(ggml_time_us()-graph_start);
 
 #ifdef GGML_USE_OPENMP
     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
@@ -3322,6 +3551,17 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 #endif
 
     ggml_barrier(state->threadpool);
+    if (trace && state->ith==0) {
+        if (final_weight) nx_trace_reduce(trace,final_weight,params.nth,phase);
+        int64_t begin=trace->lane[0].graph_start, end=trace->lane[0].graph_done;
+        for (int i=1;i<params.nth;++i) {
+            begin=MIN(begin,trace->lane[i].graph_start);
+            end=MAX(end,trace->lane[i].graph_done);
+        }
+        trace->graph_us+=(uint64_t)(end-begin);
+        trace->graphs++;
+        trace->threads=MAX(trace->threads,(uint64_t)params.nth);
+    }
 
 #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
     ggml_backend_cpu_riscv64_spacemit_clear_numa_thread_affinity_threaded(state->ith);
@@ -3485,6 +3725,15 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
         threadpool->stop             = false;
         threadpool->pause            = tpp->paused;
         threadpool->abort            = -1;
+        threadpool->nexus_profile    = NULL;
+        threadpool->nexus_trace      = NULL;
+        threadpool->nexus_fp         = 0;
+        threadpool->nexus_fp_calls   = 0;
+        threadpool->nexus_weights   = 0;
+        threadpool->nexus_weight_stats = NULL;
+        atomic_store_explicit(&threadpool->nexus_route_error,0,memory_order_relaxed);
+        threadpool->nexus_stripes    = false;
+        threadpool->nexus_stripe_calls = 0;
         threadpool->workers          = NULL;
         threadpool->n_threads        = tpp->n_threads;
         threadpool->poll             = tpp->poll;
@@ -3555,6 +3804,19 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     int n_threads                               = cplan->n_threads;
     struct ggml_threadpool * threadpool = cplan->threadpool;
 
+    uint64_t nx_calls_end=0, nx_routed_end=0;
+    if (threadpool && threadpool->nexus_weights) {
+        uint64_t dense=0, routed=0;
+        if (n_threads>NX_TRACE_THREADS || !nx_weight_graph_ok(cgraph,&dense,&routed)) return GGML_STATUS_FAILED;
+        nx_weight_stats_v1 * stats=threadpool->nexus_weight_stats;
+        stats->expected_dense+=dense;
+        stats->expected_routed+=routed;
+        nx_calls_end=stats->calls+dense+routed;
+        nx_routed_end=stats->routed+routed;
+        atomic_store_explicit(&threadpool->nexus_route_error,0,memory_order_relaxed);
+        ++threadpool->nexus_weight_stats->graphs;
+    }
+
     bool disposable_threadpool = false;
 
     if (threadpool == NULL) {
@@ -3614,6 +3876,17 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     clear_numa_thread_affinity();
 
     enum ggml_status ret = threadpool->ec;
+    if (threadpool->nexus_weights) {
+        nx_weight_stats_v1 * stats=threadpool->nexus_weight_stats;
+        if (atomic_load_explicit(&threadpool->nexus_route_error,memory_order_relaxed)) ret=GGML_STATUS_FAILED;
+        // A successful graph must account for *every* encoded product seen
+        // by the independent preflight, including the routed subset. A
+        // cancelled graph can legitimately be shorter; never score it.
+        if (ret==GGML_STATUS_SUCCESS && (stats->calls!=nx_calls_end || stats->routed!=nx_routed_end)) {
+            ++stats->completed_discrepancies;
+            ret=GGML_STATUS_FAILED;
+        }
+    }
 
     if (disposable_threadpool) {
         ggml_threadpool_free(threadpool);

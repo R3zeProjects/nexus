@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ggml-vulkan.h"
+#include "nexus-ledger.hpp"
 
 #include <vulkan/vulkan_core.h>
 
@@ -741,6 +742,7 @@ static constexpr std::array<ggml_type, 9> lightning_indexer_k_types = {
 class vk_memory_logger;
 
 struct vk_device_struct {
+    std::shared_ptr<nxvk::Ledger> nexus;
     std::recursive_mutex mutex;
     std::mutex queue_submit_mutex;
 
@@ -1034,6 +1036,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_cumsum_multipass1_f32;
     vk_pipeline pipeline_cumsum_multipass2_f32;
     vk_pipeline pipeline_argmax_f32;
+    vk_pipeline pipeline_nexus_argmax_f32;
+    uint32_t nexus_top1_workgroup = 0;
     vk_pipeline pipeline_count_equal_i32;
     vk_pipeline pipeline_dsv4_hc_comb_f32;
     vk_pipeline pipeline_dsv4_hc_pre_f32;
@@ -1153,6 +1157,8 @@ inline void vk_command_pool::destroy(vk::Device& device) {
 }
 
 struct vk_buffer_struct {
+    uint32_t nexus_heap = 0;
+    uint64_t nexus_cost = 0;
     vk::Buffer buffer = VK_NULL_HANDLE;
     vk::DeviceMemory device_memory = VK_NULL_HANDLE;
     vk::MemoryPropertyFlags memory_property_flags;
@@ -1170,8 +1176,9 @@ struct vk_buffer_struct {
 
         // bump before destroying, so a thread that sees the buffer gone also sees the new count
         device->buffer_destroy_count.fetch_add(1, std::memory_order_release);
-        device->device.freeMemory(device_memory);
         device->device.destroyBuffer(buffer);
+        device->device.freeMemory(device_memory);
+        if (nexus_cost) device->nexus->release(nexus_heap, nexus_cost);
     }
 };
 

@@ -1,4 +1,5 @@
 #include "ops.h"
+#include <ggml-nexus-pick.hpp>
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
@@ -1620,7 +1621,8 @@ static void ggml_compute_forward_argmax_f32(
         float * src = (float *) ((char *) src0->data + i1*nb01);
         int32_t * dst_ = (int32_t *) ((char *)  dst->data + i1*nb0);
         int v = 0;
-        ggml_vec_argmax_f32(ne00, &v, src);
+        if (dst->op_params[0] == GGML_NEXUS_TOP1_TAG) v = nx::greedy_index(src, int32_t(ne00));
+        else ggml_vec_argmax_f32(ne00, &v, src);
         dst_[0] = v;
     }
 }

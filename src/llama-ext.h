@@ -19,6 +19,14 @@
 // all the LLM architectures known to the library
 LLAMA_API std::vector<llm_arch> llama_arch_all();
 
+// Runtime traits for the native GGUF selector. Keep this table in llama;
+// don't duplicate recurrent and hybrid model lists in the driver.
+enum llama_nexus_arch_trait : uint32_t {
+    NX_ARCH_RECURRENT = 1, NX_ARCH_HYBRID = 2,
+    NX_ARCH_DIFFUSION = 4, NX_ARCH_ROLLBACK = 8,
+};
+LLAMA_API uint32_t llama_nexus_arch_traits(llm_arch arch);
+
 // the canonical name of an architecture (e.g. "llama"), or "unknown"
 LLAMA_API const char * llama_arch_name(llm_arch arch);
 
@@ -115,6 +123,17 @@ LLAMA_API int32_t llama_model_n_devices(const struct llama_model * model);
 LLAMA_API ggml_backend_dev_t llama_model_get_device(const struct llama_model * model, int i);
 
 LLAMA_API llama_memory_breakdown llama_get_memory_breakdown(const struct llama_context * ctx);
+
+// Logical bytes of unique tensor objects grouped by their actual backing
+// buffer after load. This is not resident set size or a driver allocation.
+LLAMA_API uint64_t llama_nexus_top1_rows(const llama_context * ctx, bool device_only);
+struct llama_nexus_weight_group {
+    std::string group;
+    std::string buffer;
+    bool gpu;
+    uint64_t bytes;
+};
+LLAMA_API std::vector<llama_nexus_weight_group> llama_nexus_weight_map(const struct llama_model * model);
 
 LLAMA_API std::vector<ggml_tensor *> llama_memory_get_tensors(const llama_memory_t mem);
 

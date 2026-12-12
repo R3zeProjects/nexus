@@ -1,0 +1,66 @@
+#version 450
+// A low-level admission experiment: one 64-lane workgroup per (row, column).
+// Values are existing little-endian GGUF Q5_K codes and native float32 inputs.
+// The readback of *every expanded value* is for verification, not inference.
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Data { uint bits[]; };
+layout(push_constant) uniform Layout {
+    uint cols, rows, width, activation, row_id, result, decoded;
+} cfg;
+shared float lane[64];
+
+uint byte_at(uint first_word,uint offset) {
+    return (bits[first_word+offset/4] >> ((offset%4)*8)) & 255u;
+}
+float expand_weight(uint row,uint k) {
+    uint block_id = row*(cfg.width/256u) + k/256u;
+    uint start = block_id*44u; // 176 bytes, including two stored binary16 scales
+    vec2 factors=unpackHalf2x16(bits[start]);
+    uint pos=k%256u, group=pos/32u, j=pos%32u;
+    uint scale, bias;
+    if (group<4u) {
+        scale=byte_at(start,4u+group)&63u;
+        bias=byte_at(start,8u+group)&63u;
+    } else {
+        uint merged=byte_at(start,8u+group);
+        scale=(merged&15u) | ((byte_at(start,group)>>6u)<<4u);
+        bias=(merged>>4u) | ((byte_at(start,4u+group)>>6u)<<4u);
+    }
+    uint low=(byte_at(start,48u+32u*(group/2u)+j)>>(4u*(group&1u)))&15u;
+    uint bit=(byte_at(start,16u+j)>>group)&1u;
+    precise float d=factors.x*float(scale);
+    precise float m=factors.y*float(bias);
+    precise float weight = d*float(low+16u*bit)-m;
+    return weight;
+}
+void main() {
+    uint x=gl_LocalInvocationID.x;
+    uint slot=gl_WorkGroupID.x;
+    uint column=gl_WorkGroupID.y;
+    uint selected=bits[cfg.row_id+slot];
+    precise float sum=0.0;
+    for (uint k=x;k<cfg.width;k+=64u) {
+        precise float w=expand_weight(selected,k);
+        if (column==0u) bits[cfg.decoded+slot*cfg.width+k]=floatBitsToUint(w);
+        precise float activation=uintBitsToFloat(bits[cfg.activation+column*cfg.width+k]);
+#ifdef NX_FP64_INTERMEDIATE
+        // Diagnostic control only. Keep the product exact in binary64;
+        // round the result to the original F32 accumulator after every add.
+        // This is not a general proof against double rounding.
+        precise double step=double(w)*double(activation)+double(sum);
+        sum=float(step);
+#else
+        sum=fma(w,activation,sum);
+#endif
+    }
+    lane[x]=sum;
+    barrier();
+    for (uint stride=32u;stride!=0u;stride>>=1u) {
+        if (x<stride) {
+            precise float pair=lane[x]+lane[x+stride];
+            lane[x]=pair;
+        }
+        barrier();
+    }
+    if (x==0u) bits[cfg.result+column*cfg.rows+slot]=floatBitsToUint(lane[0]);
+}

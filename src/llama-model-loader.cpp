@@ -1,6 +1,7 @@
 #include "llama-model-loader.h"
 
 #include "ggml-alloc.h"
+#include "ggml-nexus-vk.h"
 #include "ggml.h"
 #include "gguf.h"
 #include "llama-hparams.h"
@@ -1047,7 +1048,18 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
             } break;
         case GGML_OP_MUL_MAT:
             {
-                ggml_tensor * b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[0], 512, w->ne[2], w->ne[3]);
+                int output_rows = 512;
+                // The worker sets a hard n_outputs_max. Probing a fictitious
+                // 512 x vocabulary F32 result can otherwise reject a usable GPU.
+                if (std::strcmp(w->name,"output.weight")==0 && dev && ggml_backend_dev_type(dev)==GGML_BACKEND_DEVICE_TYPE_GPU) {
+                    auto reg = ggml_backend_dev_backend_reg(dev);
+                    const auto control = reinterpret_cast<nxvk_head_control_v1>(
+                        ggml_backend_reg_get_proc_address(reg,"ggml_nexus_vk_head_v1"));
+                    nxvk_head_v1 head{};
+                    if (control && control(dev,0,&head) && head.output_rows && head.output_rows<=32)
+                        output_rows = int(head.output_rows);
+                }
+                ggml_tensor * b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[0], output_rows, w->ne[2], w->ne[3]);
                 ggml_tensor * s = scale_meta ? ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, scale_meta->ne) : nullptr;
                 op_tensor = ggml_mul_mat_ext(ctx, w, b, s, nullptr);
             } break;
@@ -1385,8 +1397,14 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
         ggml_backend_buffer_type_t buft = nullptr;
 
+        // The Nexus planner may split the expert pack from its dense layer.
+        // Never silently fall back to a device allocation outside the plan.
+        if (!nexus_host_experts.empty() && nexus_host_experts.count(tn.str())) {
+            buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
+            if (!buft) throw std::runtime_error("No CPU buffer for Nexus expert pack");
+        }
         // check overrides
-        if (tensor_buft_overrides) {
+        if (!buft && tensor_buft_overrides) {
             std::string tensor_name = tn.str();
             for (const auto * overrides = tensor_buft_overrides; overrides->pattern != nullptr; ++overrides) {
                 std::regex pattern(overrides->pattern);

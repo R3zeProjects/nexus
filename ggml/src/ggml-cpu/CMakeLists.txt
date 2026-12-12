@@ -17,6 +17,8 @@ function(ggml_add_cpu_backend_features cpu_name arch)
     target_link_libraries(${cpu_name} PRIVATE ${GGML_CPU_FEATS_NAME})
 endfunction()
 
+option(NEXUS_FACTOR_DECODE "Opt into experimental AVX2 single-column matrix factors" OFF)
+
 function(ggml_add_cpu_backend_variant_impl tag_name)
     if (tag_name)
         set(GGML_CPU_NAME ggml-cpu-${tag_name})
@@ -25,6 +27,9 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
     endif()
 
     ggml_add_backend_library(${GGML_CPU_NAME})
+    if (NEXUS_FACTOR_DECODE)
+        target_compile_definitions(${GGML_CPU_NAME} PRIVATE NEXUS_FACTOR_DECODE=1)
+    endif()
 
     list (APPEND GGML_CPU_SOURCES
         ggml-cpu/ggml-cpu.c

@@ -1,5 +1,9 @@
 # Nexus integration contracts
 
+**[nexus-engine: native worker, Vulkan control and protocol](core/README.md)**.
+The resident worker does not need a server. Seven tests with the core enabled;
+the four legacy tests and separate HTTP path are described below.
+
 Build from the llama.cpp root with LLAMA_NEXUS, NEXUS_BUILD_TESTS,
 LLAMA_NEXUS_SIMPLE_BINDINGS and LLAMA_BUILD_SERVER enabled. Run
 ctest --test-dir BUILD_DIR -C Release -R nexus- --output-on-failure after

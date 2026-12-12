@@ -100,6 +100,19 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
         mem_flags_info.setPNext(&mem_priority_info);
     }
 
+    // Each successful allocation is charged exactly once until its shared
+    // vk_buffer_struct dies. Pinned/imported memory follows its actual heap.
+    const auto allocate = [&](uint32_t type, uint64_t bytes, const void * chain) {
+        const auto call = [&] { buf->device_memory = device->device.allocateMemory({ bytes, type, chain }); };
+        if (!device->nexus) { call(); return true; }
+        const uint32_t heap = mem_props.memoryTypes[type].heapIndex;
+        const bool local = bool(mem_props.memoryHeaps[heap].flags & vk::MemoryHeapFlagBits::eDeviceLocal);
+        if (!device->nexus->allocate(heap, type, local, bytes, call)) return false;
+        buf->nexus_heap = heap;
+        buf->nexus_cost = bytes;
+        return true;
+    };
+
     if (import_ptr) {
         vk::MemoryHostPointerPropertiesEXT host_pointer_props;
         try {
@@ -140,7 +153,7 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
             import_info.handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT;
             import_info.pHostPointer = import_ptr;
             import_info.setPNext(&mem_flags_info);
-            buf->device_memory = device->device.allocateMemory({ size, memory_type_idx, &import_info });
+            allocate(memory_type_idx, size, &import_info);
         } catch (const vk::SystemError& e) {
         }
     } else {
@@ -157,7 +170,7 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
 
             for (auto mtype_it = memory_type_indices.begin(); mtype_it != memory_type_indices.end(); mtype_it++) {
                 try {
-                    buf->device_memory = device->device.allocateMemory({ mem_req.size, *mtype_it, &mem_flags_info });
+                    if (!allocate(*mtype_it, mem_req.size, &mem_flags_info)) continue;
                     buf->memory_property_flags = mem_props.memoryTypes[*mtype_it].propertyFlags;
                     done = true;
                     break;
@@ -219,7 +232,12 @@ vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::Memory
 vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size) {
     vk_buffer buf;
     try {
-        if (device->prefer_host_memory) {
+        if (device->nexus && device->nexus->policy.memory == NXVK_LOCAL) {
+            buf = ggml_vk_create_buffer(device, size, { vk::MemoryPropertyFlagBits::eDeviceLocal });
+        } else if (device->nexus && device->nexus->policy.memory == NXVK_MAPPED_LOCAL) {
+            buf = ggml_vk_create_buffer(device, size, { vk::MemoryPropertyFlagBits::eDeviceLocal |
+                    vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent });
+        } else if (device->prefer_host_memory) {
             buf = ggml_vk_create_buffer(device, size, {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
                                                        vk::MemoryPropertyFlagBits::eDeviceLocal});
         } else if (device->uma) {

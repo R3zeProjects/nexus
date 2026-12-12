@@ -93,6 +93,28 @@ int32_t nexus_gpu_suffix(const uint64_t * sizes, int32_t active, int32_t output,
     return first;
 }
 
+int32_t nexus_moe_suffix(const uint64_t * total, const uint64_t * experts, int32_t active,
+                         int32_t output, int32_t eligible, uint64_t budget, int32_t * first_expert) {
+    if (!total || !experts || !first_expert || active <= 0 || output < active ||
+        eligible < 0 || active == INT32_MAX) return -1;
+    *first_expert = active;
+    if (eligible > output || !total[output] || total[output] > budget) return active + 1;
+    budget -= total[output];
+    int32_t first = active;
+    while (first > eligible) {
+        const int32_t i = first - 1;
+        if (!experts[i] || experts[i] >= total[i]) return -1;
+        const uint64_t dense = total[i] - experts[i];
+        if (dense > budget) break;
+        budget -= dense;
+        first--;
+    }
+    while (*first_expert > first && experts[*first_expert - 1] <= budget) {
+        budget -= experts[--*first_expert];
+    }
+    return first;
+}
+
 int nexus_decide_placement(nexus_offload_manager_t * m, struct nexus_layer_info * info) {
     if (!info || !valid_layer(m, info->layer_id)) return -1;
     bool cpu_first = m->strategy == NEXUS_STRATEGY_CONSERVATIVE ||

@@ -43,6 +43,7 @@ struct llama_memory_buffer {
 using llama_memory_buffers = std::map<ggml_backend_buffer_type_t, llama_memory_buffer>;
 
 struct llama_context {
+    uint64_t nexus_top1_rows = 0, nexus_top1_gpu_rows = 0;
     // init scheduler and compute buffers, reserve worst-case graphs
     llama_context(
             const llama_model & model,

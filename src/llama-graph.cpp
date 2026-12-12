@@ -1,4 +1,5 @@
 #include "llama-graph.h"
+#include <ggml-nexus-pick.hpp>
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -1622,6 +1623,7 @@ void llm_graph_result::reset() {
     t_inp_tokens  = nullptr;
     t_inp_embd    = nullptr;
     t_logits      = nullptr;
+    t_nexus_top1  = nullptr;
     t_embd        = nullptr;
     t_embd_pooled = nullptr;
     t_embd_span   = nullptr;
@@ -1668,7 +1670,9 @@ void llm_graph_result::set_inputs(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_result::set_outputs(const llm_graph_params & params) {
-    if (t_logits != nullptr) {
+    if (t_nexus_top1 != nullptr) {
+        ggml_set_output(t_nexus_top1);
+    } else if (t_logits != nullptr) {
         ggml_set_output(t_logits);
     }
     if (t_embd != nullptr) {
@@ -4760,6 +4764,15 @@ void llm_graph_context::build_h_nextn_dev() const {
 }
 
 void llm_graph_context::build_sampling() const {
+    // All output rows are produced by one native argmax graph node. Keep
+    // vocabulary-sized logits on their producing backend whenever supported.
+    if (cparams.nexus_top1 && res->t_logits && n_outputs > 0) {
+        res->t_nexus_top1 = ggml_argmax(ctx0, res->t_logits);
+        res->t_nexus_top1->op_params[0] = GGML_NEXUS_TOP1_TAG;
+        ggml_set_name(res->t_nexus_top1, "nexus_top1");
+        ggml_build_forward_expand(gf, res->t_nexus_top1);
+        return;
+    }
     if (samplers.empty() || !res->t_logits) {
         return;
     }

@@ -189,6 +189,11 @@ llama_context::llama_context(
         throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
     }
 
+    cparams.nexus_top1 = params.nexus_top1;
+    if (cparams.nexus_top1 && (params.embeddings || params.n_samplers || params.ctx_other ||
+            params.n_seq_max != 1 || llama_model_has_encoder(&model) || params.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT)) {
+        throw std::invalid_argument("Nexus top-1 needs a single greedy decoder sequence");
+    }
     cparams.n_rs_seq = params.n_rs_seq;
     if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn)) {
         LLAMA_LOG_DEBUG("%s: n_rs_seq=%u requested but model does not support recurrent partial rollback; clamping to 0\n",
@@ -1724,6 +1729,7 @@ bool llama_context::get_causal_attn() const {
 }
 
 bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
+    if (cparams.nexus_top1 && sampler) return false;
     if (!sampler && sampling.samplers.count(seq_id) == 0) {
         return true;
     }
@@ -2573,6 +2579,21 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             embd_batch_idxs.insert(embd_batch_idxs.end(), batch_idxs.begin(), batch_idxs.end());
         }
 
+        if (cparams.nexus_top1 && n_outputs > 0) {
+            ggml_tensor * picked = res->t_nexus_top1;
+            if (!picked || ggml_nelements(picked) != n_outputs ||
+                    size_t(n_outputs_prev + n_outputs) > sampling.sampled.size) {
+                LLAMA_LOG_ERROR("%s: invalid top1 output shape\n", __func__);
+                return -3;
+            }
+            auto back = ggml_backend_sched_get_tensor_backend(sched.get(), picked);
+            if (!back) return -3;
+            ggml_backend_tensor_get_async(back, picked, sampling.sampled.data+n_outputs_prev,
+                    0, n_outputs*sizeof(llama_token));
+            nexus_top1_rows += n_outputs;
+            const auto dev = ggml_backend_get_device(back);
+            if (dev && ggml_backend_dev_type(dev)==GGML_BACKEND_DEVICE_TYPE_GPU) nexus_top1_gpu_rows += n_outputs;
+        }
         if (has_samplers) {
             const auto stride = n_vocab;
 
@@ -2682,7 +2703,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     const auto n_embd     = hparams.n_embd;
     const auto n_embd_out = hparams.n_embd_out();
 
-    bool has_logits     = !cparams.embeddings || graph_has_logits;
+    bool has_logits     = !cparams.nexus_top1 && (!cparams.embeddings || graph_has_logits);
     bool has_embd       = cparams.embeddings;
     bool has_embd_nextn = cparams.embeddings_nextn;
 
@@ -2693,7 +2714,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     }
 
     size_t backend_float_count = 0;
-    size_t backend_token_count = 0;
+    size_t backend_token_count = cparams.nexus_top1 ? n_outputs_max : 0;
     size_t embd_layer_inp_float_count = 0;
 
     logits.size     = has_logits     ? n_vocab*n_outputs_max     : 0;
@@ -2815,7 +2836,12 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     } else {
         sampling.logits     = {nullptr, 0};
         sampling.probs      = {nullptr, 0};
-        sampling.sampled    = {nullptr, 0};
+        if (cparams.nexus_top1) {
+            sampling.sampled = {(llama_token *)(base + offset), (size_t)n_outputs_max};
+            std::fill_n(sampling.sampled.data,sampling.sampled.size,LLAMA_TOKEN_NULL);
+        } else {
+            sampling.sampled    = {nullptr, 0};
+        }
         sampling.candidates = {nullptr, 0};
 
         sampling.logits_count.clear();
@@ -2896,6 +2922,7 @@ void llama_context::output_reorder() {
             }
         }
 
+        if (cparams.nexus_top1) std::swap(sampling.sampled.data[i0],sampling.sampled.data[i1]);
         if (!sampling.samplers.empty()) {
             assert(sampling.logits.size > 0);
             assert(sampling.probs.size > 0);
@@ -4516,6 +4543,7 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
+        /*.nexus_top1                 =*/ false,
     };
 
     return result;
@@ -4854,6 +4882,10 @@ float * llama_get_embeddings_layer_inp(llama_context * ctx, uint32_t lid) {
 
 bool llama_set_sampler(llama_context * ctx, llama_seq_id seq_id, llama_sampler * smpl) {
     return ctx->set_sampler(seq_id, smpl);
+}
+
+uint64_t llama_nexus_top1_rows(const llama_context * ctx, bool device_only) {
+    return device_only ? ctx->nexus_top1_gpu_rows : ctx->nexus_top1_rows;
 }
 
 llama_token llama_get_sampled_token_ith(llama_context * ctx, int32_t i) {

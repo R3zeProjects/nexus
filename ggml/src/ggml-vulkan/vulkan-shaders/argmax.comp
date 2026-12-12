@@ -32,6 +32,12 @@ void main() {
         amax = data_a[row*p.KX + col];
     }
 
+    // Strict top-1: the least token ID wins equal values across lanes.
+    // Keep other callers on the original shader path.
+    if (p.param1 != 0.0 && isnan(amax)) {
+        amax = -uintBitsToFloat(0x7f800000u);
+        acol = 0xffffffffu;
+    }
     for (uint i = col + BLOCK_SIZE; i < p.KX; i += BLOCK_SIZE) {
         A_TYPE val = data_a[row*p.KX + i];
         if (val > amax) {
@@ -46,7 +52,8 @@ void main() {
     barrier();
     [[unroll]] for (int s = int(BLOCK_SIZE) / 2; s > 0; s >>= 1) {
         if (col < s && col + s < p.KX) {
-            if (tmpmax[col] < tmpmax[col + s]) {
+            if (tmpmax[col] < tmpmax[col + s] ||
+                    (p.param1 != 0.0 && tmpmax[col] == tmpmax[col + s] && tmp[col+s] < tmp[col])) {
                 tmpmax[col] = tmpmax[col + s];
                 tmp[col] = tmp[col + s];
             }
@@ -55,6 +62,6 @@ void main() {
     }
 
     if (col == 0) {
-        data_d[row] = D_TYPE(tmp[0]);
+        data_d[row] = D_TYPE(p.param1 != 0.0 && isnan(data_a[row*p.KX]) ? 0u : tmp[0]);
     }
 }

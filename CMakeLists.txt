@@ -253,6 +253,11 @@ if (LLAMA_NEXUS_SIMPLE_BINDINGS AND LLAMA_NEXUS)
     add_subdirectory(nexus_simple_bindings)
 endif()
 
+option(LLAMA_NEXUS_CORE "Build the resident Nexus JSONL inference engine" ON)
+if (LLAMA_NEXUS AND LLAMA_NEXUS_CORE)
+    add_subdirectory(nexus/core)
+endif()
+
 if (LLAMA_BUILD_COMMON)
     add_subdirectory(common)
 endif()

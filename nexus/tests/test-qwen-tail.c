@@ -30,5 +30,25 @@ int main(void) {
     CHECK(nexus_gpu_suffix(sizes, 40, 41, 0, sizes[41]-1) == 41);
     CHECK(nexus_gpu_suffix(sizes, 40, 41, 0, sizes[41]) == 40);
     CHECK(nexus_gpu_suffix(sizes, 41, 41, 0, sizes[41]+sizes[40]) == 40);
+    const uint64_t packs[] = {
+        562,562,562,562,562,528,528,562,528,528,562,528,528,562,528,528,562,528,528,562,
+        528,528,562,528,528,562,528,528,562,528,528,562,528,528,562,562,562,562,562,562
+    };
+    uint64_t e[40];
+    for (int i = 0; i < 40; ++i) e[i] = packs[i] << 20;
+    int32_t f = -1;
+    for (int mib = 0; mib <= 16384; mib += 16) {
+        const uint64_t cap = (uint64_t) mib << 20;
+        int32_t first = nexus_moe_suffix(sizes, e, 40, 41, 0, cap, &f);
+        CHECK(first >= 0 && first <= 41 && f >= 0 && f <= 40);
+        uint64_t used = first == 41 ? 0 : sizes[41];
+        for (int i = first; i < 40; ++i) used += sizes[i] - (i < f ? e[i] : 0);
+        CHECK(used <= cap);
+        if (first < f) CHECK(e[f-1] > cap-used);
+        if (mib == 3328) CHECK(first == 0 && f == 38);
+        if (mib == 2304) CHECK(first == 0 && f == 39);
+    }
+    e[39] = UINT64_MAX;
+    CHECK(nexus_moe_suffix(sizes, e, 40, 41, 0, UINT64_MAX, &f) == -1);
     return 0;
 }

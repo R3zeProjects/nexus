@@ -41,6 +41,7 @@
 #include <map>
 #include <numeric>
 #include <regex>
+#include <unordered_set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1956,6 +1957,16 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
     std::vector<uint64_t> layer_weight_bytes;
+    std::vector<uint64_t> expert_bytes;
+    std::vector<std::pair<int, std::string>> expert_names;
+    if (params.nexus_split_experts) {
+        if (arch != LLM_ARCH_QWEN4EXP || devices.size() != 1 || !params.nexus_vram_mib ||
+            params.nexus_placement_callback || params.tensor_buft_overrides || ml.load_mtp ||
+            params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+            throw std::runtime_error("expert placement requires ordinary single-GPU Qwen4Exp with a weight cap");
+        }
+        expert_bytes.resize(n_layer_all);
+    }
     if (params.nexus_placement_callback || params.nexus_vram_mib > 0) {
         layer_weight_bytes.resize(n_layer_all + 1);
         uint64_t tied_output_bytes = 0;
@@ -1966,7 +1977,16 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 const char * end = name.data() + name.size();
                 const auto parsed = std::from_chars(name.data() + 4, end, layer);
                 if (parsed.ec == std::errc{} && parsed.ptr != end && *parsed.ptr == '.' && layer >= 0 && layer < n_layer_all) {
-                    layer_weight_bytes[layer] += ggml_nbytes(weight.tensor);
+                    const uint64_t bytes = ggml_nbytes(weight.tensor);
+                    layer_weight_bytes[layer] += bytes;
+                    if (!expert_bytes.empty()) {
+                        const std::string suffix(parsed.ptr, end);
+                        if (suffix == ".ffn_up_exps.weight" || suffix == ".ffn_gate_exps.weight" ||
+                            suffix == ".ffn_gate_up_exps.weight" || suffix == ".ffn_down_exps.weight") {
+                            expert_bytes[layer] += bytes;
+                            expert_names.emplace_back(layer, name);
+                        }
+                    }
                 }
             } else if (name.compare(0, 7, "output.") == 0 || name.compare(0, 12, "output_norm.") == 0 ||
                        name.compare(0, 10, "output_hc_") == 0) {
@@ -2001,8 +2021,21 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         // the dense vocabulary head and keep an uninterrupted trunk tail
         // on a single GPU instead of bouncing to the CPU for logits.
         if (arch == LLM_ARCH_QWEN4EXP && !params.nexus_placement_callback && devices.size() == 1) {
-            nexus_first = nexus_gpu_suffix(layer_weight_bytes.data(), nexus_active, n_layer_all,
-                                           i_gpu_start, nexus_plan->capacity[NEXUS_DEVICE_GPU]);
+            const auto cap = nexus_plan->capacity[NEXUS_DEVICE_GPU];
+            if (params.nexus_split_experts) {
+                int32_t first_pack = nexus_active;
+                nexus_first = nexus_moe_suffix(layer_weight_bytes.data(), expert_bytes.data(),
+                                               nexus_active, n_layer_all, i_gpu_start, cap, &first_pack);
+                if (nexus_first < 0) throw std::runtime_error("invalid expert tensor geometry");
+                for (const auto & pair : expert_names) {
+                    if (pair.first >= nexus_first && pair.first < first_pack) ml.nexus_host_experts.insert(pair.second);
+                }
+                for (int i = nexus_first; i < first_pack; ++i) layer_weight_bytes[i] -= expert_bytes[i];
+                LLAMA_LOG_INFO("%s: Nexus dense suffix %d, device expert suffix %d, active %d\n",
+                               __func__, nexus_first, first_pack, nexus_active);
+            } else {
+                nexus_first = nexus_gpu_suffix(layer_weight_bytes.data(), nexus_active, n_layer_all, i_gpu_start, cap);
+            }
         }
     }
 #endif
@@ -3834,6 +3867,7 @@ llama_model_params llama_model_default_params() {
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
         /*.load_mtp                    =*/ false,
+        /*.nexus_split_experts        =*/ false,
     };
 
     return result;
@@ -4309,6 +4343,34 @@ bool llama_model_is_diffusion(const llama_model * model) {
 
 const std::vector<std::pair<std::string, ggml_tensor *>> & llama_internal_get_tensor_map(const llama_model * model) {
     return model->tensors_by_name;
+}
+
+std::vector<llama_nexus_weight_group> llama_nexus_weight_map(const struct llama_model * model) {
+    std::map<std::pair<std::string, ggml_backend_buffer_type_t>, uint64_t> groups;
+    std::unordered_set<const ggml_tensor *> seen;
+    for (const auto & entry : model->tensors_by_name) {
+        const auto * t = entry.second;
+        if (!t || !seen.insert(t).second || t->view_src) continue;
+        const auto & name = entry.first;
+        std::string group = "other";
+        if (name.compare(0, 4, "blk.") == 0) {
+            group = name.substr(0, name.find('.', 4));
+            if (name.find("_exps.") != std::string::npos) group += ".experts";
+        }
+        else if (name.compare(0, 6, "output") == 0) group = "head";
+        else if (name.find("token_embd") != std::string::npos) group = "input";
+        auto type = t->buffer ? ggml_backend_buffer_get_type(t->buffer) : nullptr;
+        groups[{group, type}] += ggml_nbytes(t);
+    }
+    std::vector<llama_nexus_weight_group> result;
+    for (const auto & entry : groups) {
+        const auto type = entry.first.second;
+        auto dev = type ? ggml_backend_buft_get_device(type) : nullptr;
+        const bool gpu = dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU &&
+                         !ggml_backend_buft_is_host(type);
+        result.push_back({entry.first.first, type ? ggml_backend_buft_name(type) : "unbacked", gpu, entry.second});
+    }
+    return result;
 }
 
 int32_t llama_model_n_expert(const struct llama_model * model) {
