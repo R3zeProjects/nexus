@@ -1,8 +1,6 @@
 # Nexus optimization module for llama.cpp (fork "nexus-rewrite")
 #
 # Works standalone (cmake -S nexus -B build) and as a subdirectory of llama.cpp.
-# Only the sources that exist today are listed. Add Week 2-4 files here as they
-# are written (moe, kv-cache, speculative, tiered-memory, api).
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.14)
@@ -23,6 +21,10 @@ set(NEXUS_SOURCES
 add_library(nexus-objects OBJECT ${NEXUS_SOURCES})
 target_include_directories(nexus-objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set_target_properties(nexus-objects PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+
+if (NOT WIN32)
+    target_link_libraries(nexus-objects PUBLIC m)
+endif()
 
 add_library(nexus STATIC)
 target_link_libraries(nexus PUBLIC nexus-objects)
@@ -53,4 +55,10 @@ if (NEXUS_BUILD_TESTS)
     add_executable(test-nexus-offload tests/test-offload.c)
     target_link_libraries(test-nexus-offload PRIVATE nexus)
     add_test(NAME nexus-offload COMMAND test-nexus-offload)
+    add_executable(test-nexus-qwen-tail tests/test-qwen-tail.c)
+    target_link_libraries(test-nexus-qwen-tail PRIVATE nexus)
+    add_test(NAME nexus-qwen-tail COMMAND test-nexus-qwen-tail)
+    add_executable(test-nexus-kv-cache tests/test-kv-cache.c)
+    target_link_libraries(test-nexus-kv-cache PRIVATE nexus)
+    add_test(NAME nexus-kv-cache COMMAND test-nexus-kv-cache)
 endif()

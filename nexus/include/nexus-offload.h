@@ -43,7 +43,15 @@ typedef struct {
     // Callbacks
     void (*on_placement_changed)(int32_t layer_id, int device);
     void* user_data;
+    // Exact byte ledger. The public GiB fields above are reporting mirrors.
+    uint64_t capacity[3];
+    uint64_t used[3];
+    struct nexus_charge * charges;
 } nexus_offload_manager_t;
+
+nexus_offload_manager_t * nexus_offload_create_bytes(int32_t num_layers, uint64_t gpu, uint64_t ram,
+                                                     uint64_t disk, enum nexus_offload_strategy strategy);
+int nexus_offload_move(nexus_offload_manager_t * mgr, int32_t id, int target);
 
 // Create offload manager
 nexus_offload_manager_t* nexus_offload_create(
@@ -53,6 +61,11 @@ nexus_offload_manager_t* nexus_offload_create(
     float nvme_gb,
     enum nexus_offload_strategy strategy
 );
+
+// Choose a contiguous suffix, reserving the output first. When no output fits,
+// return active_layers + 1. Optional inactive blocks precede output_index.
+int32_t nexus_gpu_suffix(const uint64_t * sizes, int32_t active_layers, int32_t output_index,
+                         int32_t first_eligible, uint64_t capacity);
 
 // Decide placement for a layer
 int nexus_decide_placement(

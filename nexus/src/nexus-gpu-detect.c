@@ -39,7 +39,7 @@ nexus_gpu_info_t nexus_detect_gpu(int32_t device_id) {
     info.device_id = device_id;
 
 #ifdef GGML_CUDA
-    cudaDeviceProp props;
+    struct cudaDeviceProp props;
     if (cudaGetDeviceProperties(&props, device_id) == cudaSuccess) {
         strncpy(info.device_name, props.name, sizeof(info.device_name) - 1);
         info.compute_major = props.major;
@@ -49,12 +49,15 @@ nexus_gpu_info_t nexus_detect_gpu(int32_t device_id) {
         info.max_concurrent_kernels = props.concurrentKernels;
 
         size_t free_b = 0, total_b = 0;
-        cudaSetDevice(device_id);
+        int previous = 0;
+        if (cudaGetDevice(&previous) != cudaSuccess || cudaSetDevice(device_id) != cudaSuccess) return info;
         // NOTE: signature is cudaMemGetInfo(&free, &total)
         if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
             info.available_memory = (uint64_t)free_b;
             info.total_memory = (uint64_t)total_b;
         }
+
+        if (device_id != previous) cudaSetDevice(previous);
 
         // Memory bandwidth from clock and bus width: 2 (DDR) * clock * bus bytes
         info.peak_bandwidth_gb_s =
@@ -71,7 +74,7 @@ nexus_gpu_info_t nexus_detect_gpu(int32_t device_id) {
     strncpy(info.device_name, "CPU", sizeof(info.device_name) - 1);
     info.total_memory = nexus_host_total_ram();
     info.available_memory = nexus_host_avail_ram();
-    info.peak_bandwidth_gb_s = 50.0f;
+    info.device_id = -1; // host RAM is not VRAM
     return info;
 }
 
@@ -80,7 +83,7 @@ int32_t nexus_profile_optimal_gpu_layers(
     float vram_budget_gb,
     int32_t total_model_layers) {
 
-    if (!gpu || total_model_layers <= 0) return 0;
+    if (!gpu || gpu->device_id < 0 || total_model_layers <= 0) return 0;
 
     float avail_gb = (float)gpu->available_memory / (1024.0f * 1024.0f * 1024.0f);
     float usable = vram_budget_gb < avail_gb ? vram_budget_gb : avail_gb;

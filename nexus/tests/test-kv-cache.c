@@ -10,7 +10,7 @@ static int failures = 0;
 // Generate test data
 static void generate_test_kv(float * data, int size) {
     for (int i = 0; i < size; ++i) {
-        data[i] = (float)i * 0.1f - 10.0f;  // Values in [-10, +size/10)
+        data[i] = (float)(i % 201) * 0.1f - 10.0f;  // Exercise many periods in [-10,10]
     }
 }
 
@@ -136,6 +136,26 @@ int main(void) {
     nexus_kv_cache_t* bad_cache = nexus_kv_cache_create(-1, 2, 32, 64, NEXUS_KV_QUANT_FP32);
     CHECK(bad_cache == NULL, "Invalid dims rejected");
 
+    for (int fmt = 0; fmt < 4; ++fmt) {
+        nexus_kv_cache_t * c = nexus_kv_cache_create(4, 2, 1, 1, fmt);
+        CHECK(c != NULL, "partial cache create");
+        if (!c) continue;
+        float k[] = {1, -1, 0, 100, -100, 25};
+        float v[] = {0, 0, 0, -4, 4, 0};
+        CHECK(nexus_kv_cache_dequantize(c, key_out, val_out, 2, 2) != 0, "no uninitialized reads");
+        CHECK(!nexus_kv_cache_quantize(c, k, v, 3, 2), "partial write");
+        CHECK(!nexus_kv_cache_dequantize(c, key_out, val_out, 2, 2), "prefix read");
+        CHECK(key_out[2] == 100 && val_out[2] == -4 && key_out[3] == -100 && val_out[1] == 0,
+            "prefix of each batch, not a contiguous truncation");
+        CHECK(nexus_kv_cache_dequantize(c, key_out, val_out, 4, 2) != 0, "reject unfilled suffix");
+        CHECK(nexus_kv_cache_quantize(c, k, v, -1, 2) != 0, "reject invalid count");
+        if (fmt == NEXUS_KV_QUANT_FP8) {
+            CHECK(*(uint8_t *) c->key_cache == 0x7e, "FP8 uses E4M3FN rather than fixed point");
+            CHECK(c->size_bytes == 32 && c->original_size_bytes == 64, "include two planes and scales");
+        }
+        nexus_kv_cache_free(c);
+    }
+    CHECK(!nexus_kv_cache_create(INT32_MAX, INT32_MAX, INT32_MAX, 32, 0), "reject overflow");
     free(key_fp32);
     free(val_fp32);
     free(key_out);

@@ -15,8 +15,8 @@ extern "C" {
 // KV cache quantization schemes
 enum nexus_kv_quant_format {
     NEXUS_KV_QUANT_FP32    = 0,  // No quantization (baseline)
-    NEXUS_KV_QUANT_FP8     = 1,  // 8-bit float (1 exp, 7 fraction)
-    NEXUS_KV_QUANT_BF16    = 2,  // Brain float (truncated FP32)
+    NEXUS_KV_QUANT_FP8     = 1,  // scaled E4M3FN (bias 7)
+    NEXUS_KV_QUANT_BF16    = 2,  // BF16, nearest-even
     NEXUS_KV_QUANT_INT8    = 3,  // 8-bit signed integer (with scale)
 };
 
@@ -38,7 +38,9 @@ typedef struct {
     void * key_cache;
     void * value_cache;
 
-    // Memory usage
+    int32_t valid_seq, valid_batch;
+
+    // Both K and V plus any per-batch scales
     uint64_t size_bytes;
     uint64_t original_size_bytes;  // FP32 equivalent
 } nexus_kv_cache_t;
@@ -78,7 +80,7 @@ int nexus_kv_cache_dequantize(
 typedef struct {
     uint64_t compressed_bytes;
     uint64_t original_bytes;
-    float compression_ratio;  // 0.0-1.0
+    float compression_ratio;  // may exceed 1 for very small caches
 } nexus_kv_cache_compression_stats_t;
 
 // Get memory savings

@@ -37,7 +37,8 @@ typedef struct {
 // Memory API
 // ============================================================================
 
-// Create memory backend (O(1) VRAM, hybrid storage)
+// In-memory exact-substring store. RAM budget applies to UTF-8 payloads and namespaces.
+// GPU, disk and storage path are reserved; use Python NexusMemory for persistence.
 nexus_memory_t* nexus_memory_create(
     uint64_t vram_budget_bytes,
     uint64_t ram_budget_bytes,
@@ -72,7 +73,7 @@ void nexus_memory_result_free(nexus_memory_result_t* result);
 void nexus_memory_free(nexus_memory_t* mem);
 
 // ============================================================================
-// Retrieval API (Vector + BM25)
+// Retrieval API (normalized cosine; enable_bm25 reserved for text queries)
 // ============================================================================
 
 // Create retrieval index
@@ -164,7 +165,7 @@ typedef struct {
     uint32_t tokens_in;
     uint32_t tokens_out;
     float elapsed_ms;
-    float quality_score;
+    float quality_score; // NaN: unmeasured. Cache hits have zero tokens and elapsed_ms.
 } nexus_rewrite_result_t;
 
 nexus_rewrite_result_t* nexus_rewrite(

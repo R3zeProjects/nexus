@@ -1968,7 +1968,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 if (parsed.ec == std::errc{} && parsed.ptr != end && *parsed.ptr == '.' && layer >= 0 && layer < n_layer_all) {
                     layer_weight_bytes[layer] += ggml_nbytes(weight.tensor);
                 }
-            } else if (name.compare(0, 7, "output.") == 0 || name.compare(0, 12, "output_norm.") == 0) {
+            } else if (name.compare(0, 7, "output.") == 0 || name.compare(0, 12, "output_norm.") == 0 ||
+                       name.compare(0, 10, "output_hc_") == 0) {
                 layer_weight_bytes.back() += ggml_nbytes(weight.tensor);
                 has_output_weight |= name == "output.weight";
             } else if (name == "token_embd.weight") {
@@ -1981,16 +1982,27 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
 #ifdef LLAMA_USE_NEXUS
+    int nexus_first = -1;
+    const int nexus_active = ml.load_mtp ? n_layer_all : int(hparams.n_layer());
     std::unique_ptr<nexus_offload_manager_t, decltype(&nexus_offload_free)> nexus_plan(nullptr, nexus_offload_free);
-    if (!params.nexus_placement_callback && params.nexus_vram_mib > 0 && act_gpu_layers > 0) {
+    if (params.nexus_vram_mib > 0 && !devices.empty()) {
         if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
             throw std::runtime_error("--nexus-vram does not support tensor split mode");
         }
-        const float model_gib = ml.n_bytes / (1024.0f * 1024.0f * 1024.0f);
-        nexus_plan.reset(nexus_offload_create(n_layer_all + 1, params.nexus_vram_mib / 1024.0f,
-                                             std::ceil(model_gib) + 1.0f, 0.0f, NEXUS_STRATEGY_BALANCED));
+        // A byte-accurate aggregate limit on eligible layer weights. RAM is
+        // backed by the loader, not a second, guessed model-size limit.
+        nexus_plan.reset(nexus_offload_create_bytes(n_layer_all + 1,
+                uint64_t(params.nexus_vram_mib) << 20, UINT64_MAX, 0, NEXUS_STRATEGY_BALANCED));
         if (!nexus_plan) {
             throw std::runtime_error("could not initialize the Nexus placement planner");
+        }
+        // Qwen4's sparse PLE table is an input, not a recurrent weight. The
+        // MTP slot may exist on disk even when the loader skips it. Reserve
+        // the dense vocabulary head and keep an uninterrupted trunk tail
+        // on a single GPU instead of bouncing to the CPU for logits.
+        if (arch == LLM_ARCH_QWEN4EXP && !params.nexus_placement_callback && devices.size() == 1) {
+            nexus_first = nexus_gpu_suffix(layer_weight_bytes.data(), nexus_active, n_layer_all,
+                                           i_gpu_start, nexus_plan->capacity[NEXUS_DEVICE_GPU]);
         }
     }
 #endif
@@ -1998,38 +2010,32 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
         const bool is_swa = il < n_layer_all && hparams.is_swa(il);
 
-        // Nexus integration: if a placement callback is set, use it to decide device
-        if (params.nexus_placement_callback) {
-            int nexus_device = params.nexus_placement_callback(il, layer_weight_bytes[il], params.nexus_placement_context);
-
-            // Translate nexus device to llama device:
-            // 0 = NEXUS_DEVICE_GPU, 1 = NEXUS_DEVICE_CPU_RAM, 2 = NEXUS_DEVICE_NVME (not directly supported, treat as CPU)
-            if (nexus_device == 0 && !devices.empty()) {
-                // GPU: use the first GPU device
-                auto * dev = devices[0].dev;
-                return {dev, &pimpl->gpu_buft_list.at(dev)};
-            }
-            // CPU_RAM (1) or NVME (2) or error: use CPU
-            return {cpu_dev, &pimpl->cpu_buft_list};
-        }
-
-        // Default behavior (stock llama): based on n_gpu_layers
-        if (il < i_gpu_start || (il - i_gpu_start) >= act_gpu_layers) {
+        // A callback replaces the stock -ngl choice, but must not bypass
+        // an explicit --nexus-vram ceiling. Non-GPU answers use CPU/mmap.
+        const bool custom = params.nexus_placement_callback != nullptr;
+        const bool candidate = custom
+                ? params.nexus_placement_callback(il, layer_weight_bytes[il], params.nexus_placement_context) == 0
+                : il >= i_gpu_start && il - i_gpu_start < act_gpu_layers;
+        if (!candidate || devices.empty()) {
             LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(cpu_dev), is_swa);
             return {cpu_dev, &pimpl->cpu_buft_list};
         }
 #ifdef LLAMA_USE_NEXUS
         if (nexus_plan) {
+            if (nexus_first >= 0 && (il == n_layer_all
+                    ? nexus_first > nexus_active : (il < nexus_first || il >= nexus_active))) {
+                return {cpu_dev, &pimpl->cpu_buft_list};
+            }
             nexus_layer_info layer = {};
             layer.layer_id = il;
             layer.size_bytes = layer_weight_bytes[il];
             layer.compute_density = 1.0f;
-            if (nexus_decide_placement(nexus_plan.get(), &layer) != NEXUS_DEVICE_GPU) {
+            if (!layer.size_bytes || nexus_decide_placement(nexus_plan.get(), &layer) != NEXUS_DEVICE_GPU) {
                 return {cpu_dev, &pimpl->cpu_buft_list};
             }
         }
 #endif
-        const int layer_gpu = std::upper_bound(splits.begin(), splits.begin() + n_devices(), float(il - i_gpu_start)/act_gpu_layers) - splits.begin();
+        const int layer_gpu = custom ? 0 : std::upper_bound(splits.begin(), splits.begin() + n_devices(), float(il - i_gpu_start)/act_gpu_layers) - splits.begin();
         auto * dev = devices.at(layer_gpu).dev;
         LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
         return {dev, &pimpl->gpu_buft_list.at(dev)};
@@ -2119,7 +2125,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         size_t free_ram = 0;
         size_t total_ram = 0;
         ggml_backend_dev_memory(cpu_dev, &free_ram, &total_ram);
-        prefetch_weights = total_ram == 0 || ml.n_bytes <= free_ram;
+        constexpr uint64_t reserve = uint64_t(4) << 30;
+        prefetch_weights = total_ram > 0 && free_ram > reserve && ml.n_bytes <= free_ram - reserve;
+        // The large per-layer token table is read one row at a time. Never
+        // fault the entire GGUF in just to use a fraction of its embeddings.
+        if (arch == LLM_ARCH_QWEN4EXP && hparams.ple_n_heads > 0) prefetch_weights = false;
         if (!prefetch_weights) {
             LLAMA_LOG_INFO("%s: Nexus is mapping model weights without whole-file prefetch\n", __func__);
         }
