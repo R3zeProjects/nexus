@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from nexus_simple.memory_core.store import FactStore
 from nexus_simple.memory_core.session import Session,Result
 from nexus_simple.retrieval.evidence import EvidenceIndex
-from nexus_simple.memory_core.neural import DEFAULT
+from nexus_simple.memory_core.router_defaults import DEFAULT
 ROOT=Path(__file__).resolve().parents[2]
 @dataclass(frozen=True,slots=True)
 class NeuralAnswer:

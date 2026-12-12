@@ -1,4 +1,5 @@
 #include "ggml-vulkan-common.h"
+#include "nexus-staging.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -618,6 +619,32 @@ bool ggml_vk_buffer_write_async(vk_context subctx, vk_buffer& dst, size_t offset
     return ggml_vk_buffer_write_2d_async(subctx, dst, offset, src, size, size, size, 1, sync_staging);
 }
 
+// The device mutex covers all slices including the last fence. Only the
+// unpinned fallback needs staging. Direct mappings and pinned imports do
+// not gain a scratch allocation or an extra submission.
+template<class Copy>
+static void ggml_vk_sync_slices(vk_device & device, const void * host, size_t width, size_t rows,
+                                size_t tensor_pitch, size_t host_pitch, Copy copy) {
+    const size_t cap = device->nexus ? nxvk::staging_window(device->nexus->policy) : 0;
+    if (cap && rows && width > cap / rows) {
+        vk_buffer pinned;
+        size_t pinned_offset = 0;
+        ggml_vk_host_get(device, host, pinned, pinned_offset);
+        if (!pinned) {
+            const size_t before = device->sync_staging ? device->sync_staging->size : 0;
+            if (nxvk::split_staging(cap, width, rows, tensor_pitch, host_pitch, copy)) {
+                // All submitted copies have finished. Do not retain a newly
+                // grown load-time buffer for the remaining lifetime of a model.
+                if (device->sync_staging && device->sync_staging->size > before) {
+                    ggml_vk_destroy_buffer(device->sync_staging);
+                }
+                return;
+            }
+        }
+    }
+    copy(0, 0, width, rows, tensor_pitch, host_pitch);
+}
+
 void ggml_vk_buffer_write_2d(vk_buffer& dst, size_t offset, const void * src, size_t spitch, size_t dpitch, size_t width, size_t height) {
     VK_LOG_DEBUG("ggml_vk_buffer_write_2d(" << width << ", " << height << ")");
     // Buffer is already mapped
@@ -634,10 +661,14 @@ void ggml_vk_buffer_write_2d(vk_buffer& dst, size_t offset, const void * src, si
     } else {
         std::lock_guard<std::recursive_mutex> guard(dst->device->mutex);
 
-        vk_context subctx = ggml_vk_begin_sync_ctx(dst->device, dst->device->transfer_queue->cmd_pool);
-        bool ret = ggml_vk_buffer_write_2d_async(subctx, dst, offset, src, spitch, dpitch, width, height, true);
-        GGML_ASSERT(ret);
-        ggml_vk_submit_sync(dst->device, subctx);
+        ggml_vk_sync_slices(dst->device, src, width, height, dpitch, spitch,
+            [&](size_t t, size_t h, size_t w, size_t n, size_t ts, size_t hs) {
+                vk_context subctx = ggml_vk_begin_sync_ctx(dst->device, dst->device->transfer_queue->cmd_pool);
+                const bool ret = ggml_vk_buffer_write_2d_async(subctx, dst, offset + t,
+                    static_cast<const uint8_t *>(src) + h, hs, ts, w, n, true);
+                GGML_ASSERT(ret);
+                ggml_vk_submit_sync(dst->device, subctx);
+            });
     }
 }
 
@@ -659,6 +690,7 @@ bool ggml_vk_buffer_read_2d_async(vk_context subctx, vk_buffer& src, size_t offs
     size_t buf_offset = 0;
     ggml_vk_host_get(src->device, dst, buf, buf_offset);
 
+    if (!buf && !sync_staging) return false; // no pinned copy; do not build a throwaway region table
     std::vector<vk::BufferCopy> slices(1);
     if (width == spitch && width == dpitch) {
         // Only do single write if stride is equal
@@ -682,11 +714,6 @@ bool ggml_vk_buffer_read_2d_async(vk_context subctx, vk_buffer& src, size_t offs
         return true;
     }
     VK_LOG_DEBUG("STAGING");
-
-    if (!sync_staging) {
-        // copy was not handled caller needs to fall back
-        return false;
-    }
 
     // Fall back to staging buffer
     const size_t staging_size = width * height;
@@ -762,10 +789,14 @@ void ggml_vk_buffer_read_2d(vk_buffer& src, size_t offset, void * dst, size_t sp
     } else {
         std::lock_guard<std::recursive_mutex> guard(src->device->mutex);
 
-        vk_context subctx = ggml_vk_begin_sync_ctx(src->device, src->device->transfer_queue->cmd_pool);
-        bool ret = ggml_vk_buffer_read_2d_async(subctx, src, offset, dst, spitch, dpitch, width, height, true);
-        GGML_ASSERT(ret);
-        ggml_vk_submit_sync(src->device, subctx);
+        ggml_vk_sync_slices(src->device, dst, width, height, spitch, dpitch,
+            [&](size_t t, size_t h, size_t w, size_t n, size_t ts, size_t hs) {
+                vk_context subctx = ggml_vk_begin_sync_ctx(src->device, src->device->transfer_queue->cmd_pool);
+                const bool ret = ggml_vk_buffer_read_2d_async(subctx, src, offset + t,
+                    static_cast<uint8_t *>(dst) + h, ts, hs, w, n, true);
+                GGML_ASSERT(ret);
+                ggml_vk_submit_sync(src->device, subctx);
+            });
     }
 }
 

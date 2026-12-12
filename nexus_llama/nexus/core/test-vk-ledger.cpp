@@ -1,4 +1,6 @@
 #include "nexus-ledger.hpp"
+#include "nexus-staging.hpp"
+#include "q5-window.hpp"
 #include <atomic>
 #include <stdexcept>
 #include <thread>
@@ -7,6 +9,51 @@
 
 #define TEST(v) do { if (!(v)) { std::fprintf(stderr, "failed: %s\n", #v); return 1; } } while (0)
 int main() {
+    TEST(!nxvk::q5_window(0,8,false,UINT64_MAX).bytes);
+    TEST(!nxvk::q5_window(257,8,false,UINT64_MAX).bytes);
+    TEST(!nxvk::q5_window(UINT32_MAX,8,false,UINT64_MAX).bytes);
+    TEST(!nxvk::q5_window(256,0,true,UINT64_MAX).bytes);
+    for (bool verify:{true,false}) {
+        for (auto width:{256u,1024u,4864u,16384u}) {
+            const auto one=nxvk::q5_window(width,1,verify,UINT64_MAX);
+            TEST(!nxvk::q5_window(width,1,verify,one.bytes-1).bytes);
+            for (auto n:{1u,7u,8u,96u,65535u,UINT32_MAX}) {
+                const auto p=nxvk::q5_window(width,n,verify,UINT64_MAX);
+                const auto & a=p.layout;
+                TEST(a.rows>0 && a.rows<=n && a.cols==3 && a.width==width);
+                TEST(a.activation==44ull*(width/256)*a.rows);
+                TEST(a.row_id==a.activation+width*a.cols);
+                TEST(a.result==a.row_id+a.rows && a.decoded==a.result+a.rows*a.cols);
+                TEST(p.bytes==4ull*(a.decoded+(verify?uint64_t(a.rows)*width:0)));
+                TEST(nxvk::q5_window(width,n,verify,p.bytes).layout.rows==a.rows);
+                TEST(nxvk::q5_window(width,n,verify,p.bytes-1).layout.rows==a.rows-1);
+            }
+        }
+    }
+    TEST(!nxvk::staging_window({}));
+    TEST(nxvk::staging_window({64u<<20,32u<<20,0,0,0})==(4u<<20));
+    TEST(nxvk::staging_window({0,UINT64_MAX,0,0,0})==(8u<<20));
+    TEST(nxvk::staging_window({1,0,0,0,0})==4096);
+    for (size_t w:{1u,11u,32u,33u,65u}) for (size_t n:{1u,3u,9u,41u}) {
+        for (size_t a:{0u,4u}) for (size_t b:{0u,8u}) {
+            size_t pos=0;
+            bool valid=true;
+            const auto part=[&](size_t t,size_t h,size_t width,size_t count,size_t st,size_t sh) {
+                valid &= width && count && width*count<=32;
+                for (size_t r=0;r<count;r++) for (size_t x=0;x<width;x++,pos++) {
+                    valid &= t+r*st+x==(pos/w)*(w+a)+pos%w;
+                    valid &= h+r*sh+x==(pos/w)*(w+b)+pos%w;
+                }
+            };
+            TEST(!nxvk::split_staging(0,w,n,w+a,w+b,part));
+            TEST(nxvk::split_staging(32,w,n,w+a,w+b,part)==(w*n>32));
+            TEST(valid && pos==(w*n>32?w*n:0));
+        }
+    }
+    try {
+        nxvk::split_staging(32,64,2,SIZE_MAX,64,[](size_t,size_t,size_t,size_t,size_t,size_t){});
+        return 1;
+    } catch (const std::overflow_error &) {}
     nxvk::Ledger l({128,64,NXVK_LOCAL,NXVK_COMPUTE,8});
     TEST(!nxvk::tile_rows(128<<20,0,896));
     TEST(!nxvk::tile_rows(128<<20,1<<20,896));

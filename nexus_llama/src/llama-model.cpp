@@ -2168,7 +2168,20 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 #endif
+    const bool views = params.load_mode == LLAMA_LOAD_MODE_MMAP_VIEWS;
+    if (views || params.load_mode == LLAMA_LOAD_MODE_MMAP_DEMAND) {
+        if (!ml.use_mmap) throw std::runtime_error("demand_mapping_unavailable");
+        prefetch_weights = false;
+        LLAMA_LOG_INFO("%s: Nexus demand mapping; no whole-file prefetch, expert views=%d\n", __func__, int(views));
+    }
     ml.init_mappings(prefetch_weights, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+    if (views) {
+        if (ml.mappings.size() != 1 || ml.files.size() != 1 || !devices.empty() ||
+                params.use_extra_bufts || params.check_tensors) {
+            throw std::runtime_error("expert_views_require_single_native_cpu_mapping");
+        }
+        ml.mappings.front()->retain_view_source(*ml.files.front());
+    }
     pimpl->mappings.reserve(ml.mappings.size());
 
     // create the backend buffers
@@ -2773,6 +2786,18 @@ llama_split_mode llama_model::split_mode() const {
 
 llama_load_mode llama_model::load_mode() const {
     return params.load_mode;
+}
+
+intptr_t llama_model::get_nexus_view_handle() const {
+    return pimpl->mappings.size() == 1 && params.load_mode == LLAMA_LOAD_MODE_MMAP_VIEWS
+        ? pimpl->mappings.front()->view_handle() : -1;
+}
+
+llama_nexus_view_source llama_nexus_expert_source(const llama_model * model) {
+    const auto handle = model ? model->get_nexus_view_handle() : -1;
+    if (handle == -1) return {nullptr, 0, -1};
+    const auto mapping = model->get_mappings().front();
+    return {mapping.addr, mapping.size, handle};
 }
 
 std::vector<llama_model::mapping> llama_model::get_mappings() const {

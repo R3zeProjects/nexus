@@ -38,7 +38,8 @@ struct llama_memory_bufs {
 
     // allocate the tensors of ctx on buft, or attach a dummy buffer if no_alloc is set
     // returns the buffer, for logging
-    ggml_backend_buffer_t emplace(ggml_context_ptr ctx, ggml_backend_buffer_type_t buft, const char * name);
+    ggml_backend_buffer_t emplace(ggml_context_ptr ctx, ggml_backend_buffer_type_t buft, const char * name,
+                                  bool cpu_attention_kv = false);
 
     // the memory used by the tensors: the buffer sizes, or the simulated sizes if no_alloc is set
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;

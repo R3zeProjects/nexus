@@ -127,6 +127,15 @@ LLAMA_API llama_memory_breakdown llama_get_memory_breakdown(const struct llama_c
 // Logical bytes of unique tensor objects grouped by their actual backing
 // buffer after load. This is not resident set size or a driver allocation.
 LLAMA_API uint64_t llama_nexus_top1_rows(const llama_context * ctx, bool device_only);
+// Read-only backing of one GGUF. The handle is borrowed, never close it;
+// the model must outlive the private CPU pool using it.
+struct llama_nexus_view_source {
+    const void * origin;
+    size_t bytes;
+    intptr_t handle; // POSIX fd or Windows section
+};
+LLAMA_API llama_nexus_view_source llama_nexus_expert_source(const struct llama_model * model);
+
 struct llama_nexus_weight_group {
     std::string group;
     std::string buffer;

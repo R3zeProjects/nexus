@@ -1001,6 +1001,7 @@ struct llama_model {
         size_t       size;
     };
     std::vector<mapping> get_mappings() const;
+    intptr_t get_nexus_view_handle() const;
 
     // for quantize-stats only
     std::vector<std::pair<std::string, struct ggml_tensor *>> tensors_by_name;

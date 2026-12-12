@@ -16,7 +16,13 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .runtimes.local_llm import LocalLLMReply
+def __getattr__(name):
+    # Backward import alias; only the chat adapter actually needs this type.
+    if name == "LocalLLMReply":
+        from .runtimes.local_llm import LocalLLMReply
+
+        return LocalLLMReply
+    raise AttributeError(name)
 
 
 class EngineError(RuntimeError):
@@ -78,6 +84,9 @@ class NativeConfig:
     profile_cpu: bool = False
     cpu_stripes: str = "auto"
     prefill_policy: str = "auto"
+    kv_pages: str = "auto"
+    map_policy: str = "auto"
+    expert_window_mib: int = 0
 
     def __post_init__(self):
         if (
@@ -90,6 +99,20 @@ class NativeConfig:
             raise ValueError("invalid verification window")
         if self.verify_window and self.checkpoint_decode:
             raise ValueError("per-step snapshots need single-token decoding")
+        if self.kv_pages not in {"auto", "demand", "eager"}:
+            raise ValueError("invalid KV page policy")
+        if self.kv_pages == "demand" and self.weight_only == "off":
+            raise ValueError("demand KV pages require weight-only mode")
+        if self.map_policy not in {"auto", "legacy", "demand"}:
+            raise ValueError("invalid GGUF mapping policy")
+        if type(self.expert_window_mib) is not int or not 0 <= self.expert_window_mib <= 1048576:
+            raise ValueError("invalid expert view limit")
+        if self.expert_window_mib and (
+            self.weight_only == "off"
+            or self.map_policy == "legacy"
+            or (self.working_mib and self.expert_window_mib >= self.working_mib)
+        ):
+            raise ValueError("expert views require weight-only demand mapping and working set headroom")
         if self.weight_only not in {"off", "reference", "fused"}:
             raise ValueError("invalid weight-only policy")
         if self.weight_only != "off":
@@ -200,6 +223,10 @@ class NativeConfig:
             args.append("--graph-top1")
         if self.verify_window:
             args.extend(["--verify-window", str(self.verify_window), "--draft-min", str(self.draft_min)])
+        if self.map_policy != "auto":
+            args.extend(["--map-policy", self.map_policy])
+        if self.expert_window_mib:
+            args.extend(["--expert-window-mib", str(self.expert_window_mib)])
         if self.weight_only != "off":
             args.extend(["--weight-only", self.weight_only])
         if self.float_only:
@@ -210,6 +237,8 @@ class NativeConfig:
             args.append("--profile-cpu")
         if self.cpu_stripes != "auto":
             args.extend(["--cpu-stripes", self.cpu_stripes])
+        if self.kv_pages != "auto":
+            args.extend(["--kv-pages", self.kv_pages])
         if self.prefill_policy != "auto":
             args.extend(["--prefill-policy", self.prefill_policy])
         if self.snapshot_codec != "raw":
@@ -542,6 +571,8 @@ class NexusSession:
             on_token=on_token if stream else None,
         )
         seconds = r["elapsed_ms"] / 1000
+        from .runtimes.local_llm import LocalLLMReply
+
         return LocalLLMReply(
             text=r["output"],
             prompt_tokens=r["input_tokens"],

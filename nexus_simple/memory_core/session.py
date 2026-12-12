@@ -5,8 +5,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from nexus_simple.memory_core.store import FactStore, Fact, normalize, CapacityError, ConflictError
 from nexus_simple.memory_core.language import Proposal,canonical,unsafe_write,relation_id,relation_score,terms,contains,entity_terms
-from nexus_simple.memory_core.neural import NeuralRouter,DEFAULT
+from nexus_simple.memory_core.router_defaults import DEFAULT
 from nexus_simple.memory_core.patterns import controlled_pattern
+
+def __getattr__(name):
+    if name == "NeuralRouter":
+        from .neural import NeuralRouter
+
+        return NeuralRouter
+    raise AttributeError(name)
+
 
 @dataclass(frozen=True,slots=True)
 class Result:
@@ -19,7 +27,12 @@ class Session:
     def __init__(self,store=None,*,checkpoint=DEFAULT,namespace='default',router=True,scan_limit=4096,auto_neural_threshold=.90):
         if not 1<=scan_limit<=100000:raise ValueError('scan_limit')
         self.store=FactStore() if store is None else store;self._owns=store is None;self.namespace=namespace
-        self.router=NeuralRouter(checkpoint) if router else None;self.scan_limit=scan_limit
+        self.router = None
+        if router:
+            from .neural import NeuralRouter
+
+            self.router = NeuralRouter(checkpoint)
+        self.scan_limit = scan_limit
         if not .5<=auto_neural_threshold<=1:raise ValueError('auto_neural_threshold')
         self.auto_neural_threshold=auto_neural_threshold
     def propose(self,text):

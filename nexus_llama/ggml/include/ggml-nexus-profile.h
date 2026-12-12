@@ -47,6 +47,11 @@ typedef struct {
     uint64_t pair_dot_rows, pair_avoided_input_bytes;
 } nx_dag_stats_v1;
 typedef void (*nx_cpu_dag_fn_v1)(struct ggml_threadpool *, nx_dag_stats_v1 *);
+// Lane zero resolves every selected expert of one routed product; the
+// returned table (or NULL on failure) lives through the graph node barrier.
+// Attach only on a private, idle weight-only CPU pool.
+typedef const uint8_t * const * (*nx_expert_lookup_v1)(void *, const struct ggml_tensor *, const struct ggml_tensor *);
+typedef int (*nx_cpu_views_fn_v1)(struct ggml_threadpool *, nx_expert_lookup_v1, void *);
 typedef int (*nx_cpu_weight_fn_v1)(struct ggml_threadpool *, int mode, nx_weight_stats_v1 *);
 typedef int64_t (*nx_cpu_fp_fn_v1)(struct ggml_threadpool *, int mode);
 typedef void (*nx_cpu_trace_fn_v1)(struct ggml_threadpool *, nx_decode_trace_v1 *);

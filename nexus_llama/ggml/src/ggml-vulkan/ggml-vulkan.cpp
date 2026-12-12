@@ -1,4 +1,5 @@
 #include "ggml-vulkan-common.h"
+#include "nexus-staging.hpp"
 #include <ggml-nexus-pick.hpp>
 
 #define GGML_COMMON_DECL_CPP
@@ -15643,6 +15644,14 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
     bool ret = ggml_vk_buffer_write_2d_async(cpy_ctx, buf, dst_offset, data, stride_data, stride_tensor, size, n_copies);
 
     if (!ret) {
+        // A pinned transfer returned above. This fallback already waits
+        // synchronously; run the unchanged small-copy path for each slice.
+        if (ctx->device->nexus && nxvk::split_staging(nxvk::staging_window(ctx->device->nexus->policy),
+                size, n_copies, stride_tensor, stride_data,
+                [&](size_t t, size_t h, size_t w, size_t n, size_t st, size_t sh) {
+                    ggml_backend_vk_set_tensor_2d_async(backend, tensor, static_cast<const uint8_t *>(data) + h,
+                        offset + t, w, n, st, sh);
+                })) return;
         const size_t staging_size = size * n_copies;
         ggml_vk_ensure_sync_staging_buffer(ctx, staging_size);
         ggml_vk_sync_buffers(nullptr, cpy_ctx);
@@ -15699,6 +15708,14 @@ static void ggml_backend_vk_get_tensor_2d_async(ggml_backend_t backend, const gg
     bool ret = ggml_vk_buffer_read_2d_async(compute_ctx, buf, src_offset, data, stride_tensor, stride_data, size, n_copies);
 
     if (!ret) {
+        // A pinned transfer returned above. This fallback already waits
+        // synchronously; run the unchanged small-copy path for each slice.
+        if (ctx->device->nexus && nxvk::split_staging(nxvk::staging_window(ctx->device->nexus->policy),
+                size, n_copies, stride_tensor, stride_data,
+                [&](size_t t, size_t h, size_t w, size_t n, size_t st, size_t sh) {
+                    ggml_backend_vk_get_tensor_2d_async(backend, tensor, static_cast<uint8_t *>(data) + h,
+                        offset + t, w, n, st, sh);
+                })) return;
         const size_t staging_size = size * n_copies;
         ggml_vk_ensure_sync_staging_buffer(ctx, staging_size);
         ggml_vk_sync_buffers(nullptr, compute_ctx);

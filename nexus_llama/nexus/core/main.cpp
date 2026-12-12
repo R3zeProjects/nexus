@@ -3,12 +3,14 @@
 #include "qwen4-chat.hpp"
 #include "greedy.hpp"
 #include <ggml-nexus-profile.h>
+#include <ggml-nexus-kv.h>
 #include "verify-window.hpp"
 #include "transport.hpp"
 #include <llama.h>
 #include "llama-ext.h"
 #ifndef NEXUS_REFERENCE
 #include "dispatch.hpp"
+#include "expert-window.hpp"
 #endif
 #ifdef NEXUS_REFERENCE
 #include "llama-model.h"
@@ -99,6 +101,16 @@ public:
             factor(pool,factor_stats.get());
         }
     }
+#ifndef NEXUS_REFERENCE
+    void configure_views(ExpertWindow * windows) {
+        auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!dev || !pool) throw std::runtime_error("expert_window_pool_missing");
+        auto reg=ggml_backend_dev_backend_reg(dev);
+        const auto fn=reinterpret_cast<nx_cpu_views_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_views_v1"));
+        if (!fn || fn(pool,ExpertWindow::lookup,windows)!=0)
+            throw std::runtime_error("expert_window_backend_unavailable");
+    }
+#endif
     JSON weight_usage() const {
         if (!weight_stats) return nullptr;
         uint64_t fast=0,slow=0,fast_id=0,slow_id=0,expanded=0,shared_cols=0;
@@ -200,6 +212,9 @@ class Engine {
     Config & config;
     ggml_backend_dev_t device_list[2] = {nullptr, nullptr};
     Model model{nullptr, llama_model_free};
+#ifndef NEXUS_REFERENCE
+    std::unique_ptr<ExpertWindow> windows;
+#endif
     WorkerPool workers;
     Context ctx{nullptr, llama_free};
     Batch batch{nullptr, llama_batch_ext_free};
@@ -227,6 +242,8 @@ class Engine {
     }
     Tokens active;
     std::string space;
+    ggml_nexus_kv_pages_v1 kv_pages{};
+    double model_load_ms = 0, context_init_ms = 0;
     bool can_trim = false;
     bool eos = false;
     uint64_t calls = 0, hits = 0;
@@ -294,7 +311,13 @@ class Engine {
         for (int j=every_output ? 0 : n-1;j<n;++j) {
             if (!llama_batch_ext_set_output_logits(batch.get(),j,true)) throw std::runtime_error("logit_request");
         }
+#ifndef NEXUS_REFERENCE
+        if (windows) windows->clear_error();
+#endif
         const int rc = llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get());
+#ifndef NEXUS_REFERENCE
+        if (rc && windows && windows->last_error()) throw std::runtime_error(windows->last_error());
+#endif
         if (!rc && config.sync_chunk) llama_synchronize(ctx.get());
         limits.control();
         if (rc) throw std::runtime_error(rc == 1 ? "kv_capacity" : "decode_failed:" + std::to_string(rc));
@@ -622,10 +645,14 @@ public:
         mp.progress_callback = Limits::progress;
         mp.progress_callback_user_data = &limits;
 #ifndef NEXUS_REFERENCE
+        if (config.map_policy=="demand") mp.load_mode=config.expert_window_mib ?
+            LLAMA_LOAD_MODE_MMAP_VIEWS : LLAMA_LOAD_MODE_MMAP_DEMAND;
         mp.nexus_vram_mib = limits.actual_mib - config.experts_mib;
         mp.nexus_split_experts = config.expert_split;
 #endif
+        const auto model_start=Clock::now();
         model.reset(llama_model_load_from_file(cfg.model.c_str(), mp));
+        model_load_ms=ms(model_start);
         if (!model) {
             if (!limits.failure.empty()) throw std::runtime_error(limits.failure);
             throw std::runtime_error(limits.vk_rejected() ? "model_load_failed:vk_budget" : "model_load_failed");
@@ -659,10 +686,28 @@ public:
         cp.moe_cache_size = cfg.experts_mib * MiB;
         cp.moe_cache_cpu_share = cfg.cpu_share / 100.0f;
         cp.offload_kqv = cp.op_offload = limits.device != nullptr;
-        ctx.reset(llama_init_from_model(model.get(), cp));
+        const auto context_start=Clock::now();
+        {
+#ifndef NEXUS_REFERENCE
+            kv_pages.minimum_bytes=4*MiB;
+            kv_pages.require_demand=cfg.kv_pages=="demand";
+            const bool scoped=cfg.weight_only!="off" && cfg.kv_pages!="eager" && !limits.device;
+            nexus_kv_scope_guard guard(scoped?&kv_pages:nullptr);
+#endif
+            ctx.reset(llama_init_from_model(model.get(), cp));
+        }
+        context_init_ms=ms(context_start);
+        if (cfg.kv_pages=="demand" && (!kv_pages.mapped_bytes || kv_pages.fallback_bytes))
+            throw std::runtime_error("kv_demand_unavailable");
         if (!ctx) throw std::runtime_error(limits.vk_rejected() ? "context_load_failed:vk_budget" : "context_load_failed");
         if (cfg.persistent_pool) workers.bind(ctx.get(),cfg.threads,cfg.thread_batch,cfg.cpu_stripes=="on" || cfg.cpu_stripes=="adaptive",cfg.profile_cpu);
         workers.configure_weights(cfg.weight_only);
+#ifndef NEXUS_REFERENCE
+        if (cfg.expert_window_mib) {
+            windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),cfg.expert_window_mib*MiB);
+            workers.configure_views(windows.get());
+        }
+#endif
         workers.configure_float(cfg.fp_lane);
         if (cfg.profile_cpu && !workers.profiling()) throw std::runtime_error("cpu_profile_not_available");
         if ((cfg.cpu_stripes=="on" || cfg.cpu_stripes=="adaptive") && !workers.striped()) throw std::runtime_error("cpu_stripes_not_available");
@@ -728,6 +773,12 @@ public:
         const bool qwen4_text_v1 = tmpl && qwen4exp_arch(model.get()) && qwen4_text_template(tmpl);
         return {{"event","ready"},{"weight_only",config.weight_only},{"float_only",config.float_only},{"fp_lane",config.fp_lane},{"persistent_pool",workers.active()},{"cpu_stripes",workers.striped()},{"cpu_transport",config.cpu_stripes},{"profile_cpu",workers.profiling()},{"product",product},{"version",1},{"reuse",config.reuse},
                 {"qwen4_text_v1",qwen4_text_v1},
+                {"model_load_ms",model_load_ms},{"context_init_ms",context_init_ms},
+                {"kv_pages",{{"requested",config.kv_pages},{"mapped_bytes",kv_pages.mapped_bytes},
+                             {"mapped_buffers",kv_pages.mapped_buffers},{"fallback_bytes",kv_pages.fallback_bytes},
+                             {"no_hugepage_buffers",kv_pages.no_hugepage_buffers},
+                             {"scope","ordinary CPU attention KV capacity, not resident memory"}}},
+                {"map_policy",config.map_policy=="auto"?"legacy":config.map_policy},{"expert_window_mib",config.expert_window_mib},
                 {"prefill_policy",config.prefill_policy},{"snapshot_codec",config.snapshot_codec},{"checkpoint_decode",config.checkpoint_decode},
                 {"vulkan",limits.vk_status()},{"sync_chunk",config.sync_chunk},
                 {"backend",limits.device ? JSON(ggml_backend_reg_name(ggml_backend_dev_backend_reg(limits.device))) : JSON("CPU")},
@@ -772,6 +823,7 @@ public:
                 result = {{"event","status"},{"vulkan",limits.vk_status()},{"weight_usage",workers.weight_usage()},{"cpu_stripe_calls",workers.stripe_calls()},{"fp_lane_calls",workers.fp_calls()},{"cpu_profile",workers.stats()}};
 #ifndef NEXUS_REFERENCE
                 if (config.weight_only!="off" || config.float_only) result["observed_cache"]=observed_cache();
+                if (windows) result["expert_views"]=windows->status();
                 result["graph_top1_rows"]=llama_nexus_top1_rows(ctx.get(),false);
                 result["graph_top1_gpu_rows"]=llama_nexus_top1_rows(ctx.get(),true);
 #endif
@@ -893,8 +945,11 @@ int run(int argc, char ** argv) {
 #ifndef NEXUS_REFERENCE
             "  --auto | --variant auto|manual|generic|qwen|qwen4|llama|gpt|gemma|phi|moe|state\n"
             "  --list-variants | --model FILE --diagnose [--variant NAME] | --persistent-pool\n"
+            "  --map-policy auto|legacy|demand (demand skips bulk GGUF prefetch)\n"
+            "  --expert-window-mib N (bounded CPU expert views, not total working set; --keep-weights)\n"
             "  --profile-cpu (diagnostics only; not for speed claims)\n"
             "  --keep-weights (original GGUF, F32 activations/KV, CPU only)\n"
+            "  --kv-pages auto|demand|eager (CPU attention KV, requires --keep-weights for demand)\n"
             "  --weight-only off|reference|fused (fused = --keep-weights)\n"
             "  --float-only --k-cache f32 --v-cache f32  (reject integer/converted weight profiles)\n"
             "  --fp-lane auto|stock|fused|prefetch (F16 weights x F32 activation, F32 sum)\n"

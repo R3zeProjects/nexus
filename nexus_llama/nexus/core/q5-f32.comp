@@ -7,6 +7,9 @@ layout(set=0,binding=0,std430) buffer Data { uint bits[]; };
 layout(push_constant) uniform Layout {
     uint cols, rows, width, activation, row_id, result, decoded;
 } cfg;
+// Fail closed if a pre-window shader is accidentally supplied to the probe.
+// The host verifies this specialization ID before binding a shorter buffer.
+layout(constant_id=724) const bool nx_verify_expanded=true;
 shared float lane[64];
 
 uint byte_at(uint first_word,uint offset) {
@@ -41,7 +44,7 @@ void main() {
     precise float sum=0.0;
     for (uint k=x;k<cfg.width;k+=64u) {
         precise float w=expand_weight(selected,k);
-        if (column==0u) bits[cfg.decoded+slot*cfg.width+k]=floatBitsToUint(w);
+        if (nx_verify_expanded && column==0u) bits[cfg.decoded+slot*cfg.width+k]=floatBitsToUint(w);
         precise float activation=uintBitsToFloat(bits[cfg.activation+column*cfg.width+k]);
 #ifdef NX_FP64_INTERMEDIATE
         // Diagnostic control only. Keep the product exact in binary64;

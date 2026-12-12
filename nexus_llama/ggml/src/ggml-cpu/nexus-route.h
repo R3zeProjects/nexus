@@ -132,7 +132,8 @@ NX_FACTOR_FN void nx_dag_execute(const struct ggml_compute_params * p, struct gg
             for(int j=0;j<count;++j) memset(out[j],0,(size_t)(end-first)*sizeof(float));
             continue;
         }
-        const uint8_t * src=(const uint8_t *)w->data+e*w->nb[2]+first*w->nb[1];
+        const uint8_t * base=tp->nexus_views?tp->nexus_views[e]:(const uint8_t *)w->data+e*w->nb[2];
+        const uint8_t * src=base+first*w->nb[1];
         const int height=(int)(end-first);
         if(count==1) {
             for (int r=0;r<height;++r) {

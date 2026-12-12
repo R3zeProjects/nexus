@@ -104,6 +104,14 @@ int main() {
     auto supported=strict;
     CHECK(nx::dispatch::apply(supported,stored,{dev})["weight_only"]=="fused");
     CHECK(supported.cpu_stripes=="off" && !supported.repack);
+    CHECK(supported.map_policy=="demand");
+    auto legacy=strict; legacy.map_policy="legacy";
+    CHECK(nx::dispatch::apply(legacy,stored,{dev})["map_policy"]=="legacy");
+    legacy.expert_window_mib=128;
+    CHECK(rejects([&]{nx::dispatch::apply(legacy,stored,{dev});}));
+    auto views=strict; views.expert_window_mib=512;
+    CHECK(nx::dispatch::apply(views,stored,{dev})["expert_window_mib"]==512 && views.map_policy=="demand");
+    CHECK(rejects([&]{nx::dispatch::apply(views,f,{dev});}));
     auto portable=strict;dev.weight_mode=1;
     CHECK(nx::dispatch::apply(portable,stored,{dev})["weight_only"]=="reference");
     auto unsupported=stored;unsupported.histogram["q3_K"]=1;

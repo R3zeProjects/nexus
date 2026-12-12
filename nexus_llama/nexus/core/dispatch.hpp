@@ -334,11 +334,22 @@ inline JSON apply(Config & c,const Model & m,const std::vector<Device> & availab
         c.repack=false;
         notes.push_back("prefer_dense_trunk_before_routed_packs");
     }
+    if (c.expert_window_mib && (!m.experts || !m.used || m.experts>4096 || c.weight_only=="off" ||
+            selected.gpu || c.map_policy=="legacy"))
+        throw std::invalid_argument("expert_window_requires_strict_cpu_moe");
+    if (c.map_policy=="auto") {
+        const bool demand=c.weight_only!="off" && (c.expert_window_mib || m.arch=="qwen4exp" ||
+            (m.experts && m.bytes>=4096*MiB) || (c.working_mib && m.bytes>c.working_mib*MiB));
+        c.map_policy=demand?"demand":"legacy";
+    }
+    if (c.map_policy=="demand") notes.push_back("skip_whole_mapping_prefetch");
+    if (c.expert_window_mib) notes.push_back("bound_selected_expert_views_not_os_cache");
     if (m.experts) notes.push_back("routed_model_keep_expert_cache_explicit");
     if (rule.plan==Plan::local_gpt && !m.chat) notes.push_back("raw_prompt_no_chat_template");
     if (m.stateful() && !c.draft) notes.push_back("no_speculative_state_slots");
     if (!m.complete) notes.push_back("metadata_only_incomplete_payload");
     return {{"requested",c.variant},{"variant",rule.name},{"architecture",m.arch},
+        {"map_policy",c.map_policy},{"expert_window_mib",c.expert_window_mib},
         {"weight_only",c.weight_only},{"activation_policy",c.weight_only!="off"?"f32_weight_dot":"backend_default"},
         {"k_cache",c.k_cache},{"v_cache",c.v_cache},{"float_only",c.float_only},{"fp_lane",c.fp_lane},{"fp_rows_per_tile",cpu.fp_rows},
         {"cpu_kernel_build",cpu.isa},{"cpu_features",cpu.features},{"eligible_matvec_tensors",candidate_count},{"backend",selected.backend},{"device",selected.name},{"gpu_mib",c.gpu_mib},

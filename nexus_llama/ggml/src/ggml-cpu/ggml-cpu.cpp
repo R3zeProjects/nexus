@@ -778,6 +778,7 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     if (strcmp(name,"ggml_nexus_cpu_kernel_v1")==0) return (void *)ggml_nexus_cpu_kernel_v1;
     if (strcmp(name,"ggml_nexus_factor_v1")==0) return (void *)ggml_nexus_factor_v1;
     if (strcmp(name,"ggml_nexus_dag_v1")==0) return (void *)ggml_nexus_dag_v1;
+    if (strcmp(name,"ggml_nexus_views_v1")==0) return (void *)ggml_nexus_views_v1;
     if (strcmp(name,"ggml_nexus_weight_only_v1")==0) return (void *)ggml_nexus_weight_only_v1;
     if (strcmp(name,"ggml_nexus_cpu_fp_v1")==0) return (void *)ggml_nexus_cpu_fp_v1;
     if (strcmp(name,"ggml_nexus_cpu_trace_v1")==0) return (void *)ggml_nexus_cpu_trace_v1;

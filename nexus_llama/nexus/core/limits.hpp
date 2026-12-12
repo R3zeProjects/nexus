@@ -27,9 +27,12 @@ inline double ms(Clock::time_point start) {
 
 struct Config {
     std::string variant = "manual", cpu_stripes = "auto";
+    std::string map_policy = "auto";
+    int expert_window_mib = 0;
     bool profile_cpu = false, float_only = false;
     std::string fp_lane = "auto";
     std::string weight_only = "off";
+    std::string kv_pages = "auto";
     bool diagnose = false, threads_explicit = false, persistent_pool = false;
     std::string model, cancel, device, vk_memory = "auto", vk_queue = "auto";
     int vk_local_mib = 0, vk_host_mib = 0, vk_nodes = 0;
@@ -79,7 +82,10 @@ inline Config parse(int argc, char ** argv) {
         if (++i >= argc) throw std::invalid_argument("missing_option_value");
         const std::string value = argv[i];
         if (flag == "--model") c.model = value;
+        else if (flag == "--map-policy") c.map_policy=value;
+        else if (flag == "--expert-window-mib") c.expert_window_mib=number(value,0,1048576);
         else if (flag == "--weight-only") c.weight_only=value;
+        else if (flag == "--kv-pages") c.kv_pages=value;
         else if (flag == "--fp-lane") c.fp_lane=value;
         else if (flag == "--cpu-stripes") c.cpu_stripes=value;
         else if (flag == "--variant") c.variant=value;
@@ -118,6 +124,10 @@ inline Config parse(int argc, char ** argv) {
     if (c.model.empty() || !std::filesystem::is_regular_file(std::filesystem::u8path(c.model))) {
         throw std::invalid_argument("model_not_found");
     }
+    if (c.kv_pages!="auto" && c.kv_pages!="demand" && c.kv_pages!="eager")
+        throw std::invalid_argument("invalid_kv_page_policy");
+    if (c.kv_pages=="demand" && c.weight_only=="off")
+        throw std::invalid_argument("kv_demand_requires_keep_weights");
     if (c.cpu_stripes!="auto" && c.cpu_stripes!="on" && c.cpu_stripes!="off" && c.cpu_stripes!="adaptive")
         throw std::invalid_argument("invalid_stripe_policy");
     if (c.cpu_stripes=="adaptive" && (c.gpu_mib || c.draft))
@@ -140,6 +150,11 @@ inline Config parse(int argc, char ** argv) {
     if (c.cpu_share && !c.experts_mib) throw std::invalid_argument("cpu_share_requires_expert_cache");
     if (c.fp_lane!="auto" && c.fp_lane!="stock" && c.fp_lane!="fused" && c.fp_lane!="prefetch")
         throw std::invalid_argument("invalid_float_lane");
+    if (c.map_policy!="auto" && c.map_policy!="legacy" && c.map_policy!="demand")
+        throw std::invalid_argument("invalid_map_policy");
+    if (c.expert_window_mib && (c.weight_only=="off" || c.map_policy=="legacy" ||
+        (c.working_mib && c.expert_window_mib>=c.working_mib)))
+        throw std::invalid_argument("expert_window_requires_strict_demand_and_headroom");
     if (c.weight_only!="off" && c.weight_only!="reference" && c.weight_only!="fused")
         throw std::invalid_argument("invalid_weight_only_mode");
     if (c.weight_only!="off") {
@@ -160,6 +175,7 @@ inline Config parse(int argc, char ** argv) {
         if (t != "f32" && t != "f16" && t != "q8_0" && t != "q4_0") throw std::invalid_argument("invalid_kv_type");
     }
 #ifdef NEXUS_REFERENCE
+    if (c.map_policy!="auto") throw std::invalid_argument("reference_has_no_map_policy");
     if (c.weight_only!="off") throw std::invalid_argument("reference_has_no_weight_only_policy");
     if (c.float_only || (c.fp_lane!="auto" && c.fp_lane!="stock"))
         throw std::invalid_argument("reference_has_no_float_policy");

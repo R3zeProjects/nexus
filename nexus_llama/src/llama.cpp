@@ -55,6 +55,8 @@ const char * llama_load_mode_name(enum llama_load_mode load_mode) {
             return "none";
         case LLAMA_LOAD_MODE_MMAP:
             return "mmap";
+        case LLAMA_LOAD_MODE_MMAP_DEMAND: return "mmap+demand";
+        case LLAMA_LOAD_MODE_MMAP_VIEWS:  return "mmap+views";
         case LLAMA_LOAD_MODE_MLOCK:
             return "mlock";
         case LLAMA_LOAD_MODE_MMAP_MLOCK:
@@ -69,6 +71,8 @@ enum llama_load_mode llama_load_mode_from_str(const char * str) {
     if (std::strcmp(str, "auto")       == 0) { return LLAMA_LOAD_MODE_AUTO;       }
     if (std::strcmp(str, "none")       == 0) { return LLAMA_LOAD_MODE_NONE;       }
     if (std::strcmp(str, "mmap")       == 0) { return LLAMA_LOAD_MODE_MMAP;       }
+    if (std::strcmp(str, "mmap+demand") == 0) { return LLAMA_LOAD_MODE_MMAP_DEMAND; }
+    if (std::strcmp(str, "mmap+views")  == 0) { return LLAMA_LOAD_MODE_MMAP_VIEWS; }
     if (std::strcmp(str, "mlock")      == 0) { return LLAMA_LOAD_MODE_MLOCK;      }
     if (std::strcmp(str, "mmap+mlock") == 0) { return LLAMA_LOAD_MODE_MMAP_MLOCK; }
     if (std::strcmp(str, "dio")        == 0) { return LLAMA_LOAD_MODE_DIRECT_IO;  }

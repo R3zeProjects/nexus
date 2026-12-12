@@ -706,6 +706,7 @@ static llama_mmap::ranges ranges_complement(llama_mmap::ranges ranges, size_t li
 struct llama_mmap::impl {
 #ifdef _POSIX_MAPPED_FILES
     std::vector<std::pair<size_t, size_t>> mapped_fragments;
+    int view_fd = -1;
 
     impl(struct llama_file * file, size_t prefetch, bool numa, const llama_mmap::ranges & lazy_ranges) {
         size = file->size();
@@ -805,6 +806,7 @@ struct llama_mmap::impl {
     }
 
     ~impl() {
+        if (view_fd >= 0) close(view_fd);
         for (const auto & frag : mapped_fragments) {
             if (munmap((char *) addr + frag.first, frag.second - frag.first)) {
                 LLAMA_LOG_WARN("warning: munmap failed: %s\n", strerror(errno));
@@ -907,6 +909,25 @@ struct llama_mmap::impl {
 llama_mmap::llama_mmap(struct llama_file * file, size_t prefetch, bool numa,
         const ranges & lazy_ranges) : pimpl(std::make_unique<impl>(file, prefetch, numa, lazy_ranges)) {}
 llama_mmap::~llama_mmap() = default;
+
+void llama_mmap::retain_view_source(const llama_file & file) {
+#if defined(_POSIX_MAPPED_FILES) && defined(F_DUPFD_CLOEXEC)
+    if (pimpl->view_fd < 0) pimpl->view_fd = fcntl(file.file_id(), F_DUPFD_CLOEXEC, 0);
+#else
+    GGML_UNUSED(file); // Windows already owns a PAGE_READONLY section.
+#endif
+    if (view_handle() == -1) throw std::runtime_error("expert_view_source_unavailable");
+}
+
+intptr_t llama_mmap::view_handle() const {
+#if defined(_POSIX_MAPPED_FILES)
+    return pimpl->view_fd;
+#elif defined(_WIN32)
+    return pimpl->hMapping ? reinterpret_cast<intptr_t>(pimpl->hMapping) : -1;
+#else
+    return -1;
+#endif
+}
 
 size_t llama_mmap::size() const { return pimpl->size; }
 void * llama_mmap::addr() const { return pimpl->addr; }

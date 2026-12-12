@@ -18,7 +18,7 @@ static bool nx_weight_supported(enum ggml_type t) {
 }
 // Refuse a new graph rather than falling through to a Q8 conversion or
 // silently dispatching packed weights through an extra CPU buffer.
-static bool nx_weight_graph_ok(const struct ggml_cgraph * g, uint64_t * dense, uint64_t * routed) {
+static bool nx_weight_graph_ok(const struct ggml_cgraph * g, uint64_t * dense, uint64_t * routed, bool views) {
     for (int i=0;i<g->n_nodes;i++) {
         const struct ggml_tensor * t=g->nodes[i];
         // Earlier prefill microbatches can have no requested logits;
@@ -29,7 +29,10 @@ static bool nx_weight_graph_ok(const struct ggml_cgraph * g, uint64_t * dense, u
         const bool id=t->op==GGML_OP_MUL_MAT_ID;
         if (!id && t->op!=GGML_OP_MUL_MAT) continue;
         if (!w || !x || nx_weight_is_encoded(x->type)) return false;
-        if (!nx_weight_is_encoded(w->type)) continue;
+        if (!nx_weight_is_encoded(w->type)) {
+            if (id && views) return false; // never bypass the explicitly bounded path
+            continue;
+        }
         if (id) ++*routed; else ++*dense;
         if (!nx_weight_supported(w->type) || !ggml_get_type_traits(w->type)->to_float ||
             w->ne[0]<=0 || w->ne[0]>NX_WEIGHT_MAX_K || w->ne[0]!=x->ne[0] ||
@@ -475,10 +478,17 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
         if (!routed && tp->nexus_factors)
             nx_factor_dense(tp->nexus_factors,w->type,n,w->ne[1],slices,cols);
 #endif
-        if (routed) ++tp->nexus_weight_stats->routed;
+        if (routed) {
+            ++tp->nexus_weight_stats->routed;
+            if (tp->nexus_view_lookup) {
+                tp->nexus_views=tp->nexus_view_lookup(tp->nexus_view_context,w,ids);
+                if (!tp->nexus_views) atomic_store_explicit(&tp->nexus_route_error,1,memory_order_relaxed);
+            }
+        }
         atomic_store_explicit(&tp->current_chunk,p->nth,memory_order_relaxed);
     }
     if (p->nth>1) ggml_barrier(tp);
+    if (routed && tp->nexus_view_lookup && !tp->nexus_views) return;
 #if defined(NX_WEIGHT_SIMD)
     if (plan && plan->jobs) {
         nx_dag_execute(p,t,plan,scratch);
@@ -501,7 +511,7 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
                 memset((float *)op+first,0,(size_t)(end-first)*sizeof(float));
                 continue;
             }
-            wp+=(size_t)id*w->nb[2];
+            wp=tp->nexus_views?tp->nexus_views[id]:wp+(size_t)id*w->nb[2];
             xp+=(k%x->ne[1])*x->nb[1]+token*x->nb[2];
         } else {
             const int64_t h=group%x->ne[2], batch=group/x->ne[2];

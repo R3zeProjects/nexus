@@ -59,6 +59,10 @@ struct llama_mmap {
 
     void unmap_fragment(size_t first, size_t last);
 
+    // Keep an OS handle to the actual mapping source, never reopen a path.
+    void retain_view_source(const llama_file & file);
+    intptr_t view_handle() const;
+
     static const bool SUPPORTED;
 
 private:

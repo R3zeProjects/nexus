@@ -1,4 +1,5 @@
 #include "llama-memory.h"
+#include <ggml-nexus-kv.h>
 
 #include "llama-ext.h"
 #include "llama-io.h"
@@ -86,11 +87,18 @@ ggml_backend_buffer_ptr llama_memory_bufs::alloc_buf(ggml_context * ctx, ggml_ba
     return buf;
 }
 
-ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_backend_buffer_type_t buft, const char * name) {
-    ggml_backend_buffer_ptr buf = alloc_buf(ctx.get(), buft, no_alloc, name);
-
-    // initialize the buffer to avoid NaNs in the padding
-    ggml_backend_buffer_clear(buf.get(), 0);
+ggml_backend_buffer_t llama_memory_bufs::emplace(ggml_context_ptr ctx, ggml_backend_buffer_type_t buft, const char * name,
+                                                 bool cpu_attention_kv) {
+    ggml_backend_buffer_ptr buf;
+    if (cpu_attention_kv && !no_alloc && buft == ggml_backend_cpu_buffer_type() && ggml_nexus_kv_active()) {
+        // Fresh zero pages on the strict Nexus path. The guarded allocator
+        // also clears any conventional fallback, including all padding.
+        buf.reset(ggml_nexus_alloc_zeroed_cpu_kv(ctx.get()));
+        if (!buf) throw std::runtime_error(std::string("failed to allocate zeroed CPU buffer for ") + name);
+    } else {
+        buf = alloc_buf(ctx.get(), buft, no_alloc, name);
+        ggml_backend_buffer_clear(buf.get(), 0);
+    }
 
     bufs.emplace_back(std::move(ctx), std::move(buf));
 

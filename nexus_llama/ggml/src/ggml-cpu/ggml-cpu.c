@@ -516,6 +516,9 @@ struct ggml_threadpool {
     int nexus_weights;
     atomic_int nexus_route_error;
     nx_weight_stats_v1 * nexus_weight_stats;
+    nx_expert_lookup_v1 nexus_view_lookup;
+    void * nexus_view_context;
+    const uint8_t * const * nexus_views;
     nx_dag_stats_v1 * nexus_dag;
     nx_factor_stats_v1 * nexus_factors;
     bool         nexus_stripes;
@@ -2048,6 +2051,13 @@ void ggml_nexus_factor_v1(struct ggml_threadpool * pool, nx_factor_stats_v1 * st
 void ggml_nexus_dag_v1(struct ggml_threadpool * pool, nx_dag_stats_v1 * stats) {
     if (pool && pool->nexus_weights==2) pool->nexus_dag=stats;
 }
+int ggml_nexus_views_v1(struct ggml_threadpool * pool, nx_expert_lookup_v1 fn, void * context) {
+    if (!pool || !pool->nexus_weights || (fn && !context)) return -1;
+    pool->nexus_view_lookup=fn;
+    pool->nexus_view_context=context;
+    pool->nexus_views=NULL;
+    return 0;
+}
 int ggml_nexus_weight_only_v1(struct ggml_threadpool * pool, int mode, nx_weight_stats_v1 * stats) {
     if (!pool) {
 #if defined(NX_WEIGHT_SIMD)
@@ -2059,6 +2069,9 @@ int ggml_nexus_weight_only_v1(struct ggml_threadpool * pool, int mode, nx_weight
     if (mode<0 || mode>2 || (mode && (!stats || pool->n_threads>NX_TRACE_THREADS))) return -1;
     pool->nexus_factors=NULL;
     pool->nexus_dag=NULL;
+    pool->nexus_view_lookup=NULL;
+    pool->nexus_view_context=NULL;
+    pool->nexus_views=NULL;
     pool->nexus_weight_stats=stats;
     pool->nexus_weights=mode;
     return mode;
@@ -2075,6 +2088,8 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         (tensor->op==GGML_OP_MUL_MAT || tensor->op==GGML_OP_MUL_MAT_ID) &&
         nx_weight_is_encoded(tensor->src[0]->type)) {
         nx_weight_product(params,tensor);
+        if (tensor->op==GGML_OP_MUL_MAT_ID && params->threadpool->nexus_view_lookup &&
+                !params->threadpool->nexus_views) return;
         if (tensor->op==GGML_OP_MUL_MAT) ggml_compute_forward_mul_mat_scale(params,tensor);
         else ggml_compute_forward_mul_mat_id_scale(params,tensor);
         return;
@@ -3511,7 +3526,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             ggml_compute_forward(&params, node);
         }
 
-        if (state->ith == 0 && cplan->abort_callback &&
+        if (state->ith == 0 && tp->nexus_view_lookup && node->op==GGML_OP_MUL_MAT_ID &&
+                atomic_load_explicit(&tp->nexus_route_error,memory_order_relaxed)) {
+            atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+            tp->ec = GGML_STATUS_FAILED;
+        } else if (state->ith == 0 && cplan->abort_callback &&
                 cplan->abort_callback(cplan->abort_callback_data)) {
             atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
             tp->ec    = GGML_STATUS_ABORTED;
@@ -3731,6 +3750,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
         threadpool->nexus_fp_calls   = 0;
         threadpool->nexus_weights   = 0;
         threadpool->nexus_weight_stats = NULL;
+        threadpool->nexus_view_lookup = NULL;
+        threadpool->nexus_view_context = NULL;
+        threadpool->nexus_views = NULL;
         atomic_store_explicit(&threadpool->nexus_route_error,0,memory_order_relaxed);
         threadpool->nexus_stripes    = false;
         threadpool->nexus_stripe_calls = 0;
@@ -3807,7 +3829,7 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     uint64_t nx_calls_end=0, nx_routed_end=0;
     if (threadpool && threadpool->nexus_weights) {
         uint64_t dense=0, routed=0;
-        if (n_threads>NX_TRACE_THREADS || !nx_weight_graph_ok(cgraph,&dense,&routed)) return GGML_STATUS_FAILED;
+        if (n_threads>NX_TRACE_THREADS || !nx_weight_graph_ok(cgraph,&dense,&routed,threadpool->nexus_view_lookup!=NULL)) return GGML_STATUS_FAILED;
         nx_weight_stats_v1 * stats=threadpool->nexus_weight_stats;
         stats->expected_dense+=dense;
         stats->expected_routed+=routed;

@@ -10,6 +10,8 @@ from functools import lru_cache
 import hashlib
 from pathlib import Path
 
+from .router_defaults import DEFAULT
+
 try:
     import torch
     from torch import nn
@@ -26,7 +28,6 @@ VOCAB = 4096
 RELATIONS = tuple(ALIASES)
 INTENTS = ("reject", "write", "read")
 ROLE = {"E": 1, "R": 2, "V": 3}
-DEFAULT = Path(__file__).resolve().parents[1] / "bpcn" / "weights" / "router_11.pt"
 
 
 @dataclass(frozen=True, slots=True)

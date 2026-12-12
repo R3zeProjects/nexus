@@ -10,6 +10,10 @@
 
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
+#include "ggml-nexus-kv.h"
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #include "ggml-alloc.h"
 #include "ggml-impl.h"
 
@@ -3109,6 +3113,105 @@ ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void) {
     };
 
     return &ggml_backend_cpu_buffer_type;
+}
+
+// Nexus: ordinary CPU attention KV only. Do not blanket-madvise malloc
+// pages: they may hold adjacent allocations. The mapping below owns every
+// page, including its rounded-up tail. Full virtual extent and Windows
+// commit are preserved. No MAP_NORESERVE, MEM_RESET or uninitialized data.
+static thread_local ggml_nexus_kv_pages_v1 * nx_kv_scope=nullptr;
+
+ggml_nexus_kv_pages_v1 * ggml_nexus_kv_scope(ggml_nexus_kv_pages_v1 * state) {
+    auto * previous=nx_kv_scope;
+    nx_kv_scope=state;
+    return previous;
+}
+bool ggml_nexus_kv_active(void) {
+    return nx_kv_scope!=nullptr;
+}
+static void nx_kv_release(void * p, size_t n) {
+#if defined(_WIN32)
+    GGML_UNUSED(n);
+    VirtualFree(p,0,MEM_RELEASE);
+#elif defined(__linux__)
+    munmap(p,n);
+#else
+    GGML_UNUSED(p); GGML_UNUSED(n);
+#endif
+}
+static void nx_kv_free(ggml_backend_buffer_t buffer) {
+    nx_kv_release(buffer->context,buffer->size);
+}
+static void nx_kv_clear(ggml_backend_buffer_t buffer, uint8_t value) {
+#if defined(__linux__) && defined(MADV_DONTNEED)
+    // Only on a private anonymous mapping owned by this exact buffer.
+    // After DONTNEED, Linux supplies zero-filled pages on subsequent access.
+    if (!value && madvise(buffer->context,buffer->size,MADV_DONTNEED)==0) return;
+#endif
+    // Later explicit clears, including every Windows clear, remain real
+    // clears. MEM_RESET does not guarantee zeros; do not decommit and risk
+    // losing the buffer if a recommit were to fail under memory pressure.
+    ggml_backend_cpu_buffer_clear(buffer,value);
+}
+static ggml_backend_buffer_t nx_kv_allocate(ggml_backend_buffer_type_t, size_t n) {
+    auto * state=nx_kv_scope;
+    GGML_ASSERT(state);
+    void * ptr=nullptr;
+    if (n>=state->minimum_bytes || state->require_demand) {
+#if defined(_WIN32)
+        ptr=VirtualAlloc(nullptr,n,MEM_RESERVE | MEM_COMMIT,PAGE_READWRITE);
+#elif defined(__linux__)
+        ptr=mmap(nullptr,n,PROT_READ | PROT_WRITE,MAP_PRIVATE | MAP_ANONYMOUS,-1,0);
+        if (ptr==MAP_FAILED) ptr=nullptr;
+#endif
+    }
+    const auto cpu=ggml_backend_cpu_buffer_type();
+    if (ptr && (uintptr_t)ptr%ggml_backend_buft_get_alignment(cpu)) {
+        nx_kv_release(ptr,n);
+        ptr=nullptr;
+    }
+    if (!ptr) {
+        if (state->require_demand) return nullptr;
+        auto * buffer=ggml_backend_buft_alloc_buffer(cpu,n);
+        if (buffer) {
+            ggml_backend_buffer_clear(buffer,0);
+            state->fallback_bytes+=n;
+        }
+        return buffer;
+    }
+    ggml_backend_buffer_i iface=ggml_backend_cpu_buffer_i;
+    iface.free_buffer=nx_kv_free;
+    iface.clear=nx_kv_clear;
+    // Keep the canonical CPU type for placement, accounting and scheduling.
+    ggml_backend_buffer_t buffer=nullptr;
+    try {
+        buffer=ggml_backend_buffer_init(cpu,iface,ptr,n);
+    } catch (...) {
+        nx_kv_release(ptr,n);
+        throw;
+    }
+    if (!buffer) {
+        nx_kv_release(ptr,n);
+        return nullptr;
+    }
+#if defined(__linux__) && defined(MADV_NOHUGEPAGE)
+    // A single short sequence can touch one sparse range per layer.
+    // Do not turn each new 4 KiB write into a 2 MiB physical allocation.
+    if (madvise(ptr,n,MADV_NOHUGEPAGE)==0) ++state->no_hugepage_buffers;
+#endif
+    state->mapped_bytes+=n;
+    ++state->mapped_buffers;
+    return buffer;
+}
+
+ggml_backend_buffer_t ggml_nexus_alloc_zeroed_cpu_kv(ggml_context * ctx) {
+    if (!nx_kv_scope) return nullptr;
+    // Reuse GGML's exact tensor, padding, alignment and view plan.
+    // This private allocator type is not retained by any returned buffer.
+    auto factory=*ggml_backend_cpu_buffer_type();
+    factory.iface.alloc_buffer=nx_kv_allocate;
+    factory.iface.alloc_buffer_n=nullptr;
+    return ggml_backend_alloc_ctx_tensors_from_buft(ctx,&factory);
 }
 
 static const char * ggml_backend_cpu_buffer_from_ptr_type_get_name(ggml_backend_buffer_type_t buft) {
