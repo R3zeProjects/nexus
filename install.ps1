@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    One-command Windows installer for Nexus AI v0.7.2 with automatic CPU ISA selection.
+    One-command Windows installer for Nexus AI v0.7.3 with automatic CPU ISA selection.
     Installs the unified Python package (nexus_simple + nexus_image + nexus_studio),
     probes host CPU capabilities (AVX-512 / AVX2 / AVX / SSE4.2), downloads the optimal
     prebuilt static nexus-engine binary, verifies SHA256, and hardware smoke-tests it
@@ -13,7 +13,7 @@
     .\install.ps1 -SkipEngine
 #>
 param(
-    [string]$Version = "v0.7.2",
+    [string]$Version = "v0.7.3",
     [ValidateSet("auto", "avx512", "avx2", "avx", "sse42")]
     [string]$Isa = "auto",
     [string]$Extras = "native,image,studio",

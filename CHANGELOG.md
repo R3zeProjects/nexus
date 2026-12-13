@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.3] - 2026-12-13
+
+### Added
+- **First-class Linux + Windows cross-platform releases:** added `install.sh` for Linux
+  (Ubuntu/Debian/Fedora/Arch), Linux x86_64 multi-ISA asset mapping
+  (`nexus-engine-linux-x86_64-{avx512,avx2,avx,sse42}`) with automatic `chmod 0o755` in
+  `nexus_simple/cpu_isa.py`, static `-DBUILD_SHARED_LIBS=OFF` builds in `start.py` across
+  both OSes, and automated cross-platform release workflow (`.github/workflows/release.yml`).
+- **Detailed bilingual usage manuals:** added comprehensive step-by-step Linux & Windows
+  documentation covering all modes, hardware profiles, ISA dispatch, and troubleshooting in
+  `docs/USAGE-GUIDE.md` (EN) and `docs/USAGE-GUIDE-RU.md` (RU).
+- **OS-aware `nexus doctor` hints:** tailors install (`./install.sh` vs `.\install.ps1`) and
+  Triton (`triton` vs `triton-windows`) guidance automatically per operating system.
+
 ## [0.7.2] - 2026-12-13
 
 ### Added

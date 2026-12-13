@@ -60,7 +60,12 @@ def test_fallback_chains_and_assets():
     assert release_asset_name("avx512", "Windows") == "nexus-engine-win64-avx512.exe"
     assert release_asset_name("avx2", "Windows") == "nexus-engine-win64-avx2.exe"
     assert release_asset_name("sse42", "Windows") == "nexus-engine-win64-sse42.exe"
-    assert release_asset_name("avx2", "Linux") is None
+    assert release_asset_name("avx512", "Linux") == "nexus-engine-linux-x86_64-avx512"
+    assert release_asset_name("avx2", "Linux") == "nexus-engine-linux-x86_64-avx2"
+    assert release_asset_name("avx", "Linux") == "nexus-engine-linux-x86_64-avx"
+    assert release_asset_name("sse42", "Linux") == "nexus-engine-linux-x86_64-sse42"
+    assert release_asset_name("avx2", "Linux", "arm64") is None
+    assert release_asset_name("avx2", "Darwin") is None
 
 
 def test_parse_linux_and_macos_cpu_flags():
@@ -189,3 +194,44 @@ def test_download_engine_automatic_fallback_on_smoke_failure(tmp_path: Path, mon
     assert dest.read_bytes() == payload_2
     meta_file = json.loads(dest.with_suffix(".isa.json").read_text(encoding="utf-8"))
     assert meta_file["selected_tier"] == "avx2"
+
+
+def test_download_engine_linux_selects_elf_asset(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "nexus_simple.cpu_isa.detect_cpu_capabilities",
+        lambda: detect_cpu_capabilities(
+            os_name="Linux",
+            machine="x86_64",
+            flags_override={"sse42": True, "avx": True, "avx2": True, "fma": True, "f16c": True},
+        ),
+    )
+    payload = b"\x7fELF_FAKE_LINUX_AVX2"
+    sha = hashlib.sha256(payload).hexdigest()
+    sums_bytes = f"{sha}  nexus-engine-linux-x86_64-avx2\n".encode()
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    def fake_opener(url: str, timeout: int = 30):
+        if url.endswith("SHA256SUMS.txt"):
+            return _FakeResp(sums_bytes)
+        if url.endswith("nexus-engine-linux-x86_64-avx2"):
+            return _FakeResp(payload)
+        raise urllib.error.URLError(f"404 {url}")
+
+    dest = tmp_path / "bin" / "nexus-engine"
+    meta = download_engine_for_host(
+        dest,
+        version="v0.7.3",
+        isa="auto",
+        opener=fake_opener,
+        smoke_runner=lambda _: (True, '{"event":"devices"}'),
+    )
+    assert meta["asset"] == "nexus-engine-linux-x86_64-avx2"
+    assert meta["selected_tier"] == "avx2"
+    assert meta["sha256_verified"] is True
+    assert dest.read_bytes() == payload

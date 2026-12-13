@@ -92,6 +92,7 @@ def build(args):
         "-B",
         str(build_dir),
         "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=OFF",
         *isa_flags,
         "-DGGML_VULKAN=OFF",
         "-DLLAMA_NEXUS=ON",
@@ -100,10 +101,11 @@ def build(args):
     ]
     build_env = None
     if os.name == "nt":
-        configure += ["-DBUILD_SHARED_LIBS=OFF"]
         build_env = _windows_msvc_env()
         if build_env is not None:
             configure += ["-G", "Ninja"]
+    elif shutil.which("ninja"):
+        configure += ["-G", "Ninja"]
     subprocess.run(configure, check=True, env=build_env)
     subprocess.run(["cmake", "--build", str(build_dir), "--config", "Release",
                     "--parallel", str(args.jobs)], check=True, env=build_env)

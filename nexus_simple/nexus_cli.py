@@ -142,8 +142,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         print(f"CUDA GPU     : {info['gpu_name']} ({info['vram_gb']} GiB VRAM)")
     else:
         print("CUDA GPU     : not detected (CPU / external server mode)")
-    print(f"Triton NF4   : {'READY' if info['triton_available'] else 'not installed (pip install triton-windows on Windows)'}")
-    engine_hint = "not found (run .\\install.ps1 or nexus download-engine)"
+    triton_hint = "pip install triton-windows" if os.name == "nt" else "pip install triton"
+    triton_str = "READY" if info["triton_available"] else f"not installed ({triton_hint})"
+    print(f"Triton NF4   : {triton_str}")
+    install_cmd = ".\\install.ps1" if os.name == "nt" else "./install.sh"
+    engine_hint = f"not found (run {install_cmd} or nexus download-engine)"
     engine_str = info["nexus_engine_bin"] or engine_hint
     if info["nexus_engine_isa"]:
         engine_str = f"{engine_str} [isa={info['nexus_engine_isa']}]"

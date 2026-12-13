@@ -1,8 +1,9 @@
-# Nexus AI (`v0.7.2`)
+# Nexus AI (`v0.7.3`)
 
-**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on consumer Windows/Linux hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
+**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/version-0.7.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.3-blue.svg)](CHANGELOG.md)
+[![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
 
@@ -15,7 +16,8 @@ Nexus unifies four components into a single `main` repository and a single `nexu
 | **`nexus_image`** | `<5 GB VRAM` diffusion backend (`Z-Image-Turbo 6.15B`) with MappedSlab fast boot, universal QKV/SwiGLU fusing, and $C^1$ continuity masked editing. |
 | **`nexus_studio`** | Local multimodal IDE & creative studio: Chat, autonomous Code + pytest self-repair, Image, $C^2$ Video, Music/SFX/Voice, and Image-to-3D (`.glb` via MiDaS). |
 
-> **Russian documentation:** [START-RU.md](START-RU.md) · [NEXUS-ANCHOR-RU.md](NEXUS-ANCHOR-RU.md) · [NEXUS-RECOVERY-RU.md](NEXUS-RECOVERY-RU.md) · [CHANGELOG-RU.md](CHANGELOG-RU.md)
+> **Full Usage Guides:** [docs/USAGE-GUIDE.md](docs/USAGE-GUIDE.md) (English — Linux & Windows) · [docs/USAGE-GUIDE-RU.md](docs/USAGE-GUIDE-RU.md) (Подробное руководство на русском)
+> **Native Engine Docs (RU):** [START-RU.md](START-RU.md) · [NEXUS-ANCHOR-RU.md](NEXUS-ANCHOR-RU.md) · [NEXUS-RECOVERY-RU.md](NEXUS-RECOVERY-RU.md) · [CHANGELOG-RU.md](CHANGELOG-RU.md)
 
 ---
 
@@ -55,9 +57,9 @@ Generated 100% locally on an **RTX 4060 Ti 16 GB + Ryzen 7 PRO 1700X (32 GiB RAM
 
 ---
 
-## Quick Installation
+## Quick Installation (Linux & Windows)
 
-### Windows (1 command — auto-detects your CPU ISA & downloads the fastest matching `nexus-engine.exe`)
+### Windows 10 / 11 (PowerShell — 1 command)
 
 ```powershell
 git clone https://github.com/R3zeProjects/nexus.git
@@ -67,22 +69,33 @@ cd nexus
 .\install.ps1 -Isa avx2 -InstallTriton
 ```
 
-#### Automatic CPU Instruction Set Selection (`v0.7.2`)
-
-`install.ps1` and `nexus download-engine` probe your CPU via Win32 `IsProcessorFeaturePresent` (Linux: `/proc/cpuinfo`, macOS: `sysctl`), select the fastest prebuilt binary, verify `SHA256SUMS.txt`, and run a live `nexus-engine --list-devices` hardware check with automatic fallback down the ladder:
-
-| Tier | Release Asset | Target CPUs | Fallback |
-|---|---|---|---|
-| **`avx512`** | `nexus-engine-win64-avx512.exe` | Intel 11th+ gen / Xeon / AMD Zen 4 & Zen 5 | `avx512 → avx2 → avx → sse42` |
-| **`avx2`** | `nexus-engine-win64-avx2.exe` | Intel Haswell+ (4th–14th gen) / AMD Zen 1–3 | `avx2 → avx → sse42` |
-| **`avx`** | `nexus-engine-win64-avx.exe` | Intel Sandy/Ivy Bridge / Xeon E5 v1–v2 | `avx → sse42` |
-| **`sse42`** | `nexus-engine-win64-sse42.exe` | Universal x86-64 baseline / older VMs | `sse42` |
-
-### Linux / macOS / Manual `pip`
+### Linux — Ubuntu / Debian / Fedora / Arch (Bash — 1 command)
 
 ```bash
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
+chmod +x install.sh
+./install.sh
+# Optional: override ISA tier or install Triton NF4->FP8 GPU kernels:
+./install.sh --isa avx2 --install-triton
+```
+
+#### Automatic CPU Instruction Set Selection (`v0.7.3` — Linux & Windows)
+
+`install.sh`, `install.ps1`, and `nexus download-engine` probe your CPU via `/proc/cpuinfo` (Linux) or Win32 `IsProcessorFeaturePresent` (Windows), select the fastest prebuilt binary, verify `SHA256SUMS.txt`, and run a live `nexus-engine --list-devices` hardware check with automatic fallback down the ladder:
+
+| Tier | Windows Asset | Linux x86_64 Asset | Fallback |
+|---|---|---|---|
+| **`avx512`** | `nexus-engine-win64-avx512.exe` | `nexus-engine-linux-x86_64-avx512` | `avx512 → avx2 → avx → sse42` |
+| **`avx2`** | `nexus-engine-win64-avx2.exe` | `nexus-engine-linux-x86_64-avx2` | `avx2 → avx → sse42` |
+| **`avx`** | `nexus-engine-win64-avx.exe` | `nexus-engine-linux-x86_64-avx` | `avx → sse42` |
+| **`sse42`** | `nexus-engine-win64-sse42.exe` | `nexus-engine-linux-x86_64-sse42` | `sse42` |
+
+> See [docs/USAGE-GUIDE.md](docs/USAGE-GUIDE.md) / [docs/USAGE-GUIDE-RU.md](docs/USAGE-GUIDE-RU.md) for complete step-by-step instructions across all modes, CUDA/Triton setup, and troubleshooting.
+
+### Manual `pip` / Source Build
+
+```bash
 pip install -e .                           # zero-dependency core (NexusMemory + CLI)
 pip install -e ".[all]"                    # + numpy, Pillow, scipy, psutil
 pip install -e ".[faiss,st]"               # + FAISS & sentence-transformers

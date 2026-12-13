@@ -9,6 +9,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import urllib.error
@@ -239,12 +240,21 @@ def isa_fallback_chain(tier: str) -> tuple[str, ...]:
     raise ValueError(f"Unsupported ISA tier: {tier!r}. Expected one of {X86_ISA_TIERS + ('arm64',)}")
 
 
-def release_asset_name(tier: str, os_name: str | None = None) -> str | None:
-    """Map an ISA tier and OS to the GitHub Release prebuilt asset filename."""
+def release_asset_name(
+    tier: str,
+    os_name: str | None = None,
+    arch: str | None = None,
+) -> str | None:
+    """Map an ISA tier, OS, and architecture to the GitHub Release prebuilt asset filename."""
     norm_os = _normalize_os(os_name or platform.system())
+    norm_arch = _normalize_arch(arch or "x86_64")
     t = (tier or "").strip().lower()
-    if norm_os == "windows" and t in X86_ISA_TIERS:
+    if norm_arch != "x86_64" or t not in X86_ISA_TIERS:
+        return None
+    if norm_os == "windows":
         return f"nexus-engine-win64-{t}.exe"
+    if norm_os == "linux":
+        return f"nexus-engine-linux-x86_64-{t}"
     return None
 
 
@@ -337,7 +347,7 @@ def detect_cpu_capabilities(
 
     tier = select_isa_tier(norm_arch, flags)
     chain = isa_fallback_chain(tier)
-    asset = release_asset_name(tier, norm_os)
+    asset = release_asset_name(tier, norm_os, norm_arch)
 
     return CpuCapabilities(
         arch=norm_arch,
@@ -406,7 +416,7 @@ def smoke_test_engine(binary: Path, timeout_s: float = 15.0) -> tuple[bool, str]
 def download_engine_for_host(
     dest: Path,
     *,
-    version: str = "v0.7.2",
+    version: str = "v0.7.3",
     isa: str = "auto",
     repo: str = DEFAULT_RELEASE_REPO,
     verify_sha256: bool = True,
@@ -444,7 +454,7 @@ def download_engine_for_host(
     attempts: list[dict[str, Any]] = []
 
     for tier in candidates:
-        asset = release_asset_name(tier, caps.os_name)
+        asset = release_asset_name(tier, caps.os_name, caps.arch)
         if not asset:
             attempts.append({"tier": tier, "status": "no_prebuilt_asset_for_os"})
             continue
@@ -457,6 +467,8 @@ def download_engine_for_host(
             continue
 
         tmp_path.write_bytes(data)
+        if os.name != "nt":
+            tmp_path.chmod(0o755)
         actual_sha = sha256_file(tmp_path)
         expected_sha = sums.get(asset)
         if verify_sha256 and expected_sha and actual_sha != expected_sha:

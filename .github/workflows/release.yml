@@ -1,0 +1,183 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v0.7.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: build-linux-${{ matrix.isa }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        isa: [avx512, avx2, avx, sse42]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential
+      - name: build nexus-engine (${{ matrix.isa }})
+        run: |
+          EXTRA=""
+          if [[ "${{ matrix.isa }}" == "avx512" ]]; then
+            EXTRA="--skip-tests"
+          fi
+          PYTHONPATH=. python3 start.py build \
+            --isa "${{ matrix.isa }}" \
+            --build-dir "build-${{ matrix.isa }}" \
+            --jobs "$(nproc)" \
+            ${EXTRA}
+          mkdir -p release-assets
+          cp "build-${{ matrix.isa }}/bin/nexus-engine" "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}"
+          chmod +x "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}"
+          if [[ "${{ matrix.isa }}" != "avx512" ]]; then
+            "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}" --list-devices
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.isa }}
+          path: release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}
+
+  build-windows:
+    name: build-windows-${{ matrix.isa }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        isa: [avx512, avx2, avx, sse42]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: install ninja
+        shell: pwsh
+        run: python -m pip install ninja
+      - name: build nexus-engine (${{ matrix.isa }})
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "."
+          $extra = @()
+          if ("${{ matrix.isa }}" -eq "avx512") { $extra = @("--skip-tests") }
+          python start.py build --isa "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --jobs 4 @extra
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item "build-${{ matrix.isa }}\bin\nexus-engine.exe" "release-assets\nexus-engine-win64-${{ matrix.isa }}.exe" -Force
+          if ("${{ matrix.isa }}" -ne "avx512") {
+            & "release-assets\nexus-engine-win64-${{ matrix.isa }}.exe" --list-devices
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.isa }}
+          path: release-assets/nexus-engine-win64-${{ matrix.isa }}.exe
+
+  publish-release:
+    name: publish-release
+    runs-on: ubuntu-22.04
+    needs: [build-linux, build-windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded-assets
+          merge-multiple: true
+      - name: generate SHA256SUMS.txt and isa-manifest.json
+        env:
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          root = Path("downloaded-assets")
+          tiers = ["avx512", "avx2", "avx", "sse42"]
+          sum_lines = []
+          manifest = {"version": tag, "priority_order": tiers, "windows": {}, "linux": {}}
+
+          for os_key, pattern in (
+              ("windows", "nexus-engine-win64-{tier}.exe"),
+              ("linux", "nexus-engine-linux-x86_64-{tier}"),
+          ):
+              for tier in tiers:
+                  fname = pattern.format(tier=tier)
+                  fpath = root / fname
+                  if not fpath.is_file():
+                      raise SystemExit(f"Missing expected release asset: {fname}")
+                  sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
+                  sum_lines.append(f"{sha}  {fname}")
+                  manifest[os_key][tier] = {
+                      "asset": fname,
+                      "size_bytes": fpath.stat().st_size,
+                      "sha256": sha,
+                      "arch": "x86_64",
+                  }
+
+          (root / "SHA256SUMS.txt").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+          (root / "isa-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+          notes = "\n".join([
+              f"# Nexus AI {tag} — Linux & Windows Multi-ISA Release",
+              "",
+              "Cross-platform release shipping **8 prebuilt static `nexus-engine` binaries** "
+              "(**4 Linux x86_64 + 4 Windows x64**: `AVX-512`, `AVX2`, `AVX`, `SSE4.2`) with "
+              "automatic host CPU ISA detection, SHA256 verification, and hardware `--list-devices` fallback.",
+              "",
+              "## Quick Install",
+              "",
+              "**Windows (PowerShell):**",
+              "```powershell",
+              "git clone https://github.com/R3zeProjects/nexus.git",
+              "cd nexus",
+              ".\\install.ps1",
+              "```",
+              "",
+              "**Linux (Ubuntu / Debian / Fedora / Arch):**",
+              "```bash",
+              "git clone https://github.com/R3zeProjects/nexus.git",
+              "cd nexus",
+              "chmod +x install.sh",
+              "./install.sh",
+              "```",
+              "",
+              "## Documentation",
+              "- Complete Usage Guide (EN): `docs/USAGE-GUIDE.md`",
+              "- Подробное руководство (RU): `docs/USAGE-GUIDE-RU.md`",
+              "",
+              "## Checksums",
+              "```",
+              *sum_lines,
+              "```",
+              "",
+          ])
+          Path("release-notes.md").write_text(notes, encoding="utf-8")
+          print("\n".join(sum_lines))
+          PY
+      - name: create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release edit "${TAG_NAME}" --title "Nexus AI ${TAG_NAME} — Linux & Windows Multi-ISA + Usage Guide" --notes-file release-notes.md --latest
+            gh release upload "${TAG_NAME}" downloaded-assets/* --clobber
+          else
+            gh release create "${TAG_NAME}" downloaded-assets/* \
+              --title "Nexus AI ${TAG_NAME} — Linux & Windows Multi-ISA + Usage Guide" \
+              --notes-file release-notes.md \
+              --latest
+          fi
