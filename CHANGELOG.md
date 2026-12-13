@@ -13,6 +13,11 @@
   `nexus-engine`).
 - **Windows MSVC + Ninja auto-detection in `start.py build`:** resolves `vswhere` +
   `vcvars64.bat` and `-G Ninja` automatically, including non-ASCII Visual Studio paths.
+- **Unified `main` monorepo, `nexus` CLI & `install.ps1`:** merged `nexus-simple`,
+  `nexus-llama`, `nexus-image` (with universal QKV/SwiGLU fusing & `HeavyZImageSession.unload()`),
+  and `nexus-studio` onto `main`, added unified `nexus` CLI (`doctor`, `draw`, `edit`,
+  `native`, `chat`, `studio`, `engine`), Windows one-command installer (`install.ps1`)
+  for prebuilt `nexus-engine-win64-avx2.exe`, and Triton NF3/NF4→FP8 direct dequantization.
 
 ### Changed & Improved
 - **Scan-resistant MRU retention in `ExpertWindow` (`--dense-policy anchor`):** replaced

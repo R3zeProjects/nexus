@@ -1,29 +1,123 @@
-# nexus_simple
+# Nexus AI (`v0.7.1`)
 
-**`nexus_simple`** is a lightweight, **local-LLM-first** O(1)-VRAM dynamic memory, hybrid retrieval, and giant-context processing library built for local inference engines (`llama.cpp` / `llama-server`, LM Studio, Ollama, vLLM, Qwen, Ternary Bonsai).
+**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on consumer Windows/Linux hardware — zero cloud keys, zero Docker.**
 
-Nexus connects local models with persistent, searchable memory while keeping resource use practical.
+[![Version](https://img.shields.io/badge/version-0.7.1-blue.svg)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
 
-- **Author:** `r3ze` (`r3ze.projects`)
-- **Repository:** https://github.com/R3zeProjects/nexus (branch `nexus-simple`)
-- **Security & Advisories:** https://github.com/R3zeProjects/nexus/security/advisories/new
-- **Version:** `0.6.8`
-- **License:** Dual-licensed (`>= v0.3.1`: `PolyForm-Noncommercial-1.0.0` for personal/noncommercial open source OR paid Commercial License via `COMMERCIAL-LICENSE.md`; `<= v0.3.0`: MIT)
+Nexus unifies four components into a single `main` repository and a single `nexus` CLI:
 
-Release history and every behavioural change live in [CHANGELOG.md](CHANGELOG.md). API stability tiers (Stable / Beta / Experimental) are defined in [docs/STABILITY.md](docs/STABILITY.md) and enforced by `scripts/check_stability_coverage.py`.
+| Module | What it does |
+|---|---|
+| **`nexus_simple`** | O(1)-VRAM persistent infinite memory (`NexusMemory` hot/cold SQLite + BM25/Vector RRF), `RewritingEngine`, Triton NF3/NF4→FP8 packed layers, and Python bridge to `nexus-engine`. |
+| **`nexus_llama`** | Native C++ `nexus-engine` (Flow 2 protocol, Anchor scan-resistant MRU expert-window, Recovery split-SwiGLU, native `qwen4` pre-tokenizer). |
+| **`nexus_image`** | `<5 GB VRAM` diffusion backend (`Z-Image-Turbo 6.15B`) with MappedSlab fast boot, universal QKV/SwiGLU fusing, and $C^1$ continuity masked editing. |
+| **`nexus_studio`** | Local multimodal IDE & creative studio: Chat, autonomous Code + pytest self-repair, Image, $C^2$ Video, Music/SFX/Voice, and Image-to-3D (`.glb` via MiDaS). |
+
+> **Russian documentation:** [START-RU.md](START-RU.md) · [NEXUS-ANCHOR-RU.md](NEXUS-ANCHOR-RU.md) · [NEXUS-RECOVERY-RU.md](NEXUS-RECOVERY-RU.md) · [CHANGELOG-RU.md](CHANGELOG-RU.md)
 
 ---
 
-## Installation
+## Visual Showcase — All 8 Modes on One Local Prompt ("Cyber-Lighthouse")
 
-Clone the repository and import directly from the root, or install in editable mode:
+Generated 100% locally on an **RTX 4060 Ti 16 GB + Ryzen 7 PRO 1700X (32 GiB RAM)** in a single end-to-end chain (`NexusMemory` → `Qwen4-35B-A3B` → `Z-Image-Turbo 6.15B eco` → $C^1$ Edit → $C^2$ Video → Audio/Voice → MiDaS 3D `.glb` → `Qwen3.5-9B` Python project):
+
+| 1. Photo (`Z-Image-Turbo 6.15B`, `4.99 GB VRAM`, `30.5 s`) | 2. $C^1$ Masked Edit (`preserved=73.6%`, `18.6 s`) | 3. $C^2$ Video (`36 frames @ 12 fps`, `1.88 s`) |
+|---|---|---|
+| ![Cyber-Lighthouse Photo](docs/assets/showcase_photo.png) | ![Cyber-Lighthouse Masked Edit](docs/assets/showcase_edited.png) | ![Cyber-Lighthouse Video](docs/assets/showcase_video.webp) |
+
+---
+
+## Measured Benchmarks (RTX 4060 Ti 16 GB / Ryzen 7 PRO 1700X / Windows)
+
+### Core Engine Speedups in `v0.7.1`
+
+| Workload | Baseline / Previous | Nexus `v0.7.1` | Measured Gain |
+|---|---|---|---|
+| **Dense `Qwen3-8B` (1536 MiB window)** | LRU cyclic thrash (`0/4048` hits, `0%`) | Scan-resistant MRU (`968/4048` hits, `23.9%`) | **`+34.5%` decode tok/s**, bit-identical output |
+| **38 GB `Qwen4-35B-A3B` MoE (CPU/Anchor)** | OOM / `low_host_memory` at `batch=64` | `compact` (`batch=16`, `3072 MiB` window) | **~4.88 GiB peak RAM**, stable full generation |
+| **Triton NF4/NF3 PackedLinear vs BF16** | Unfused scalar dequant (`1.06–1.09×`) | Coalesced Triton NF4/NF3 → FP8 direct | **`1.48–1.52×` layer speed**, `max_diff = 0.0000` |
+| **`Z-Image-Turbo 6.15B` (`eco`, `768×768`)** | Unfused NF4 + slow reload | Universal `qkv=34/34` + `swiglu=34/34` + Triton NF4→FP8 | **`2.0–2.6×` faster**, **`4.99 GB` VRAM peak** |
+
+### Full 8-Mode End-to-End Verification (`8 / 8 PASS`)
+
+| # | Mode | Model / Engine | Time | Verified Output |
+|---|---|---|---|---|
+| 1 | Infinite Memory | `NexusMemory` (hot/cold index) | `1.40 s` | `exact_mode='exact_fact'`, `cold_hits=1` |
+| 2 | Native LLM + Rewrite | `nexus-engine.exe` + `Qwen4-35B-A3B-Q5_K_M` | `55.0 s` | Memory bypass (`generator_calls=0`) + scene prompt |
+| 3 | Photo Generation | `Z-Image-Turbo 6.15B` (`eco`, Triton NF4→FP8) | `30.53 s` | `768×768`, `4.99 GB VRAM`, `qkv=34/34`, `swiglu=34/34` |
+| 4 | Masked $C^1$ Edit | `nexus_image.edit` (`eco`) | `18.55 s` | `768×768`, `5.01 GB VRAM`, `preserved_ratio=0.7357` |
+| 5 | Video Generation | `VideoStudioEngine` ($C^2$ dissolve) | `1.88 s` | `512×512`, `36 frames @ 12 fps` WebP (`768 KiB`) |
+| 6 | Music, SFX & Voice | `AudioStudioEngine` + `VoiceStudioEngine` | `4.86 s` | Synthwave + thunder SFX + SAPI voiceover + SRT |
+| 7 | Image-to-3D | `Model3DStudioEngine` + `dpt-hybrid-midas` | `17.83 s` | Valid binary glTF `.glb` (`4,418` triangles) |
+| 8 | Autonomous Code | `Qwen3.5-9B-Q4_K_M` + `CodeEngine` | `83.61 s` | `15.8 t/s`, 3-file project + 1-turn self-repair, **`6/6 pytest`** |
+
+---
+
+## Quick Installation
+
+### Windows (1 command — downloads prebuilt `nexus-engine.exe`, no C++ compiler required)
+
+```powershell
+git clone https://github.com/R3zeProjects/nexus.git
+cd nexus
+.\install.ps1
+# Optional: enable Triton NF4->FP8 GPU kernels on Windows CUDA environments:
+.\install.ps1 -InstallTriton
+```
+
+### Linux / macOS / Manual `pip`
 
 ```bash
-git clone --branch nexus-simple --single-branch https://github.com/R3zeProjects/nexus.git nexus-simple
-cd nexus-simple
-pip install -e .
-# Optional extras:
-pip install -e ".[fast]"   # numpy acceleration
-pip install -e ".[faiss]"  # faiss vector backend
-pip install -e ".[st]"     # sentence-transformers embedder
-pip install -e ".[research]"  # torch/scipy/scikit-learn for packed and BPCN runtimes
+git clone https://github.com/R3zeProjects/nexus.git
+cd nexus
+pip install -e .                  # zero-dependency core (NexusMemory + CLI)
+pip install -e ".[all]"           # + numpy, Pillow, scipy, psutil
+pip install -e ".[faiss,st]"      # + FAISS & sentence-transformers
+python start.py build --jobs 8    # optional: compile native nexus-engine from source
+```
+
+---
+
+## 5-Line Quickstart
+
+### Unified CLI (`nexus`)
+
+```bash
+nexus doctor                                                     # check GPU/VRAM, Triton, nexus-engine & optimal profile
+nexus draw "obsidian lighthouse in a cyan storm" -o out.png      # <5 GB VRAM local photo generation
+nexus edit out.png "make the amber beacon twice as bright" -o edited.png
+nexus native --model Qwen4-35B-A3B.gguf "Explain MRU caching"    # run 35B MoE in ~5 GB RAM
+nexus studio                                                     # launch multimodal IDE & studio UI
+```
+
+### Python API
+
+```python
+from nexus_simple import NexusMemory, NativeConfig, NexusSession
+import nexus_image
+
+with NexusMemory(save_dir="./mem", embed_provider="hash_offline") as mem:
+    mem.ingest("remember Lighthouse|color|amber-cyan")
+    print(mem.ask("lookup Lighthouse|color")["answer"])  # -> amber-cyan
+
+img = nexus_image.draw("obsidian lighthouse at midnight", profile="eco", width=768, height=768)
+img.image.save("lighthouse.png")
+```
+
+---
+
+## Verification & Quality Gates
+
+- **345 / 345** `pytest` tests in `tests/` (`nexus_simple` + native + Qwen4 suite)
+- **20 / 20** C++ `ctest` tests in `nexus_llama/` (including `test-expert-admission` MRU invariant)
+- **289+** `nexus_image` tests (`tests_image/`) and **20 / 20** `nexus_studio` tests (`tests_studio/`)
+- Zero-dependency minimal wheel verified (`scripts/check_import_boundaries.py`, `scripts/check_stability_coverage.py`, `scripts/release_check.py`)
+
+---
+
+## License & Security
+
+- **License:** Dual-licensed (`>= v0.3.1`): **`PolyForm-Noncommercial-1.0.0`** for personal/research/noncommercial open source, OR a **Commercial License** via [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md) (`<= v0.3.0`: MIT).
+- **Security:** See [SECURITY.md](SECURITY.md) · **API Stability Tiers:** [docs/STABILITY.md](docs/STABILITY.md) · **Changelog:** [CHANGELOG.md](CHANGELOG.md)

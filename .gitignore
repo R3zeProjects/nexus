@@ -5,6 +5,7 @@ __pycache__/
 dist/
 build/
 build-flow/
+bin/
 .venv*/
 *.db-wal
 *.db-shm
