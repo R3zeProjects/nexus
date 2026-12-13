@@ -447,25 +447,44 @@ static void nx_factor_dense(nx_factor_stats_v1 * c, enum ggml_type type, uint64_
 // column group. The optional fast lane streams decode blocks into FP32
 // accumulators, without storing the row. For routed ops only selected expert
 // slices are read. A -1 router entry remains a zero output column.
-static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_tensor * t) {
+#include "nexus-residual.h"
+static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_tensor * t, int node_n) {
     const struct ggml_tensor * w=t->src[0], * x=t->src[1], * ids=t->src[2];
     const bool routed=t->op==GGML_OP_MUL_MAT_ID;
     struct ggml_threadpool * tp=p->threadpool;
     const int n=(int)w->ne[0];
     const int64_t cols=routed ? 1 : x->ne[1];
+    const struct ggml_tensor * gate=tp->nexus_residual ? nx_residual_gate(tp->cgraph, node_n) : NULL;
+    nx_residual_lane_v1 cost={0};
     const int64_t slices=routed ? ids->ne[0]*ids->ne[1] : x->ne[2]*x->ne[3];
-    const int64_t tile=16, tiles=(w->ne[1]+tile-1)/tile;
+    // Contiguous bands for dense GEMV only. Keep at least eight jobs per
+    // worker on large matrices and retain the original grain on small ones.
+    // Products with varying row costs (experts, gates) remain untouched.
+    const bool bands=tp->nexus_bands && !routed && !gate && cols==1 && slices==1 &&
+        (w->type==GGML_TYPE_Q5_1 || w->type==GGML_TYPE_Q8_0 ||
+         w->type==GGML_TYPE_Q5_K || w->type==GGML_TYPE_Q6_K);
+    const int64_t tile=bands ? 16*MIN(8, MAX(1,w->ne[1]/(128*p->nth))) : 16;
+    const int64_t tiles=(w->ne[1]+tile-1)/tile;
     float scratch[NX_WEIGHT_MAX_K];
     ggml_to_float_t expand=ggml_get_type_traits(w->type)->to_float;
 #if defined(NX_WEIGHT_SIMD)
-    nx_dag_plan * plan=routed && tp->nexus_weights==2?nx_dag_workspace(p,w,ids,n):NULL;
+    nx_dag_plan * plan=!gate && routed && tp->nexus_weights==2?nx_dag_workspace(p,w,ids,n):NULL;
 #endif
 #if defined(NX_RECT_PAIRS)
-    const bool paired=tp->nexus_weights==2 && !routed && cols==1 && n%64==0 &&
+    const bool paired=!gate && tp->nexus_weights==2 && !routed && cols==1 && n%64==0 &&
             (w->type==GGML_TYPE_Q5_1 || w->type==GGML_TYPE_Q8_0);
 #endif
     if (p->ith==0) {
         ++tp->nexus_weight_stats->calls;
+        if (bands) {
+            ++tp->nexus_bands->products;
+            tp->nexus_bands->rows+=w->ne[1];
+            tp->nexus_bands->jobs+=tiles;
+            tp->nexus_bands->legacy_jobs+=(w->ne[1]+15)/16;
+#if defined(NX_RECT_PAIRS)
+            if (paired) tp->nexus_bands->direct_pair_rows+=(w->ne[1]/2)*2;
+#endif
+        }
 #if defined(NX_RECT_PAIRS)
         if (paired && tp->nexus_dag) {
             const uint64_t rows=(w->ne[1]/2)*2*slices;
@@ -475,7 +494,7 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
 #endif
 #if defined(NX_WEIGHT_SIMD)
         if (plan) nx_dag_prepare(p,t,plan,n);
-        if (!routed && tp->nexus_factors)
+        if (!routed && !gate && tp->nexus_factors)
             nx_factor_dense(tp->nexus_factors,w->type,n,w->ne[1],slices,cols);
 #endif
         if (routed) {
@@ -484,11 +503,15 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
                 tp->nexus_views=tp->nexus_view_lookup(tp->nexus_view_context,w,ids);
                 if (!tp->nexus_views) atomic_store_explicit(&tp->nexus_route_error,1,memory_order_relaxed);
             }
+        } else if (tp->nexus_dense_lookup) {
+            tp->nexus_dense_view=tp->nexus_dense_lookup(tp->nexus_dense_context,w);
+            if (!tp->nexus_dense_view) atomic_store_explicit(&tp->nexus_route_error,1,memory_order_relaxed);
         }
         atomic_store_explicit(&tp->current_chunk,p->nth,memory_order_relaxed);
     }
     if (p->nth>1) ggml_barrier(tp);
     if (routed && tp->nexus_view_lookup && !tp->nexus_views) return;
+    if (!routed && tp->nexus_dense_lookup && !tp->nexus_dense_view) return;
 #if defined(NX_WEIGHT_SIMD)
     if (plan && plan->jobs) {
         nx_dag_execute(p,t,plan,scratch);
@@ -498,7 +521,7 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
     int64_t fast=0,slow=0,expanded=0,shared_cols=0;
     for (int64_t job=p->ith;job<tiles*slices;job=atomic_fetch_add_explicit(&tp->current_chunk,1,memory_order_relaxed)) {
         const int64_t group=job/tiles, first=(job%tiles)*tile, end=MIN(first+tile,w->ne[1]);
-        const uint8_t * wp=(const uint8_t *)w->data;
+        const uint8_t * wp=(!routed && tp->nexus_dense_lookup) ? tp->nexus_dense_view : (const uint8_t *)w->data;
         const uint8_t * xp=(const uint8_t *)x->data;
         uint8_t * op=(uint8_t *)t->data;
         if (routed) {
@@ -525,12 +548,47 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
         const int64_t pair_end=first;
         (void)pair_end;
 #endif
+        if (gate) {
+            // Gate is already complete and live through its unique SwiGLU
+            // consumer. For a routed product this slice is one (expert,token).
+            const uint8_t * gp=(const uint8_t *)gate->data +
+                (routed ? (group%ids->ne[0])*gate->nb[1]+(group/ids->ne[0])*gate->nb[2] : 0);
+            for (int64_t row=first;row<end;row++) {
+                const uint8_t * block=wp+row*w->nb[1];
+                bool loaded=false;
+                for (int64_t col=0;col<cols;col++) {
+                    const float g=((const float *)(gp+col*gate->nb[1]))[row];
+                    const int action=nx_residual_action(g,tp->nexus_residual);
+                    float * dst=(float *)(op+col*t->nb[1])+row;
+                    ++cost.eligible;
+                    if (!action) { *dst=0.0f; ++cost.skipped; continue; }
+                    if (action==2) ++cost.restored;
+                    const float * vec=(const float *)(xp+col*x->nb[1]);
+                    if (!loaded) {
+                        loaded=true;
+#if defined(NX_WEIGHT_SIMD)
+                        if (cols==1 && nx_w_dot(w->type,block,vec,dst,n)) { ++fast; continue; }
+                        if (cols>1 && nx_w_fused(w->type,block,NULL,NULL,scratch,n)) { ++fast; ++expanded; }
+                        else
+#endif
+                        { expand(block,scratch,n); ++slow; }
+                    }
+                    ggml_vec_dot_f32(n,dst,0,scratch,0,vec,0,1);
+                }
+                if (!loaded) { ++cost.zero_rows; cost.cold_bytes+=w->nb[1]; }
+            }
+            if (tiles*slices<=p->nth) break;
+            continue;
+        }
         int64_t next_row=first;
 #if defined(NX_RECT_PAIRS)
         if (paired && first+1<end) {
             const int paired_rows=(int)((end-first)/2)*2;
-            nx_pair_rows(wp+first*w->nb[1],w->nb[1],(const float *)xp,(float *)op+first,
-                        n,paired_rows,w->type==GGML_TYPE_Q5_1);
+            if (bands)
+                nx_band_pair_rows(wp+first*w->nb[1],w->nb[1],(const float *)xp,(float *)op+first,
+                                 n,paired_rows,w->type==GGML_TYPE_Q5_1);
+            else nx_pair_rows(wp+first*w->nb[1],w->nb[1],(const float *)xp,(float *)op+first,
+                              n,paired_rows,w->type==GGML_TYPE_Q5_1);
             next_row+=paired_rows;
             fast+=paired_rows;
         }
@@ -577,6 +635,14 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
         if (tiles*slices<=p->nth) break;
     }
     if (p->ith<NX_TRACE_THREADS) {
+        if (gate) {
+            nx_residual_lane_v1 * lane=&tp->nexus_residual_stats->lane[p->ith];
+            lane->eligible+=cost.eligible; lane->skipped+=cost.skipped; lane->restored+=cost.restored;
+            lane->eligible_elements+=cost.eligible*n;
+            lane->skipped_elements+=cost.skipped*n;
+            lane->restored_elements+=cost.restored*n;
+            lane->zero_rows+=cost.zero_rows; lane->cold_bytes+=cost.cold_bytes;
+        }
         tp->nexus_weight_stats->lane[p->ith].fast+=fast;
         tp->nexus_weight_stats->lane[p->ith].slow+=slow;
         tp->nexus_weight_stats->lane[p->ith].expanded+=expanded;

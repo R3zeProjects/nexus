@@ -357,6 +357,7 @@ class PackedLayersTests(unittest.TestCase):
         self.assertGreater(cos, 0.995)
 
         mod = nn.Sequential(nn.Linear(128, 128))
+        from nexus_simple import pack
         pack(mod, "fp8", min_numel=128)
         self.assertIsInstance(mod[0], PackedLinear)
 
@@ -396,7 +397,7 @@ class PackedLayersTests(unittest.TestCase):
         cos = nn.functional.cosine_similarity(ref.flatten(), out.flatten(), dim=0).item()
         self.assertGreater(cos, 0.995)
 
-    def test_v020_compact_spec_bitpack_codec_and_fp16_bias(self):
+    def test_v020_compact_spec_bitpack_codec_and_fp16_bias_alt(self):
         from nexus_simple import format_spec, list_codecs, pack_profile_bits, parse_spec, register_codec
 
         # 1. Compact spec DSL replaces verbose 14-kwarg JSON configs (~15-25 bytes vs ~450 bytes JSON)
@@ -427,7 +428,7 @@ class PackedLayersTests(unittest.TestCase):
         register_codec("demo_q", lambda w: w, lambda w: w)
         self.assertIn("demo_q", list_codecs())
 
-    def test_v022_fuse_fp8_qkv(self):
+    def test_v022_fuse_fp8_qkv_alt(self):
         from nexus_simple.runtimes.packed_layers import FusedFP8QKVSlot, fuse_fp8_qkv
 
         class _Attn(nn.Module):

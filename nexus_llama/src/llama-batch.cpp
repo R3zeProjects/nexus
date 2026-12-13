@@ -1704,3 +1704,36 @@ llama_batch_compat::llama_batch_compat(llama_context * ctx, const llama_batch & 
 llama_batch_compat::~llama_batch_compat() {
     delete batch_ext;
 }
+
+#include "nexus-text-batch.h"
+int32_t llama_nexus_pack_text_v1(llama_batch_ext * b, const llama_token * ids,
+                                 int32_t count, llama_pos start, bool last_output) {
+    if (!b || !ids || count < 1 || size_t(count) > b->n_tokens_max ||
+        b->n_seq_max < 1 || start < 0 || count - 1 > INT32_MAX - start) return -1;
+    for (int32_t i=0; i<count; ++i) {
+        if (ids[i] < 0 || ids[i] >= b->n_vocab) return -1;
+    }
+    b->embd.clear();
+    b->state.clear();
+    b->span_types.clear();
+    b->n_embd=0;
+    b->tokens.resize(size_t(count));
+    int32_t reused=0;
+    for (int32_t i=0; i<count; ++i) {
+        auto & t=b->tokens[size_t(i)];
+        if (t.seq_ids.size() == 1 && *t.seq_ids.begin() == 0) {
+            ++reused;
+        } else {
+            t.seq_ids.clear();
+            t.seq_ids.insert(0);
+        }
+        t.id=ids[i];
+        t.has_embd=t.has_state=false;
+        t.embd_off=t.state_off=0;
+        t.embd_row=t.state_row=-1;
+        t.span=t.attn_scope=0;
+        t.pos={start+i,0,0,0};
+        t.output=last_output && i==count-1;
+    }
+    return reused;
+}

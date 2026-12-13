@@ -52,6 +52,16 @@ typedef void (*nx_cpu_dag_fn_v1)(struct ggml_threadpool *, nx_dag_stats_v1 *);
 // Attach only on a private, idle weight-only CPU pool.
 typedef const uint8_t * const * (*nx_expert_lookup_v1)(void *, const struct ggml_tensor *, const struct ggml_tensor *);
 typedef int (*nx_cpu_views_fn_v1)(struct ggml_threadpool *, nx_expert_lookup_v1, void *);
+// A separate callback borrows a contiguous encoded 2D matrix, never a
+// staging copy. Valid until the next dense product reaches lane zero.
+typedef const uint8_t * (*nx_dense_lookup_v1)(void *, const struct ggml_tensor *);
+typedef int (*nx_cpu_dense_fn_v1)(struct ggml_threadpool *, nx_dense_lookup_v1, void *);
+// Optional exact, single-column dense band scheduling. No layout or
+// v1 ABI changes. Caller owns the counters for the lifetime of the pool.
+typedef struct {
+    uint64_t products, rows, jobs, legacy_jobs, direct_pair_rows;
+} nx_band_stats_v1;
+typedef int (*nx_cpu_band_fn_v1)(struct ggml_threadpool *, nx_band_stats_v1 *);
 typedef int (*nx_cpu_weight_fn_v1)(struct ggml_threadpool *, int mode, nx_weight_stats_v1 *);
 typedef int64_t (*nx_cpu_fp_fn_v1)(struct ggml_threadpool *, int mode);
 typedef void (*nx_cpu_trace_fn_v1)(struct ggml_threadpool *, nx_decode_trace_v1 *);
@@ -60,3 +70,15 @@ typedef void (*nx_cpu_profile_fn_v1)(struct ggml_threadpool *, nx_cpu_profile_v1
 #ifdef __cplusplus
 }
 #endif
+
+// Nexus Recovery: per-threadpool, opt-in. Registered on an idle pool only.
+// "skipped" and "restored" count individual up-projection dots, not tokens.
+// Rows shared between prefill columns may still be read even if a dot is skipped.
+typedef struct {
+    uint64_t eligible, skipped, restored, skipped_elements;
+    uint64_t eligible_elements, restored_elements, zero_rows, cold_bytes;
+} nx_residual_lane_v1;
+typedef struct {
+    nx_residual_lane_v1 lane[NX_TRACE_THREADS];
+} nx_residual_stats_v1;
+typedef int (*nx_cpu_residual_fn_v1)(struct ggml_threadpool *, int mode, nx_residual_stats_v1 *);

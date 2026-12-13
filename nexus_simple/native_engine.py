@@ -16,6 +16,16 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .native_mailbox import Mailbox
+
+
+def _check_flow(value, weight_only):
+    if not ((type(value) is str and value == "auto") or (type(value) is int and 0 <= value <= 4)):
+        raise ValueError("prefill_ring must be 'auto' or an integer from 0 to 4")
+    if value and weight_only == "off":
+        raise ValueError("prefill ring needs strict CPU weight-only mode")
+
+
 def __getattr__(name):
     # Backward import alias; only the chat adapter actually needs this type.
     if name == "LocalLLMReply":
@@ -87,6 +97,12 @@ class NativeConfig:
     kv_pages: str = "auto"
     map_policy: str = "auto"
     expert_window_mib: int = 0
+    prefill_ring: int | str = 0
+    stream_queue: int = 32
+    residual: str = "baseline"
+    dense_window_mib: int = 0
+    dense_policy: str = "legacy"
+    decode_policy: str = "legacy"
 
     def __post_init__(self):
         if (
@@ -99,6 +115,13 @@ class NativeConfig:
             raise ValueError("invalid verification window")
         if self.verify_window and self.checkpoint_decode:
             raise ValueError("per-step snapshots need single-token decoding")
+        _check_flow(self.prefill_ring, self.weight_only)
+        if self.residual not in ("baseline", "lean", "repair"):
+            raise ValueError("invalid residual mode")
+        if self.residual != "baseline" and self.weight_only != "fused":
+            raise ValueError("residual requires fused weight-only mode")
+        if type(self.stream_queue) is not int or not 1 <= self.stream_queue <= 4096:
+            raise ValueError("stream_queue must be an integer from 1 to 4096")
         if self.kv_pages not in {"auto", "demand", "eager"}:
             raise ValueError("invalid KV page policy")
         if self.kv_pages == "demand" and self.weight_only == "off":
@@ -113,6 +136,20 @@ class NativeConfig:
             or (self.working_mib and self.expert_window_mib >= self.working_mib)
         ):
             raise ValueError("expert views require weight-only demand mapping and working set headroom")
+        if type(self.dense_window_mib) is not int or not 0 <= self.dense_window_mib <= 1048576:
+            raise ValueError("invalid dense view limit")
+        if self.decode_policy not in ("legacy", "bands") or (
+            self.decode_policy == "bands" and self.weight_only != "fused"
+        ):
+            raise ValueError("decode_policy must be legacy or bands with fused weight-only mode")
+        if self.dense_policy not in ("legacy", "anchor") or (self.dense_policy == "anchor" and not self.dense_window_mib):
+            raise ValueError("dense_policy must be legacy or anchor with a positive dense window")
+        if self.dense_window_mib and (
+            self.weight_only == "off"
+            or self.map_policy == "legacy"
+            or (self.working_mib and self.dense_window_mib + self.expert_window_mib >= self.working_mib)
+        ):
+            raise ValueError("dense views require weight-only demand mapping and working set headroom")
         if self.weight_only not in {"off", "reference", "fused"}:
             raise ValueError("invalid weight-only policy")
         if self.weight_only != "off":
@@ -223,8 +260,18 @@ class NativeConfig:
             args.append("--graph-top1")
         if self.verify_window:
             args.extend(["--verify-window", str(self.verify_window), "--draft-min", str(self.draft_min)])
+        if self.residual != "baseline":
+            args.extend(["--residual", self.residual])
+        if self.prefill_ring:
+            args.extend(["--prefill-ring", str(self.prefill_ring)])
         if self.map_policy != "auto":
             args.extend(["--map-policy", self.map_policy])
+        if self.dense_window_mib:
+            args.extend(["--dense-window-mib", str(self.dense_window_mib)])
+        if self.decode_policy != "legacy":
+            args.extend(["--decode-policy", self.decode_policy])
+        if self.dense_policy != "legacy":
+            args.extend(["--dense-policy", self.dense_policy])
         if self.expert_window_mib:
             args.extend(["--expert-window-mib", str(self.expert_window_mib)])
         if self.weight_only != "off":
@@ -295,6 +342,7 @@ class NativeConfig:
             verify_window=min(self.verify_window, max(1, self.ubatch // 2) - 1),
             snapshots_mib=0,
             answers_mib=0,
+            prefill_ring=0,
             repack=False,
         )
 
@@ -322,6 +370,12 @@ class NexusSession:
         self.telemetry = None
         self.restarts = 0
         self._queue = None
+        self._mailbox = None
+
+    @property
+    def stream_stats(self):
+        """Cumulative for this worker, including control messages and terminal replies."""
+        return self._mailbox.snapshot() if self._mailbox is not None else None
 
     @property
     def pid(self):
@@ -368,7 +422,8 @@ class NexusSession:
         cfg = self.config
         self._dir = tempfile.TemporaryDirectory(prefix="nexus-engine-")
         self._cancel = Path(self._dir.name) / "cancel"
-        self._queue = queue.Queue()
+        self._mailbox = Mailbox(cfg.stream_queue)
+        self._queue = self._mailbox.queue
         self.ready = None
         self.telemetry = None
         try:
@@ -396,16 +451,9 @@ class NexusSession:
                 p = self._process = subprocess.Popen(
                     cfg.command(self._cancel), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
                 )
-            q = self._queue
-
-            def pump():
-                try:
-                    for raw in p.stdout:
-                        q.put(raw)
-                finally:
-                    q.put(None)
-
-            self._reader = threading.Thread(target=pump, name="nexus-worker-reader", daemon=True)
+            self._reader = threading.Thread(
+                target=self._mailbox.drain, args=(p.stdout,), name="nexus-worker-reader", daemon=True
+            )
             self._reader.start()
             if self._meter:
                 self._meter.start(p.pid)
@@ -443,6 +491,9 @@ class NexusSession:
 
     def _shutdown(self):
         p, self._process = self._process, None
+        if self._mailbox:
+            # Release a reader blocked on backpressure before waiting for a worker.
+            self._mailbox.retire()
         if self._meter is not None:
             self.telemetry = self._meter.finish()
             self._meter = None
@@ -473,6 +524,8 @@ class NexusSession:
     def _send(self, request, on_token=None):
         with self._lock:
             self._start()
+            if "prefill_ring" in request and self.ready.get("flow_protocol") != 2:
+                raise EngineError("worker_has_no_flow_override", stage="request")
             if "reasoning_effort" in request and self.ready.get("qwen4_text_v1") is not True:
                 raise EngineError("reasoning_effort_requires_qwen4_chat", stage="generation")
             self._counter += 1
@@ -485,6 +538,7 @@ class NexusSession:
             started = time.monotonic()
             deadline = started + request.get("timeout_ms", 30000) / 1000 + 5
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            terminal_error = False
             try:
                 self._process.stdin.write(wire + b"\n")
                 self._process.stdin.flush()
@@ -498,6 +552,7 @@ class NexusSession:
                     if chunk and on_token:
                         on_token(chunk)
                 if event["event"] == "error":
+                    terminal_error = True
                     raise EngineError(event["reason"], stage="generation")
                 if on_token:
                     tail = decoder.decode(b"", final=True)
@@ -507,8 +562,11 @@ class NexusSession:
                         on_token(event["output"])
                 event["roundtrip_ms"] = (time.monotonic() - started) * 1000
                 return event
-            except EngineError as err:
-                if err.stage != "generation":
+            except EngineError:
+                # A user callback can itself raise EngineError(stage="generation").
+                # Only a consumed terminal error leaves a synchronized reader.
+                if not terminal_error:
+                    self.cancel()
                     self._shutdown()
                 raise
             except BaseException:
@@ -535,7 +593,12 @@ class NexusSession:
         restore_only=False,
         on_token=None,
         namespace=None,
+        prefill_ring=None,
     ):
+        if prefill_ring is not None:
+            _check_flow(prefill_ring, self.config.weight_only)
+            if self.config.weight_only == "off":
+                raise ValueError("per-request flow control requires strict CPU mode")
         timeout = self.config.request_timeout if timeout is None else timeout
         if not isinstance(prompt, str) or not prompt.strip() or max_tokens < 1 or timeout <= 0:
             raise ValueError("nonempty prompt and positive limits required")
@@ -552,6 +615,8 @@ class NexusSession:
             "chat": chat,
             "stream": on_token is not None,
         }
+        if prefill_ring is not None:
+            data["prefill_ring"] = prefill_ring
         if system is not None:
             data["system"] = system
         if reasoning_effort is not None:

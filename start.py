@@ -1,0 +1,318 @@
+"""Nexus Anchor: build, inspect, verify and run an original local GGUF."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from nexus_simple import EngineError, NativeConfig, NexusSession
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT_BUILD = ROOT / "build-flow"
+# context, batch, microbatch, output event capacity; no changes to precision.
+PROFILES = {"compact": (512, 16, 16, 8), "balanced": (2048, 64, 32, 32), "long": (4096, 128, 64, 64)}
+MODES = ("0", "1", "2", "3", "4", "auto")
+
+
+def emit(obj, *, info=False):
+    print(json.dumps(obj, ensure_ascii=False), file=sys.stderr if info else sys.stdout, flush=True)
+
+
+def worker_path(directory, explicit=None):
+    if explicit is not None:
+        worker = explicit.expanduser().resolve()
+        if not worker.is_file():
+            raise ValueError(f"Worker not found: {worker}")
+        return worker
+    name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
+    out = directory.resolve() / "bin"
+    for path in (out / "Release" / name, out / name):
+        if path.is_file():
+            return path
+    raise ValueError("Build first with 'python start.py build', or pass --worker PATH")
+
+
+def _windows_msvc_env() -> dict[str, str] | None:
+    """Resolve MSVC x64 + Ninja environment on Windows (handles non-ASCII VS install paths)."""
+    if os.name != "nt" or not shutil.which("ninja"):
+        return None
+    if shutil.which("cl"):
+        env = dict(os.environ)
+        env.setdefault("CMAKE_GENERATOR", "Ninja")
+        return env
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / (
+        r"Microsoft Visual Studio\Installer\vswhere.exe"
+    )
+    if not vswhere.is_file():
+        return None
+    try:
+        install = subprocess.check_output(
+            [str(vswhere), "-all", "-products", "*", "-latest", "-property", "installationPath"],
+            text=True,
+            timeout=10,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    vcvars = Path(install) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    if not install or not vcvars.is_file():
+        return None
+    raw = subprocess.check_output(
+        f'cmd.exe /c "call "{vcvars}" >nul && set"',
+        text=True,
+        errors="replace",
+        timeout=30,
+    )
+    env = dict(os.environ)
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            if k:
+                env[k] = v
+    env["CMAKE_GENERATOR"] = "Ninja"
+    return env
+
+
+def build(args):
+    build_dir = args.build_dir.resolve()
+    if not 1 <= args.jobs <= 128:
+        raise ValueError("--jobs must be 1..128")
+    if build_dir in (ROOT, ROOT / "nexus_llama"):
+        raise ValueError("Select a separate build directory")
+    configure = ["cmake", "-S", str(ROOT / "nexus_llama"), "-B", str(build_dir),
+                 "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=ON", "-DGGML_VULKAN=OFF",
+                 "-DLLAMA_NEXUS=ON", "-DLLAMA_NEXUS_CORE=ON", "-DNEXUS_BUILD_TESTS=ON"]
+    build_env = None
+    if os.name == "nt":
+        configure += ["-DBUILD_SHARED_LIBS=OFF"]
+        build_env = _windows_msvc_env()
+        if build_env is not None:
+            configure += ["-G", "Ninja"]
+    subprocess.run(configure, check=True, env=build_env)
+    subprocess.run(["cmake", "--build", str(build_dir), "--config", "Release",
+                    "--parallel", str(args.jobs)], check=True, env=build_env)
+    subprocess.run(["ctest", "--test-dir", str(build_dir), "-C", "Release",
+                    "--output-on-failure", "--no-tests=error"], check=True, env=build_env)
+    print("Ready:", worker_path(build_dir))
+
+
+def mode(value):
+    if value not in MODES:
+        raise ValueError("Flow must be 0, 1, 2, 3, 4 or auto")
+    return value if value == "auto" else int(value)
+
+
+def make_config(args):
+    ctx, batch, micro, events = PROFILES[args.profile]
+    ctx = args.context if args.context is not None else ctx
+    batch = args.batch if args.batch is not None else min(ctx, batch)
+    micro = args.ubatch if args.ubatch is not None else min(batch, micro)
+    events = args.events if args.events is not None else events
+    if not 64 <= ctx <= 1048576 or not 1 <= micro <= batch <= min(ctx, 65536):
+        raise ValueError("Need 64..1048576 context and 1 <= ubatch <= batch <= min(65536, context)")
+    if any(not 0 <= v <= 1048576 for v in (args.working_mib, args.reserve_mib, args.expert_window_mib, args.dense_window_mib)):
+        raise ValueError("Memory limits must be 0..1048576 MiB")
+    if not 1 <= args.threads <= 512 or not 1 <= args.timeout <= 86400:
+        raise ValueError("Need 1..512 threads and 1..86400 seconds timeout")
+    if hasattr(args, "max_tokens") and not 1 <= args.max_tokens < ctx:
+        raise ValueError("--max-tokens must be positive and below --context")
+    model = args.model.expanduser().resolve()
+    if not model.is_file():
+        raise ValueError(f"GGUF file not found: {model}")
+    return NativeConfig.for_model(
+        worker_path(args.build_dir, args.worker), model, weight_only="fused",
+        context=ctx, batch=batch, ubatch=micro, threads=args.threads, threads_batch=args.threads,
+        dense_window_mib=args.dense_window_mib, dense_policy=args.dense_policy,
+        decode_policy=args.decode_policy, residual=args.residual, prefill_ring=mode(args.flow), stream_queue=events, reuse=False, snapshots_mib=0, answers_mib=0,
+        map_policy="demand", kv_pages="demand", telemetry=False, request_timeout=args.timeout,
+        working_mib=args.working_mib, ram_reserve_mib=args.reserve_mib, expert_window_mib=args.expert_window_mib,
+    )
+
+
+def inspect(cfg):
+    plan = cfg.diagnose()
+    if not (plan.get("backend") == "CPU" and plan.get("weight_only") == "fused"
+            and plan.get("activation_policy") == "f32_weight_dot"
+            and plan.get("k_cache") == plan.get("v_cache") == "f32" and plan.get("repack") is False):
+        raise EngineError("unexpected_precision_or_device")
+    return plan
+
+
+def run_prompt(session, args, prompt, flow, report=True):
+    chunks = []
+
+    def stream(txt):
+        if report:
+            print(txt, end="", flush=True)
+        else:
+            chunks.append(txt)
+
+    result = session.generate(prompt, chat=not args.raw, prefill_ring=flow, max_tokens=args.max_tokens,
+                              reasoning_effort=args.effort, cache=False, reset=True, reuse=False, on_token=stream)
+    if report:
+        print()
+    elif "".join(chunks) != result["output"]:
+        raise EngineError("stream_mismatch")
+    if result["generator_calls"] != 1 or result["reused_tokens"]:
+        raise EngineError("unexpected_cache_reuse")
+    return result
+
+
+def summary(session, r, flow):
+    s = session.status()
+    return dict(flow=flow, bands=s.get("bands"), residual=s.get("residual"), dense_views=s.get("dense_views"),
+                fresh_decode_tps=(r["generated_tokens"] - 1) * 1000 / r["decode_ms"]
+                if r["generated_tokens"] > 1 and r["decode_ms"] > 0 else None, input=r["input_tokens"], generated=r["generated_tokens"],
+                first_token_ms=r["ttft_ms"], elapsed_ms=r["elapsed_ms"],
+                working_mib=round(r["working_bytes"] / 2**20, 2),
+                peak_worker_mib=round(r["peak_working_bytes"] / 2**20, 2),
+                input_flow=r.get("input_flow"), queue=session.stream_stats)
+
+
+def verify(s, args):
+    pid, expected, rows = s.pid, None, []
+    for depth in (0, 1, 2, "auto"):
+        r = run_prompt(s, args, args.prompt, depth, report=False)
+        actual = r["token_ids"], r["output"], r["input_tokens"]
+        if not actual[0] or (expected is not None and actual != expected) or s.pid != pid:
+            raise EngineError("empty_output_or_different_tokens_text_length_or_worker")
+        expected = actual
+        status = s.status()
+        if status["weight_usage"]["completed_graph_discrepancies"]:
+            raise EngineError("unexpected_graph")
+        if any(set(status["observed_cache"][k]) != {"f32"} for k in ("k", "v")):
+            raise EngineError("unexpected_kv_type")
+        rows.append(summary(s, r, depth))
+    emit(dict(equal_ids_and_text=True, one_worker=True, cached=False, runs=rows))
+
+
+def serve(s, args, flow):
+    print(f"Nexus Anchor • {s.config.residual} • independent prompts, model stays loaded. :flow auto|0..4, :reset, :status, :quit")
+    while True:
+        try:
+            q = input("> ").strip()
+        except EOFError:
+            return
+        if not q:
+            continue
+        if q == ":quit":
+            return
+        if q == ":reset":
+            s.reset()
+            print("Reset.")
+        elif q == ":status":
+            status = s.status()
+            emit(dict(flow=flow, pid=s.pid, queue=s.stream_stats, expert_views=status.get("expert_views"),
+                      dense_views=status.get("dense_views"), residual=status.get("residual"),
+                      cache=status.get("observed_cache"), working_bytes=status["working_bytes"]))
+        elif q.startswith(":flow"):
+            if len(q.split()) != 2 or q.split()[1] not in MODES:
+                print(":flow auto|0|1|2|3|4")
+            else:
+                flow = mode(q.split()[1])
+                print("Flow:", flow)
+        elif q.startswith(":"):
+            print(":flow auto|0..4, :reset, :status, :quit")
+        else:
+            try:
+                reply = run_prompt(s, args, q, flow)
+                if args.stats:
+                    emit(summary(s, reply, flow), info=True)
+            except EngineError as e:
+                if not s.pid:
+                    raise
+                print(f"Stopped: {e}. Request not replayed.", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("build", "doctor", "ask", "chat", "verify"):
+        p = sub.add_parser(name)
+        p.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD)
+        if name == "build":
+            p.add_argument("--jobs", type=int, default=4)
+            continue
+        p.add_argument("--model", type=Path, required=True)
+        p.add_argument("--worker", type=Path)
+        p.add_argument("--profile", choices=PROFILES, default="balanced")
+        p.add_argument("--residual", choices=("baseline", "lean", "repair"), default="baseline",
+                       help="Optional CPU split-SwiGLU approximation; repair restores boundary neurons")
+        p.add_argument("--decode-policy", choices=("legacy", "bands"), default="legacy",
+                       help="Opt-in exact dense GEMV bands (AVX-512: direct Q5_1/Q8_0 widening)")
+        p.add_argument("--dense-policy", choices=("legacy", "anchor"), default="legacy",
+                       help="Optional CPU soft retention of one dominant view; requires --dense-window-mib")
+        p.add_argument("--flow", choices=MODES, default="auto")
+        for field in ("context", "batch", "ubatch", "events"):
+            p.add_argument("--" + field, type=int)
+        p.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
+        p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")
+        for field in ("working-mib", "reserve-mib", "expert-window-mib", "dense-window-mib"):
+            p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")
+        if name != "doctor":
+            p.add_argument("--max-tokens", type=int, default=8 if name == "verify" else 64)
+            template = p.add_mutually_exclusive_group()
+            template.add_argument("--raw", action="store_true", help="No chat template")
+            template.add_argument("--effort", choices=("off", "low", "high", "xhigh"),
+                                  help="Qwen4 chat only. Does not change numeric precision.")
+            if name != "verify":
+                p.add_argument("--stats", action="store_true", help="Write timings and queue data to stderr")
+        if name == "ask":
+            p.add_argument("--prompt", required=True)
+        if name == "verify":
+            p.add_argument("--prompt", default="A river meets the ocean. " * 24 + "Describe the scene.")
+    args = parser.parse_args()
+    if args.cmd == "build":
+        build(args)
+        return
+    cfg = make_config(args)
+    plan = inspect(cfg)
+    if plan.get("decode_policy", "legacy") != cfg.decode_policy:
+        raise EngineError("wrong_decode_policy")
+    if plan.get("dense_policy", "legacy") != cfg.dense_policy:
+        raise EngineError("wrong_dense_policy")
+    if args.cmd == "doctor":
+        emit(dict(selection=plan, precision="original weights / F32 dot inputs and attention KV",
+                  gpu_admission="BLOCKED", gpu_metrics="NOT_MEASURED", reason="strict_gpu_kernel_unavailable",
+                  peak_vram_baseline_bytes=None, peak_vram_candidate_bytes=None, vram_ratio=None, combined_pass=False,
+                  flow=cfg.prefill_ring, events=cfg.stream_queue,
+                  note="Metadata check, not an inference test, checksum or RAM guarantee."))
+        return
+    if plan["metadata"].get("payload_complete") is not True:
+        raise EngineError("incomplete_gguf_payload")
+    if cfg.expert_window_mib and not plan["metadata"].get("expert_count"):
+        raise EngineError("expert_window_requires_a_routed_model")
+    with NexusSession(cfg) as session:
+        h = session.start()
+        if h.get("decode_policy", "legacy") != cfg.decode_policy:
+            raise EngineError("wrong_decode_policy")
+        if h.get("dense_policy", "legacy") != cfg.dense_policy:
+            raise EngineError("wrong_dense_policy")
+        if h.get("dense_window_mib", 0) != cfg.dense_window_mib:
+            raise EngineError("wrong_dense_view_limit")
+        if h.get("residual_mode", "baseline") != cfg.residual:
+            raise EngineError("wrong_residual_mode")
+        if not (h.get("flow_protocol") == 2 and h["weight_only"] == "fused" and not h["repack"]
+                and h["backend"] == "CPU" and h["requested_k_cache"] == h["requested_v_cache"] == "f32"):
+            raise EngineError("wrong_worker_or_precision")
+        if args.cmd == "verify":
+            verify(session, args)
+        elif args.cmd == "chat":
+            serve(session, args, cfg.prefill_ring)
+        else:
+            r = run_prompt(session, args, args.prompt, cfg.prefill_ring)
+            if args.stats:
+                emit(summary(session, r, cfg.prefill_ring), info=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, EngineError, subprocess.CalledProcessError) as exc:
+        print("Nexus Anchor:", exc, file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        sys.exit(130)

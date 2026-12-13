@@ -32,7 +32,8 @@ int main() {
     ggml_cpu_init();
     const auto reg=ggml_backend_cpu_reg();
     const auto fn=reinterpret_cast<nx_cpu_weight_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_weight_only_v1"));
-    CHECK(fn);
+    const auto set_bands=reinterpret_cast<nx_cpu_band_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_bands_v1"));
+    CHECK(fn && set_bands);
     const int capability=fn(nullptr,0,nullptr);
     std::mt19937 gen(9135);
     std::uniform_real_distribution<float> rand(-2,2);
@@ -51,7 +52,8 @@ int main() {
                 if (n%ggml_blck_size(type)!=0) continue;
                 for (int which:{0,1,2,3,4,5}) {
                     const bool moe=which==2 || which==3;
-                    const int rows=19;
+                    // Uneven row counts and multiple contiguous decode jobs.
+                    const int rows=which==0 && n<=896 ? 1103 : 19;
                     const int experts=moe ? (n==2048 && type==GGML_TYPE_Q5_K ? 256 : 5):1;
                     const int k=moe ? (experts==256 ? 8:3):1;
                     const int tokens=which==0 ? 1:which==4 ? 7:which==5 ? 32:3;
@@ -96,12 +98,18 @@ int main() {
                     for (const int mode:{1,2}) {
                         nx_weight_stats_v1 info{};
                         CHECK(fn(pool.get(),mode,&info)==mode);
+                        nx_band_stats_v1 bands{};
+                        CHECK(set_bands(pool.get(),&bands)==(mode==2?0:-1));
                         std::memset(out->data,0xff,expected.size()*sizeof(float));
                         CHECK(ggml_graph_compute(graph,&plan)==GGML_STATUS_SUCCESS);
                         if (std::memcmp(expected.data(),out->data,expected.size()*sizeof(float))) {
                             std::fprintf(stderr,"mismatch %s, k=%d, mode=%d, case=%d\n",ggml_type_name(type),n,mode,which);
                             return 1;
                         }
+                        if (mode==2 && tokens==1 && n<=896 && (type==GGML_TYPE_Q5_1 || type==GGML_TYPE_Q8_0 ||
+                            type==GGML_TYPE_Q5_K || type==GGML_TYPE_Q6_K)) {
+                            CHECK(bands.products==1 && bands.rows==uint64_t(rows) && bands.jobs<bands.legacy_jobs);
+                        } else if (moe || tokens>1) CHECK(bands.products==0);
                         CHECK(info.calls==1 && info.routed==uint64_t(moe) && info.graphs==1);
                         uint64_t fast=0, slow=0, expanded=0, shared_cols=0;
                         CHECK(info.expected_dense==uint64_t(!moe) && info.expected_routed==uint64_t(moe));

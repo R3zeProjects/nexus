@@ -751,7 +751,6 @@ def benchmark_bus_paths(work_dir: str | Path, *, payload_mb: int = 128) -> dict[
             import torch
 
             if torch.cuda.is_available():
-                streamer = PinnedBusStreamer("cuda:0")
                 pinned = torch.from_numpy(arr).pin_memory()
                 t_h0 = time.perf_counter()
                 gpu_t = pinned.to("cuda:0", non_blocking=True)

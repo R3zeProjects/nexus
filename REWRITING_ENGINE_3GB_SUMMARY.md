@@ -1,5 +1,3 @@
-> **Historical document.** Its performance figures, paths and examples are not current acceptance evidence. See [the verified measurement procedure](REWRITE_CHECK.md).
-
 # Nexus Simple Rewriting Engine - 3GB Optimization Summary
 
 **Status:** Complete optimization package ready  

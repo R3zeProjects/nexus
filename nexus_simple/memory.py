@@ -5,7 +5,7 @@ import hashlib
 from contextlib import ExitStack
 from pathlib import Path
 from threading import RLock
-from typing import Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from .components import ComponentFactories
 from .context.chunking import chunk_text as chunk_text

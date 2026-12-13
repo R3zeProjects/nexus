@@ -7,7 +7,7 @@ import hashlib
 import json
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
@@ -40,6 +40,7 @@ class RewritingEngineConfig:
     inference_profile: str = "balanced"
     temperature: float = 0.7
     top_p: float = 0.9
+    disable_thinking: bool = True
     batch_size: int = 1
     enable_streaming: bool = False
     collect_metrics: bool = True
@@ -59,6 +60,7 @@ class RewritingEngineConfig:
             "simplified": "Use simple, accessible language.",
             "concise": "Convert each message to a brief direct sentence in its original language, at most half the original length if possible. Delete all greetings and introductory phrases. Keep facts and dates. Only output the rewritten sentence.",
             "expanded": "Explain the existing ideas in more detail.",
+            "professional": "Use professional business language suitable for workplace communication.",
         }
     )
     max_cache_size: int = 128
@@ -79,6 +81,23 @@ class RewritingEngineConfig:
             raise ValueError("unknown inference_profile")
         if not 0 < self.top_p <= 1 or self.timeout_s <= 0 or self.max_retries < 0:
             raise ValueError("invalid sampler or transport settings")
+
+    def to_local_llm_config(self, *, stream: bool | None = None) -> LocalLLMConfig:
+        """Build the LocalLLMConfig matching this engine configuration."""
+        return LocalLLMConfig(
+            endpoint_url=chat_endpoint(self.model_endpoint),
+            model=self.model_name,
+            ctx_tokens=self.ctx_tokens,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            top_p=self.top_p,
+            stream=self.enable_streaming if stream is None else stream,
+            reasoning_mode="fast",
+            disable_thinking=self.disable_thinking,
+            timeout_s=self.timeout_s,
+            max_retries=self.max_retries,
+            seed=self.seed,
+        )
 
 
 @dataclass
@@ -115,29 +134,17 @@ class RewritingEngine:
         self,
         config: RewritingEngineConfig | None = None,
         nexus_engine: NexusEngine | None = None,
+        llm_client=None,
         *,
         client=None,
     ):
+        if llm_client is not None and client is not None:
+            raise ValueError("Pass either llm_client or client, not both")
+        supplied_client = client if client is not None else llm_client
         cfg = self.config = replace(config) if config is not None else RewritingEngineConfig()
+        self._own_client = supplied_client is None
         self.llm_client = (
-            client
-            if client is not None
-            else LocalLLMClient(
-                LocalLLMConfig(
-                    endpoint_url=chat_endpoint(cfg.model_endpoint),
-                    model=cfg.model_name,
-                    ctx_tokens=cfg.ctx_tokens,
-                    max_tokens=cfg.max_tokens,
-                    temperature=cfg.temperature,
-                    top_p=cfg.top_p,
-                    stream=cfg.enable_streaming,
-                    reasoning_mode="fast",
-                    disable_thinking=True,
-                    timeout_s=cfg.timeout_s,
-                    max_retries=cfg.max_retries,
-                    seed=cfg.seed,
-                )
-            )
+            supplied_client if supplied_client is not None else LocalLLMClient(cfg.to_local_llm_config())
         )
         self._own_nexus = cfg.use_nexus_memory and nexus_engine is None
         self.nexus = nexus_engine
@@ -361,6 +368,48 @@ class RewritingEngine:
     ) -> str:
         return (await self.rewrite_result(text, style, max_tokens, stream, **kwargs)).output
 
+    async def stream_rewrite(
+        self,
+        text: str,
+        style: str = "default",
+        max_tokens: int | None = None,
+        *,
+        system_prompt: str | None = None,
+        track_in_memory: bool = True,
+    ) -> AsyncIterator[str]:
+        """Yield answer deltas on the event loop using the unified bounded execution path."""
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def _run():
+            try:
+                await self.rewrite_result(
+                    text,
+                    style,
+                    max_tokens,
+                    stream=True,
+                    system_prompt=system_prompt,
+                    track_in_memory=track_in_memory,
+                    on_token=queue.put_nowait,
+                )
+            finally:
+                queue.put_nowait(None)
+
+        task = asyncio.create_task(_run())
+        try:
+            while True:
+                delta = await queue.get()
+                if delta is None:
+                    break
+                yield delta
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
     async def rewrite_batch(
         self, texts: list[str], style: str = "default", max_tokens: int | None = None
     ) -> list[str]:
@@ -415,6 +464,10 @@ class RewritingEngine:
         self._cache.clear()
         self._bytes = 0
         self._pool.shutdown(wait=False, cancel_futures=True)
+        if self._own_client:
+            close_client = getattr(self.llm_client, "close", None)
+            if callable(close_client):
+                close_client()
         if self._own_nexus:
             self.nexus.close()
 

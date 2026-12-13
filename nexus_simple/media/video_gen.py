@@ -249,7 +249,7 @@ class VideoGenerator:
             if not video_path:
                 video_path = avi_path
 
-        first_objs = keyframes_data = dataset["keyframes"][0]["objects"] if dataset["keyframes"] else []
+        first_objs = dataset["keyframes"][0]["objects"] if dataset["keyframes"] else []
         last_objs = dataset["keyframes"][-1]["objects"] if dataset["keyframes"] else []
         trail = ", ".join(
             f"{a['id']}:{a['center']}->{b['center']}"

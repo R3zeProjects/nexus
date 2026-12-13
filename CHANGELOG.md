@@ -1,12 +1,86 @@
 # Changelog
 
+## [0.7.1] - 2026-12-13
+
+### Added
+- **Nexus Anchor native engine (`nexus_llama/` + `start.py` + `nexus_simple/native_*.py`):**
+  integrated the self-contained C++ `nexus-engine` worker (Flow 2 protocol v2, Recovery
+  split-SwiGLU `lean`/`repair`, Anchor dense windows, `bands` decode scheduling, native
+  `qwen4` pre-tokenizer & MoE expert windows) and exported `NativeConfig`, `NexusSession`,
+  and `EngineError` (Beta).
+- **Qwen4-generated regression suite:** added `tests/test_qwen4_generated_suite.py`
+  (10 offline pytest tests generated via local `Qwen4-35B-A3B-Uncensored-i1-Q5_K_M` on
+  `nexus-engine`).
+- **Windows MSVC + Ninja auto-detection in `start.py build`:** resolves `vswhere` +
+  `vcvars64.bat` and `-G Ninja` automatically, including non-ASCII Visual Studio paths.
+
+### Changed & Improved
+- **Scan-resistant MRU retention in `ExpertWindow` (`--dense-policy anchor`):** replaced
+  cyclic-scan LRU thrashing (0% hits on windows > 2x `lm_head`) with MRU eviction of
+  unpinned views, raising `Qwen3-8B` hit rate at 1536 MiB from `0/4048` to `968/4048`
+  (+34.5% decode throughput, identical output and RSS) with a new CTest invariant in
+  `test-expert-admission.cpp`.
+- **Full lazy-loading root `__init__.py`:** preserves all `0.6.8` public symbols
+  (`MoEHybridBank`, `MIN_FREE_RAM_GB`..`get_safe_memory_budgets`) alongside the new
+  `RewritingEngine` (`RewriteResult`, `RewriteError`) and native exports.
+- **Restored `RewritingEngine` & `inference_3gb` conveniences:** restored owned
+  `llm_client` cleanup on `close()`, `"professional"` style preset, `llm_client=` alias,
+  `stream_rewrite()`, and 4 GiB `InferenceProfile3GB` presets (`2048/256`, `4096/512`).
+
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-12
+### Fixed
+- **`import nexus_simple` no longer loads PyTorch.** `memory_core/neural.py` imports `torch`
+  at module scope, and `memory_core/session.py` plus `memory_core/system.py` pulled that
+  module in on import, so the base install paid ~2.9 s of startup and required PyTorch
+  whenever it happened to be installed. `DEFAULT` (the router checkpoint path) is now
+  computed in place, and `NeuralRouter` is imported inside `Session.__init__` only when
+  `router=True`. Measured on the development machine: `import nexus_simple` went from
+  ~3.0 s to ~0.25 s, and `torch` / `nexus_simple.memory_core.neural` no longer appear in
+  `sys.modules` after import. This restores the `[0.1.0]` behaviour below; a regression
+  had reintroduced the eager import.
+- **`RewritingEngine` was non-functional.** Three independent defects: `await` on the
+  synchronous `LocalLLMClient.chat`, a call to the non-existent `chat_stream` method, and
+  `LocalLLMClient(endpoint_url=...)` where the constructor accepts `LocalLLMConfig | None`.
+  The engine now runs blocking HTTP in a worker thread, streams through the existing
+  `stream_chat(on_token=...)`, reports `tok_per_sec` from `LocalLLMReply` instead of a
+  self-computed ratio, logs via `logging`, and closes only the resources it owns.
+  Added optional `llm_client=` injection (already passed by `benchmark_qwen4_llama.py`).
+- **Public API contract divergence.** `MoEHybridBank` was documented as Beta in
+  `docs/STABILITY.md` and exported from `nexus_simple/runtimes/__init__.py`, but was absent
+  from the root `__all__` and `_LAZY_RUNTIME_EXPORTS`, so `from nexus_simple import
+  MoEHybridBank` raised `ImportError`. `MoEDeltaBank`, `MoELowRankBank`, `TieredMoECompressor`
+  were lazy-only. All four are now declared in `__all__`. Also exported
+  `MIN_FREE_RAM_GB`, `MIN_FREE_VRAM_GB`, `detect_cpu_topology`, `enforce_process_ram_cap`,
+  `get_safe_memory_budgets`, which the stability table listed as Beta but `__all__` omitted.
+- **`docs/STABILITY.md` was unreadable.** The file was double-encoded (UTF-8 read as
+  CP1251). Restoration through CP1251 is impossible — the byte `0x98` is undefined in that
+  code page and real Unicode characters are interleaved — so the document was rewritten
+  from scratch. Symbol names and tiers were recoverable; prose was reconstructed.
+  Four `Rewriting*` symbols added with tier Experimental and an explicit note that they do
+  not work in `v0.6.8`.
+- **`pyproject.toml` metadata.** `Homepage` pointed to `R3zeProjects/neuro-simple`; corrected
+  to `R3zeProjects/nexus` with `Repository`, `Issues`, `Changelog` and `Security` added.
+  Removed `native/acsoe/*.log` from package-data: `VERIFICATION_0_2_0.log` was shipped in
+  the wheel.
 
-- Ship the native Nexus engine and the Python package together. `NativeConfig` and `NexusSession` run a local worker and support answering exact lookups from Nexus memory without starting it.
-- Add resident KV pages, bounded expert weight windows, Vulkan staging controls, and per-request rewrite metrics.
-- Verified Qwen4-35B-A3B Q5_K_M on Windows/Vulkan across three short requests. The sampled minima were 10,123 MiB of available RAM and 11,255 MiB of free VRAM.
+### Added
+- `scripts/check_import_boundaries.py` — static AST check of layer rules: the domain
+  (`memory_core/`, `retrieval/`, `context/`) may not import adapters (`runtimes/`, `media/`,
+  `distributed/`, `bpcn/`) or root facades at module level, and `contracts.py` imports
+  nothing from the package at module level. Imports inside functions and under
+  `if TYPE_CHECKING:` are exempt, because they do not execute on import.
+- `scripts/check_stability_coverage.py` — reverse check. The script previously verified only
+  that every `__all__` name appears in the document; it now also fails (exit code 3) when the
+  table promises a symbol absent from `__all__`.
+- `.github/workflows/guards.yml` — blocking architecture gate: stability coverage, import
+  boundaries, and public API contract tests, on Python 3.11.
+- `tests/conftest.py`, `tests/test_public_api.py`, `tests/test_rewriting_engine.py` — 18
+  tests covering `__all__` resolvability, absence of duplicates, lazy-export discipline,
+  eager-import regressions (`torch` and `memory_core.neural` must stay out of `sys.modules`),
+  legacy shim identity, both guard scripts, and the working `RewritingEngine` contract
+  (cache, batch order, streaming, backend failure fallback, ownership of injected
+  dependencies) against a fake client.
 
 ## [0.6.8] - 2026-12-09
 
@@ -36,17 +110,6 @@
 - Preserve configured SQLite compression and compact BPCN options across dynamic queries.
 - Release owned resources after failed composition and close.
 
-## [0.0.1-alpha] - 2026-12-04
-
-### Added
-- Initial alpha release of the unified Nexus Simple package with local Qwen inference, RNC-compressed BPCN memory core, WeightOpt runtime integration, and experimental ACSOE CPU runtime.
-- Recorded end-to-end result: RNC 2-bit BPCN core archive of 83,350 bytes (28.94× smaller than its dense tensor payload); Nexus retrieval supplied the reactor record to Qwen3-8B-Q4_K_M, which returned the exact stored code and status.
-- Added expanded GitHub Actions coverage for Python 3.10–3.12, AI/API contract checks, native Linux and Windows builds, and wheel build/import verification.
-
-### Project note
-- Developed by one person over two weeks. This is an alpha release; the recorded Qwen result is one end-to-end scenario, not a broad quality benchmark.
-- The 28.94× RNC result is an archive-size ratio only. The current BPCN loader expands weights to dense FP32 tensors for execution; compressed-in-RAM execution remains unimplemented.
-
 ## [0.1.0] - 2026-12-02
 
 ### Added
@@ -69,3 +132,14 @@
   - Restored `EvidenceIndex` and `turn_count` from SQLite on `save_dir` reopen.
   - Focused giant-query retrieval on the trailing question (`question[-350:]`) so large diagnostic payloads do not dilute embeddings.
   - Guarded `/v1/embeddings` inputs against embedder token limits (`[:2000]`).
+
+## [0.0.1-alpha] - 2026-12-04
+
+### Added
+- Initial alpha release of the unified Nexus Simple package with local Qwen inference, RNC-compressed BPCN memory core, WeightOpt runtime integration, and experimental ACSOE CPU runtime.
+- Recorded end-to-end result: RNC 2-bit BPCN core archive of 83,350 bytes (28.94× smaller than its dense tensor payload); Nexus retrieval supplied the reactor record to Qwen3-8B-Q4_K_M, which returned the exact stored code and status.
+- Added expanded GitHub Actions coverage for Python 3.10–3.12, AI/API contract checks, native Linux and Windows builds, and wheel build/import verification.
+
+### Project note
+- Developed by one person over two weeks. This is an alpha release; the recorded Qwen result is one end-to-end scenario, not a broad quality benchmark.
+- The 28.94× RNC result is an archive-size ratio only. The current BPCN loader expands weights to dense FP32 tensors for execution; compressed-in-RAM execution remains unimplemented.

@@ -29,9 +29,14 @@ struct Config {
     std::string variant = "manual", cpu_stripes = "auto";
     std::string map_policy = "auto";
     int expert_window_mib = 0;
+    int dense_window_mib = 0;
+    std::string dense_policy = "legacy";
+    std::string decode_policy = "legacy";
+    int prefill_ring = 0;
     bool profile_cpu = false, float_only = false;
     std::string fp_lane = "auto";
     std::string weight_only = "off";
+    std::string residual = "baseline";
     std::string kv_pages = "auto";
     bool diagnose = false, threads_explicit = false, persistent_pool = false;
     std::string model, cancel, device, vk_memory = "auto", vk_queue = "auto";
@@ -83,7 +88,12 @@ inline Config parse(int argc, char ** argv) {
         const std::string value = argv[i];
         if (flag == "--model") c.model = value;
         else if (flag == "--map-policy") c.map_policy=value;
+        else if (flag == "--prefill-ring") c.prefill_ring=value=="auto"?-1:number(value,0,4);
         else if (flag == "--expert-window-mib") c.expert_window_mib=number(value,0,1048576);
+        else if (flag == "--dense-window-mib") c.dense_window_mib=number(value,0,1048576);
+        else if (flag == "--decode-policy") c.decode_policy=value;
+        else if (flag == "--dense-policy") c.dense_policy=value;
+        else if (flag == "--residual") c.residual=value;
         else if (flag == "--weight-only") c.weight_only=value;
         else if (flag == "--kv-pages") c.kv_pages=value;
         else if (flag == "--fp-lane") c.fp_lane=value;
@@ -155,8 +165,20 @@ inline Config parse(int argc, char ** argv) {
     if (c.expert_window_mib && (c.weight_only=="off" || c.map_policy=="legacy" ||
         (c.working_mib && c.expert_window_mib>=c.working_mib)))
         throw std::invalid_argument("expert_window_requires_strict_demand_and_headroom");
+    if (c.decode_policy!="legacy" && (c.decode_policy!="bands" || c.weight_only!="fused"))
+        throw std::invalid_argument("invalid_decode_policy_or_not_fused");
+    if (c.dense_policy!="legacy" && (c.dense_policy!="anchor" || !c.dense_window_mib))
+        throw std::invalid_argument("invalid_dense_policy_or_missing_window");
+    if (c.dense_window_mib && (c.weight_only=="off" || c.map_policy=="legacy" ||
+        (c.working_mib && c.dense_window_mib+c.expert_window_mib>=c.working_mib)))
+        throw std::invalid_argument("dense_window_requires_strict_demand_and_headroom");
     if (c.weight_only!="off" && c.weight_only!="reference" && c.weight_only!="fused")
         throw std::invalid_argument("invalid_weight_only_mode");
+    if (c.residual!="baseline" && c.residual!="lean" && c.residual!="repair")
+        throw std::invalid_argument("invalid_residual_mode");
+    if (c.residual!="baseline" && c.weight_only!="fused")
+        throw std::invalid_argument("residual_requires_fused_weight_only");
+    if (c.prefill_ring && c.weight_only=="off") throw std::invalid_argument("prefill_ring_requires_weight_only");
     if (c.weight_only!="off") {
         if (c.float_only || c.gpu_mib || c.gpu_layers>=0 || c.draft ||
             c.cpu_stripes=="adaptive" || c.cpu_stripes=="on" || c.fp_lane!="auto")

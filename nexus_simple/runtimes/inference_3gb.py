@@ -28,11 +28,11 @@ class InferenceProfile3GB:
 
     @classmethod
     def for_fast_rewrite(cls):
-        return cls(ctx_tokens=1024, max_tokens=128, temperature=0.5)
+        return cls(ctx_tokens=2048, max_tokens=256, temperature=0.5)
 
     @classmethod
     def for_quality_rewrite(cls):
-        return cls(ctx_tokens=2048, max_tokens=384, temperature=0.7)
+        return cls(ctx_tokens=4096, max_tokens=512, temperature=0.7)
 
     @classmethod
     def for_batch_processing(cls):
@@ -192,3 +192,6 @@ class RewritingEngineOptimized:
 
     def close(self):
         self._engine.close()
+        close_client = getattr(self.client, "close", None)
+        if callable(close_client):
+            close_client()

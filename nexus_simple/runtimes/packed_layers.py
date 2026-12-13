@@ -6,6 +6,7 @@ or per-row 8-bit quantization, plus FP16 scales/mins and FP16 bias.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Sequence
 import sys
 import torch
 from torch import nn
@@ -1172,6 +1173,18 @@ def _dequantize_rows(
         work_dt = dtype if dtype in (torch.bfloat16, torch.float16) else torch.float32
         if (
             packed.is_cuda
+            and work_dt == dtype
+            and packed.is_contiguous()
+            and _nf3_triton_ok()
+        ):
+            from . import triton_dequant as _td
+
+            lv = _get_nf4_table(packed.device, work_dt)
+            s_t = scale if (scale.dtype == work_dt and scale.is_contiguous()) else scale.to(work_dt).contiguous()
+            out = _td.nf4_dequant(packed, s_t, lv, rows, padded_cols, group_size, work_dt)
+            return out if padded_cols == orig_cols else out[:, :orig_cols]
+        if (
+            packed.is_cuda
             and packed.is_contiguous()
             and (packed.shape[1] & 1) == 0
             and sys.byteorder == "little"
@@ -1528,18 +1541,50 @@ class PackedLinear(nn.Module):
                     if self.double_quant:
                         self._cached_scale = None
                         self._cached_scale_factor = None
-                w_dt = _dequantize_rows(
-                    self.qweight,
-                    self._cached_fp8_sc,
-                    None,
-                    self.bits,
-                    self.in_features,
-                    self.group_size,
-                    dt,
-                    scheme=self.scheme,
-                )
-                w_fp8_t = w_dt.to(torch.float8_e4m3fn).t()
-                del w_dt
+                # Direct Triton NF3/NF4 -> FP8_E4M3FN skips BF16 temp buffer + conversion kernel (~2x faster dequant)
+                if (
+                    self.bits in (3, 4)
+                    and self.scheme in ("nf3", "nf4")
+                    and self.qweight.is_cuda
+                    and self.qweight.is_contiguous()
+                    and _nf3_triton_ok()
+                ):
+                    from . import triton_dequant as _td
+
+                    rows = self.qweight.shape[0]
+                    padded_cols = self._cached_fp8_sc.shape[1] * self.group_size
+                    s_t = (
+                        self._cached_fp8_sc
+                        if (self._cached_fp8_sc.dtype == dt and self._cached_fp8_sc.is_contiguous())
+                        else self._cached_fp8_sc.to(dt).contiguous()
+                    )
+                    if self.bits == 3:
+                        lv = _get_nf3_table(self.qweight.device, dt)
+                        w_fp8 = _td.nf3_dequant(
+                            self.qweight, s_t, lv, rows, padded_cols, self.group_size, torch.float8_e4m3fn
+                        )
+                    else:
+                        lv = _get_nf4_table(self.qweight.device, dt)
+                        w_fp8 = _td.nf4_dequant(
+                            self.qweight, s_t, lv, rows, padded_cols, self.group_size, torch.float8_e4m3fn
+                        )
+                    if padded_cols != self.in_features:
+                        w_fp8 = w_fp8[:, : self.in_features].contiguous()
+                    w_fp8_t = w_fp8.t()
+                    del w_fp8
+                else:
+                    w_dt = _dequantize_rows(
+                        self.qweight,
+                        self._cached_fp8_sc,
+                        None,
+                        self.bits,
+                        self.in_features,
+                        self.group_size,
+                        dt,
+                        scheme=self.scheme,
+                    )
+                    w_fp8_t = w_dt.to(torch.float8_e4m3fn).t()
+                    del w_dt
                 x_fp8, xs = _quantize_act_fp8_cached(x, x2d, dt)
                 out2d = torch._scaled_mm(
                     x_fp8,

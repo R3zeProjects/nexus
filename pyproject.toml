@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus_simple"
-version = "0.7.0"
+version = "0.7.1"
 description = "Local-LLM-first O(1)-VRAM dynamic memory, Vector+BM25 RRF retrieval, and Recursive Tree Map-Reduce library"
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial" }
@@ -28,7 +28,11 @@ nexus-experts = "nexus_simple.distributed.__main__:main"
 nexus-simple = "nexus_simple.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/R3zeProjects/neuro-simple"
+Homepage = "https://github.com/R3zeProjects/nexus"
+Repository = "https://github.com/R3zeProjects/nexus"
+Issues = "https://github.com/R3zeProjects/nexus/issues"
+Changelog = "https://github.com/R3zeProjects/nexus/blob/main/CHANGELOG.md"
+Security = "https://github.com/R3zeProjects/nexus/security/advisories/new"
 Author = "https://github.com/R3zeProjects"
 
 [tool.setuptools.packages.find]
@@ -37,7 +41,7 @@ include = ["nexus_simple*"]
 [tool.setuptools.package-data]
 "nexus_simple.bpcn" = ["weights/*.zip"]
 
-"nexus_simple" = ["lexical_rules.json", "native/acsoe/CMakeLists.txt", "native/acsoe/include/acsoe/*.hpp", "native/acsoe/src/*.cpp", "native/acsoe/src/*.hpp", "native/acsoe/apps/*.cpp", "native/acsoe/tests/*.cpp", "native/acsoe/tests/*.hpp", "native/acsoe/tests/*.py", "native/acsoe/examples/*", "native/acsoe/*.md", "native/acsoe/*.log"]
+"nexus_simple" = ["lexical_rules.json", "native/acsoe/CMakeLists.txt", "native/acsoe/include/acsoe/*.hpp", "native/acsoe/src/*.cpp", "native/acsoe/src/*.hpp", "native/acsoe/apps/*.cpp", "native/acsoe/tests/*.cpp", "native/acsoe/tests/*.hpp", "native/acsoe/tests/*.py", "native/acsoe/examples/*", "native/acsoe/*.md"]
 
 [tool.ruff]
 line-length = 110

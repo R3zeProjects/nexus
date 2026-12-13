@@ -1,5 +1,3 @@
-> **Historical document.** Its performance figures, paths and examples are not current acceptance evidence. See [the verified measurement procedure](REWRITE_CHECK.md).
-
 # RewritingEngine - Full Text Rewriting System
 
 ## Overview

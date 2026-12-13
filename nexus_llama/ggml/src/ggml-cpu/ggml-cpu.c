@@ -514,6 +514,12 @@ struct ggml_threadpool {
     int nexus_fp;
     int64_t nexus_fp_calls;
     int nexus_weights;
+    nx_band_stats_v1 * nexus_bands;
+    nx_dense_lookup_v1 nexus_dense_lookup;
+    void * nexus_dense_context;
+    const uint8_t * nexus_dense_view;
+    int nexus_residual;
+    nx_residual_stats_v1 * nexus_residual_stats;
     atomic_int nexus_route_error;
     nx_weight_stats_v1 * nexus_weight_stats;
     nx_expert_lookup_v1 nexus_view_lookup;
@@ -2072,12 +2078,38 @@ int ggml_nexus_weight_only_v1(struct ggml_threadpool * pool, int mode, nx_weight
     pool->nexus_view_lookup=NULL;
     pool->nexus_view_context=NULL;
     pool->nexus_views=NULL;
+    pool->nexus_dense_lookup=NULL;
+    pool->nexus_dense_context=NULL;
+    pool->nexus_dense_view=NULL;
+    pool->nexus_residual=0;
+    pool->nexus_residual_stats=NULL;
     pool->nexus_weight_stats=stats;
+    pool->nexus_bands=NULL;
     pool->nexus_weights=mode;
     return mode;
 }
 
-static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor) {
+int ggml_nexus_bands_v1(struct ggml_threadpool * pool, nx_band_stats_v1 * stats) {
+    if (!pool || pool->nexus_weights!=2) return -1;
+    pool->nexus_bands=stats;
+    return 0;
+}
+int ggml_nexus_dense_v1(struct ggml_threadpool * pool, nx_dense_lookup_v1 fn, void * context) {
+    if (!pool || !pool->nexus_weights || (fn && !context)) return -1;
+    pool->nexus_dense_lookup=fn;
+    pool->nexus_dense_context=context;
+    pool->nexus_dense_view=NULL;
+    return 0;
+}
+
+int ggml_nexus_residual_v1(struct ggml_threadpool * pool, int mode, nx_residual_stats_v1 * stats) {
+    if (!pool || mode<0 || mode>2 || (mode && (!stats || pool->nexus_weights!=2))) return -1;
+    pool->nexus_residual=mode;
+    pool->nexus_residual_stats=mode ? stats : NULL;
+    return mode;
+}
+
+static void ggml_compute_forward(struct ggml_compute_params * params, struct ggml_tensor * tensor, int node_n) {
     GGML_ASSERT(params);
 
     if (tensor->op == GGML_OP_NONE || ggml_is_empty(tensor)) {
@@ -2087,7 +2119,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
     if (params->threadpool->nexus_weights &&
         (tensor->op==GGML_OP_MUL_MAT || tensor->op==GGML_OP_MUL_MAT_ID) &&
         nx_weight_is_encoded(tensor->src[0]->type)) {
-        nx_weight_product(params,tensor);
+        nx_weight_product(params,tensor,node_n);
+        if (tensor->op==GGML_OP_MUL_MAT && params->threadpool->nexus_dense_lookup &&
+                !params->threadpool->nexus_dense_view) return;
         if (tensor->op==GGML_OP_MUL_MAT_ID && params->threadpool->nexus_view_lookup &&
                 !params->threadpool->nexus_views) return;
         if (tensor->op==GGML_OP_MUL_MAT) ggml_compute_forward_mul_mat_scale(params,tensor);
@@ -3523,10 +3557,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if (n_fused > 0) {
             node_n += n_fused;
         } else {
-            ggml_compute_forward(&params, node);
+            ggml_compute_forward(&params, node, node_n);
         }
 
-        if (state->ith == 0 && tp->nexus_view_lookup && node->op==GGML_OP_MUL_MAT_ID &&
+        if (state->ith == 0 && ((tp->nexus_view_lookup && node->op==GGML_OP_MUL_MAT_ID) ||
+                                (tp->nexus_dense_lookup && node->op==GGML_OP_MUL_MAT)) &&
                 atomic_load_explicit(&tp->nexus_route_error,memory_order_relaxed)) {
             atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
             tp->ec = GGML_STATUS_FAILED;
@@ -3748,6 +3783,12 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
         threadpool->nexus_trace      = NULL;
         threadpool->nexus_fp         = 0;
         threadpool->nexus_fp_calls   = 0;
+        threadpool->nexus_dense_lookup = NULL;
+        threadpool->nexus_dense_context = NULL;
+        threadpool->nexus_dense_view = NULL;
+        threadpool->nexus_residual = 0;
+        threadpool->nexus_residual_stats = NULL;
+        threadpool->nexus_bands = NULL;
         threadpool->nexus_weights   = 0;
         threadpool->nexus_weight_stats = NULL;
         threadpool->nexus_view_lookup = NULL;

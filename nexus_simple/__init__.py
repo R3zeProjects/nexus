@@ -116,7 +116,7 @@ if TYPE_CHECKING:
         LongQueryBackend,
     )
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = [
     "EngineError",
@@ -198,6 +198,11 @@ __all__ = [
     "write_aligned_slab",
     "detect_bus_topology",
     "benchmark_bus_paths",
+    "MIN_FREE_RAM_GB",
+    "MIN_FREE_VRAM_GB",
+    "detect_cpu_topology",
+    "enforce_process_ram_cap",
+    "get_safe_memory_budgets",
     "BugItem",
     "DeployReport",
     "DependencyCheck",
@@ -240,6 +245,10 @@ __all__ = [
     "accelerate_neural_model",
     "save_universal_slab",
     "load_universal_slab",
+    "MoEDeltaBank",
+    "MoELowRankBank",
+    "TieredMoECompressor",
+    "MoEHybridBank",
 ]
 
 _LAZY_RUNTIME_EXPORTS = frozenset(
@@ -268,6 +277,7 @@ _LAZY_RUNTIME_EXPORTS = frozenset(
         "MoEDeltaBank",
         "MoELowRankBank",
         "TieredMoECompressor",
+        "MoEHybridBank",
     }
 )
 

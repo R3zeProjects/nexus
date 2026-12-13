@@ -126,14 +126,14 @@ option(LLAMA_SANITIZE_ADDRESS   "llama: enable address sanitizer"   OFF)
 option(LLAMA_SANITIZE_UNDEFINED "llama: enable undefined sanitizer" OFF)
 
 # utils
-option(LLAMA_BUILD_COMMON "llama: build common utils library" ${LLAMA_STANDALONE})
+option(LLAMA_BUILD_COMMON "llama: build common utils library" OFF)
 
 # extra artifacts
-option(LLAMA_BUILD_TESTS     "llama: build tests"                                                                ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_TOOLS     "llama: build tools"                                                                ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_EXAMPLES  "llama: build examples"                                                             ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_SERVER    "llama: build server example"                                                       ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_APP       "llama: build the unified binary"                                                   ${LLAMA_STANDALONE})
+option(LLAMA_BUILD_TESTS     "llama: build tests"                                                                OFF)
+option(LLAMA_BUILD_TOOLS     "llama: build tools"                                                                OFF)
+option(LLAMA_BUILD_EXAMPLES  "llama: build examples"                                                             OFF)
+option(LLAMA_BUILD_SERVER    "llama: build server example"                                                       OFF)
+option(LLAMA_BUILD_APP       "llama: build the unified binary"                                                   OFF)
 option(LLAMA_BUILD_UI        "llama: build Llama Chat, the embedded chat app, for server"                         OFF)
 option(LLAMA_USE_PREBUILT_UI "llama: use prebuilt UI from HF Bucket when available" ON)
 option(LLAMA_CONNECT         "llama: include the llama-connect tool (downloads a prebuilt binary)"               OFF)
@@ -242,7 +242,7 @@ if (LLAMA_NEXUS)
 endif()
 
 # Nexus Simple C/C++ bindings (integration with nexus-fork)
-option(LLAMA_NEXUS_SIMPLE_BINDINGS "llama: build nexus-simple C/C++ bindings with benchmarks" ON)
+option(LLAMA_NEXUS_SIMPLE_BINDINGS "llama: build nexus-simple C/C++ bindings with benchmarks" OFF)
 
 #
 # utils, programs, examples and tests

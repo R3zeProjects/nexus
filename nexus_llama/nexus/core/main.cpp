@@ -6,6 +6,10 @@
 #include <ggml-nexus-kv.h>
 #include "verify-window.hpp"
 #include "transport.hpp"
+#include "flow-policy.hpp"
+#ifndef NEXUS_REFERENCE
+#include "flow-pool.hpp"
+#endif
 #include <llama.h>
 #include "llama-ext.h"
 #ifndef NEXUS_REFERENCE
@@ -60,6 +64,8 @@ class WorkerPool {
     nx_cpu_profile_v1 sample{};
     nx_cpu_fp_fn_v1 fp_fn=nullptr;
     std::unique_ptr<nx_weight_stats_v1> weight_stats;
+    std::unique_ptr<nx_band_stats_v1> bands;
+    std::unique_ptr<nx_residual_stats_v1> residual_stats;
     std::unique_ptr<nx_dag_stats_v1> dag_stats;
     std::unique_ptr<nx_factor_stats_v1> factor_stats;
     nx_cpu_trace_fn_v1 trace_fn=nullptr;
@@ -102,6 +108,14 @@ public:
         }
     }
 #ifndef NEXUS_REFERENCE
+    void configure_dense_views(ExpertWindow * views) {
+        auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!dev || !pool) throw std::runtime_error("dense_window_pool_missing");
+        auto reg=ggml_backend_dev_backend_reg(dev);
+        const auto fn=reinterpret_cast<nx_cpu_dense_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_dense_v1"));
+        if (!fn || fn(pool,ExpertWindow::dense_lookup,views)!=0)
+            throw std::runtime_error("dense_window_backend_unavailable");
+    }
     void configure_views(ExpertWindow * windows) {
         auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
         if (!dev || !pool) throw std::runtime_error("expert_window_pool_missing");
@@ -111,6 +125,43 @@ public:
             throw std::runtime_error("expert_window_backend_unavailable");
     }
 #endif
+    void configure_bands(const std::string & mode) {
+        if (mode=="legacy") return;
+        auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!dev || !pool) throw std::runtime_error("bands_pool_missing");
+        const auto reg=ggml_backend_dev_backend_reg(dev);
+        const auto fn=reinterpret_cast<nx_cpu_band_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_bands_v1"));
+        bands=std::make_unique<nx_band_stats_v1>();
+        if (!fn || fn(pool,bands.get())!=0) throw std::runtime_error("bands_not_available");
+    }
+    JSON band_usage() const {
+        if (!bands) return nullptr;
+        return {{"products",bands->products},{"rows",bands->rows},{"jobs",bands->jobs},
+                {"legacy_jobs",bands->legacy_jobs},{"direct_pair_rows",bands->direct_pair_rows}};
+    }
+    void configure_residual(const std::string & mode) {
+        if (mode=="baseline") return;
+        auto dev=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!dev || !pool) throw std::runtime_error("residual_pool_missing");
+        const auto reg=ggml_backend_dev_backend_reg(dev);
+        const auto fn=reinterpret_cast<nx_cpu_residual_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_residual_v1"));
+        residual_stats=std::make_unique<nx_residual_stats_v1>();
+        const int request=mode=="lean"?1:2;
+        if (!fn || fn(pool,request,residual_stats.get())!=request) throw std::runtime_error("residual_not_available");
+    }
+    JSON residual_usage() const {
+        if (!residual_stats) return nullptr;
+        nx_residual_lane_v1 s{};
+        for (auto & x:residual_stats->lane) {
+            s.eligible+=x.eligible; s.skipped+=x.skipped; s.restored+=x.restored;
+            s.eligible_elements+=x.eligible_elements; s.skipped_elements+=x.skipped_elements;
+            s.restored_elements+=x.restored_elements; s.zero_rows+=x.zero_rows; s.cold_bytes+=x.cold_bytes;
+        }
+        return {{"scope","cumulative split-SwiGLU up dots; not tokens, RSS or DRAM"},
+            {"eligible",s.eligible},{"skipped",s.skipped},{"restored",s.restored},
+            {"eligible_elements",s.eligible_elements},{"skipped_elements",s.skipped_elements},
+            {"restored_elements",s.restored_elements},{"unread_rows",s.zero_rows},{"logical_unread_bytes",s.cold_bytes}};
+    }
     JSON weight_usage() const {
         if (!weight_stats) return nullptr;
         uint64_t fast=0,slow=0,fast_id=0,slow_id=0,expanded=0,shared_cols=0;
@@ -213,11 +264,15 @@ class Engine {
     ggml_backend_dev_t device_list[2] = {nullptr, nullptr};
     Model model{nullptr, llama_model_free};
 #ifndef NEXUS_REFERENCE
-    std::unique_ptr<ExpertWindow> windows;
+    std::unique_ptr<ExpertWindow> windows, dense_windows;
 #endif
     WorkerPool workers;
     Context ctx{nullptr, llama_free};
     Batch batch{nullptr, llama_batch_ext_free};
+#ifndef NEXUS_REFERENCE
+    FlowPool flow_pool;
+    FlowPolicy flow_policy;
+#endif
     Sampler greedy{nullptr, llama_sampler_free};
     const llama_vocab * vocab = nullptr;
     llama_memory_t memory = nullptr;
@@ -298,24 +353,44 @@ class Engine {
         if (memory) llama_memory_clear(memory, false);
     }
 
-    void process(const int32_t * tokens, int n, bool every_output=false) {
-        limits.check();
-        llama_batch_ext_clear(batch.get());
+    static void prepare_batch(llama_batch_ext * target, const int32_t * tokens,
+                              size_t first, int n, bool every_output, bool need_last) {
+        llama_batch_ext_clear(target);
         for (int i = 0; i < n; ++i) {
-            const auto idx = llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
-            const llama_pos pos = llama_pos(active.size()) + i;
-            if (idx < 0 || !llama_batch_ext_set_pos(batch.get(), idx, &pos)) {
+            const auto idx = llama_batch_ext_add_token(target,0,tokens[i]);
+            const llama_pos pos = llama_pos(first) + i;
+            if (idx < 0 || !llama_batch_ext_set_pos(target,idx,&pos))
                 throw std::runtime_error("batch_rejected");
-            }
         }
-        for (int j=every_output ? 0 : n-1;j<n;++j) {
-            if (!llama_batch_ext_set_output_logits(batch.get(),j,true)) throw std::runtime_error("logit_request");
+        for (int j=every_output ? 0 : (need_last ? n-1 : n); j<n; ++j) {
+            if (!llama_batch_ext_set_output_logits(target,j,true)) throw std::runtime_error("logit_request");
         }
+    }
+
+    void process(const int32_t * tokens, int n, bool every_output=false, bool packed=false) {
+        limits.check();
+#ifndef NEXUS_REFERENCE
+        if (packed && n==1) {
+            if (llama_nexus_pack_text_v1(batch.get(),tokens,n,int(active.size()),true)<0)
+                throw std::runtime_error("decode_pack_rejected");
+        } else
+#else
+        (void)packed;
+#endif
+        {
+            prepare_batch(batch.get(),tokens,active.size(),n,every_output,true);
+        }
+        submit(batch.get(),tokens,n);
+    }
+
+    void submit(llama_batch_ext * target, const int32_t * tokens, int n) {
 #ifndef NEXUS_REFERENCE
         if (windows) windows->clear_error();
+        if (dense_windows) dense_windows->clear_error();
 #endif
-        const int rc = llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        const int rc = llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, target);
 #ifndef NEXUS_REFERENCE
+        if (rc && dense_windows && dense_windows->last_error()) throw std::runtime_error(dense_windows->dense_error());
         if (rc && windows && windows->last_error()) throw std::runtime_error(windows->last_error());
 #endif
         if (!rc && config.sync_chunk) llama_synchronize(ctx.get());
@@ -445,8 +520,18 @@ class Engine {
         text += piece;
     }
 
+    int request_flow(const JSON & r) const {
+        if (!r.contains("prefill_ring")) return config.prefill_ring;
+        if (config.weight_only=="off") throw std::invalid_argument("flow_requires_strict_cpu");
+        const auto & v=r.at("prefill_ring");
+        if (v.is_string() && v=="auto") return FlowPolicy::adaptive;
+        if (!v.is_number_integer() || v<0 || v>4) throw std::invalid_argument("invalid_flow_policy");
+        return v.get<int>();
+    }
+
     JSON generate(const JSON & r) {
         const auto start = Clock::now();
+        const int requested_flow=request_flow(r);
         const int limit = r.value("max_tokens", 32);
         const int timeout = r.value("timeout_ms", 120000);
         if (limit < 1 || limit >= config.ctx || timeout < 1 || timeout > 86400000) throw std::invalid_argument("invalid_limits");
@@ -455,6 +540,9 @@ class Engine {
         auto ns = r.value("namespace", std::string{});
         if (ns.size() > 256) throw std::invalid_argument("namespace_too_long");
         if (ns != space || r.value("reset", false)) {
+#ifndef NEXUS_REFERENCE
+            if (space!=ns) flow_pool.drop();
+#endif
             reset_active(); clear_history(); answers.clear(); space = ns;
         }
         if (config.profile_cpu) { llama_synchronize(ctx.get()); workers.decode_trace(false); }
@@ -484,21 +572,61 @@ class Engine {
         const auto before = checkpoint_ms;
         const auto route = resume(ids, reuse, r.value("restore_only", false));
         const size_t reused = active.size();
-        while (active.size() < ids.size()) {
-            size_t n = std::min<size_t>(config.batch, ids.size() - active.size());
-            // A stride-sized prefill can select a different quantized GEMM/GEMV path.
-            // In native mode capture only at normal batch boundaries, coalescing
-            // crossed stride marks. The decode grid is untouched in both modes.
-            const auto prior_grid = active.size()/config.stride;
-            if (states.enabled() && reuse && config.prefill_policy=="stride")
-                n = std::min(n, config.stride - active.size()%config.stride);
-            process(ids.data()+active.size(), int(n));
+        const size_t split = states.enabled() && reuse && config.prefill_policy=="stride" ? config.stride : 0;
+        auto after_batch = [&](size_t first) {
             if (states.enabled() && reuse && (active.size() < ids.size() || config.checkpoint_decode) &&
-                active.size()/config.stride > prior_grid) {
+                active.size()/config.stride > first/config.stride) {
                 snapshot(image);
                 workspace_peak = std::max(workspace_peak,image.capacity());
             }
+        };
+        InputFlowStats flow;
+        PackMeter meter;
+        size_t created=0;
+        const char * serial_reason=nullptr;
+        if (!requested_flow) {
+#ifndef NEXUS_REFERENCE
+            flow_pool.drop();
+#endif
+            while (active.size() < ids.size()) {
+                const auto part = next_span(active.size(),ids.size(),config.batch,split);
+                process(ids.data()+part.first,int(part.count));
+                after_batch(part.first);
+            }
         }
+#ifndef NEXUS_REFERENCE
+        else if (reused<ids.size()) {
+            using Ns=std::chrono::nanoseconds;
+            const auto tick=Clock::now();
+            auto decision=flow_policy.decide(requested_flow,reused,ids.size(),config.batch,split,
+                requested_flow==1 ? FlowPolicy::min_room : host_room());
+            serial_reason=decision.reason;
+            const size_t slots=decision.slots;
+            flow_pool.begin(ctx.get(),slots);
+            created=flow_pool.created;
+            // Host preparation and context execution write disjoint fields.
+            // Read the meter only after the producer is joined by input_flow.
+            flow=input_flow(reused,ids.size(),config.batch,split,slots,
+                [&](size_t i,InputSpan part) {
+                    const auto from=Clock::now();
+                    const auto recycled=llama_nexus_pack_text_v1(
+                        flow_pool.get(i),ids.data()+part.first,int(part.count),int(part.first),part.last);
+                    if (recycled<0) throw std::runtime_error("input_pack_rejected");
+                    meter.reused_rows+=size_t(recycled);
+                    meter.pack_ns+=std::chrono::duration_cast<Ns>(Clock::now()-from).count();
+                },
+                [&](size_t i,InputSpan part) {
+                    limits.check();
+                    if (part.first!=active.size()) throw std::runtime_error("input_order");
+                    const auto from=Clock::now();
+                    submit(flow_pool.get(i),ids.data()+part.first,int(part.count));
+                    meter.compute_ns+=std::chrono::duration_cast<Ns>(Clock::now()-from).count();
+                    meter.submitted+=part.count;
+                    after_batch(part.first);
+                });
+            meter.wall_ns=std::chrono::duration_cast<Ns>(Clock::now()-tick).count();
+        }
+#endif
         const auto prefill_end = checkpoint_ms;
         Tokens out;
         std::string text;
@@ -555,11 +683,11 @@ class Engine {
                     workers.set_bands(mode);
                 }
                 const auto tick=Clock::now();
-                process(c.ids.data(),int(c.count),true);
+                process(c.ids.data(),int(c.count),true,requested_flow!=0);
                 llama_synchronize(ctx.get());
                 feedback.observe(ms(tick)*1000.0);
             } else {
-                process(c.ids.data(),int(c.count),true);
+                process(c.ids.data(),int(c.count),true,requested_flow!=0);
             }
             ++verification.forward_calls;
             verification.rows+=c.count;
@@ -617,7 +745,7 @@ class Engine {
              {"probe_dynamic_us",feedback.probe_shared_us},{"probe_bands_us",feedback.probe_bands_us},
              {"estimated_trial_tax_us",feedback.estimated_trial_tax_us},
              {"last_median_dynamic_us",feedback.typical_shared_us},{"last_median_bands_us",feedback.typical_bands_us}};
-        return {{"event","result"},{"path",route},{"output",text},{"token_ids",out},{"transport",transport},
+        JSON result = {{"event","result"},{"path",route},{"output",text},{"token_ids",out},{"transport",transport},
                 {"finish_reason",finish},{"input_tokens",ids.size()},
                 {"verify_enabled",allow_draft},{"verify_batches",verification.batches},
                 {"draft_tokens",verification.proposed},{"accepted_draft_tokens",verification.accepted},
@@ -628,6 +756,24 @@ class Engine {
                 {"prompt_tokens_evaluated",ids.size()-reused},{"reused_tokens",reused},{"generator_calls",1},
                 {"ttft_ms",first_ms > 0 ? JSON(first_ms) : JSON(nullptr)},{"elapsed_ms",elapsed},
                 {"decode_ms",first_ms > 0 ? elapsed-first_ms : 0.0}};
+        if (requested_flow) {
+#ifndef NEXUS_REFERENCE
+            if (requested_flow==FlowPolicy::adaptive && !split && flow.batches>=4 && !states.enabled())
+                flow_policy.record(ids.size()-reused,size_t(config.batch),flow.slots,meter);
+#endif
+            const size_t skipped_rows = flow.batches ? flow.batches - 1 : 0;
+            const size_t output_width = config.top1 ? sizeof(llama_token) : sizeof(float)*llama_vocab_n_tokens(vocab);
+            result["input_flow"] = {{"slots",flow.slots},{"requested_slots",requested_flow<0?JSON("auto"):JSON(requested_flow)},
+                {"arena_slots_created",created},{"reused_sequence_rows",meter.reused_rows},
+                {"prepared_rows",meter.submitted},{"pack_ns",meter.pack_ns},{"submit_ns",meter.compute_ns},
+                {"pipeline_ns",meter.wall_ns},
+                {"serial_reason",serial_reason ? JSON(serial_reason) : JSON(nullptr)},
+                {"batches",flow.batches},{"peak_published_slots",flow.high_water},
+                {"producer_full_waits",flow.blocked},{"peak_published_id_bytes",flow.live_ids_peak*sizeof(int32_t)},
+                {"prompt_id_storage_bytes",ids.capacity()*sizeof(int32_t)},
+                {"output_rows_not_requested",skipped_rows},{"logical_output_bytes_not_requested",skipped_rows*output_width}};
+        }
+        return result;
     }
 
 public:
@@ -645,7 +791,7 @@ public:
         mp.progress_callback = Limits::progress;
         mp.progress_callback_user_data = &limits;
 #ifndef NEXUS_REFERENCE
-        if (config.map_policy=="demand") mp.load_mode=config.expert_window_mib ?
+        if (config.map_policy=="demand") mp.load_mode=(config.expert_window_mib || config.dense_window_mib) ?
             LLAMA_LOAD_MODE_MMAP_VIEWS : LLAMA_LOAD_MODE_MMAP_DEMAND;
         mp.nexus_vram_mib = limits.actual_mib - config.experts_mib;
         mp.nexus_split_experts = config.expert_split;
@@ -702,7 +848,13 @@ public:
         if (!ctx) throw std::runtime_error(limits.vk_rejected() ? "context_load_failed:vk_budget" : "context_load_failed");
         if (cfg.persistent_pool) workers.bind(ctx.get(),cfg.threads,cfg.thread_batch,cfg.cpu_stripes=="on" || cfg.cpu_stripes=="adaptive",cfg.profile_cpu);
         workers.configure_weights(cfg.weight_only);
+        workers.configure_bands(cfg.decode_policy);
+        workers.configure_residual(cfg.residual);
 #ifndef NEXUS_REFERENCE
+        if (cfg.dense_window_mib) {
+            dense_windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),cfg.dense_window_mib*MiB,cfg.dense_policy=="anchor");
+            workers.configure_dense_views(dense_windows.get());
+        }
         if (cfg.expert_window_mib) {
             windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),cfg.expert_window_mib*MiB);
             workers.configure_views(windows.get());
@@ -771,14 +923,14 @@ public:
         if (limits.device && !gpu_model) throw std::runtime_error("gpu_placement_missing");
         const auto * tmpl = llama_model_chat_template(model.get(), nullptr);
         const bool qwen4_text_v1 = tmpl && qwen4exp_arch(model.get()) && qwen4_text_template(tmpl);
-        return {{"event","ready"},{"weight_only",config.weight_only},{"float_only",config.float_only},{"fp_lane",config.fp_lane},{"persistent_pool",workers.active()},{"cpu_stripes",workers.striped()},{"cpu_transport",config.cpu_stripes},{"profile_cpu",workers.profiling()},{"product",product},{"version",1},{"reuse",config.reuse},
+        return {{"event","ready"},{"flow_protocol",2},{"residual_mode",config.residual},{"weight_only",config.weight_only},{"float_only",config.float_only},{"fp_lane",config.fp_lane},{"persistent_pool",workers.active()},{"cpu_stripes",workers.striped()},{"cpu_transport",config.cpu_stripes},{"profile_cpu",workers.profiling()},{"product",product},{"version",1},{"reuse",config.reuse},
                 {"qwen4_text_v1",qwen4_text_v1},
                 {"model_load_ms",model_load_ms},{"context_init_ms",context_init_ms},
                 {"kv_pages",{{"requested",config.kv_pages},{"mapped_bytes",kv_pages.mapped_bytes},
                              {"mapped_buffers",kv_pages.mapped_buffers},{"fallback_bytes",kv_pages.fallback_bytes},
                              {"no_hugepage_buffers",kv_pages.no_hugepage_buffers},
                              {"scope","ordinary CPU attention KV capacity, not resident memory"}}},
-                {"map_policy",config.map_policy=="auto"?"legacy":config.map_policy},{"expert_window_mib",config.expert_window_mib},
+                {"map_policy",config.map_policy=="auto"?"legacy":config.map_policy},{"expert_window_mib",config.expert_window_mib},{"dense_window_mib",config.dense_window_mib},{"dense_policy",config.dense_policy},{"decode_policy",config.decode_policy},
                 {"prefill_policy",config.prefill_policy},{"snapshot_codec",config.snapshot_codec},{"checkpoint_decode",config.checkpoint_decode},
                 {"vulkan",limits.vk_status()},{"sync_chunk",config.sync_chunk},
                 {"backend",limits.device ? JSON(ggml_backend_reg_name(ggml_backend_dev_backend_reg(limits.device))) : JSON("CPU")},
@@ -816,14 +968,21 @@ public:
         try {
             const auto op = r.value("op", "generate");
             JSON result;
+#ifndef NEXUS_REFERENCE
+            if (op=="reset") { flow_pool.drop(); flow_policy=FlowPolicy{}; }
+#endif
             if (op == "reset") { reset_active(); clear_history(); answers.clear(); result = {{"event","reset"}}; }
             else if (op == "audit_snapshots") result = audit(r.value("timeout_ms",120000));
             else if (op == "status") {
                 llama_synchronize(ctx.get());
-                result = {{"event","status"},{"vulkan",limits.vk_status()},{"weight_usage",workers.weight_usage()},{"cpu_stripe_calls",workers.stripe_calls()},{"fp_lane_calls",workers.fp_calls()},{"cpu_profile",workers.stats()}};
+                result = {{"event","status"},{"vulkan",limits.vk_status()},{"weight_usage",workers.weight_usage()},{"bands",workers.band_usage()},{"residual",workers.residual_usage()},{"cpu_stripe_calls",workers.stripe_calls()},{"fp_lane_calls",workers.fp_calls()},{"cpu_profile",workers.stats()}};
 #ifndef NEXUS_REFERENCE
                 if (config.weight_only!="off" || config.float_only) result["observed_cache"]=observed_cache();
                 if (windows) result["expert_views"]=windows->status();
+                if (dense_windows) {
+                    result["dense_views"]=dense_windows->status();
+                    result["dense_views"]["scope"]="2D CPU encoded matmul file views; not RSS, physical cache or disk IO";
+                }
                 result["graph_top1_rows"]=llama_nexus_top1_rows(ctx.get(),false);
                 result["graph_top1_gpu_rows"]=llama_nexus_top1_rows(ctx.get(),true);
 #endif
@@ -841,6 +1000,9 @@ public:
             return result;
         } catch (const std::exception & exc) {
             limits.start(0);
+#ifndef NEXUS_REFERENCE
+            flow_pool.drop();
+#endif
             reset_active();
             clear_history();
             answers.clear();
@@ -945,7 +1107,10 @@ int run(int argc, char ** argv) {
 #ifndef NEXUS_REFERENCE
             "  --auto | --variant auto|manual|generic|qwen|qwen4|llama|gpt|gemma|phi|moe|state\n"
             "  --list-variants | --model FILE --diagnose [--variant NAME] | --persistent-pool\n"
+            "  --prefill-ring auto|0..4 (strict CPU: adaptive, 0 legacy, 1 serial, 2..4 staged)\n"
             "  --map-policy auto|legacy|demand (demand skips bulk GGUF prefetch)\n"
+            "  --dense-window-mib N (CPU encoded matrix views; requires --keep-weights)\n"
+            "  --residual baseline|lean|repair (opt-in split SwiGLU approximation; --keep-weights)\n"
             "  --expert-window-mib N (bounded CPU expert views, not total working set; --keep-weights)\n"
             "  --profile-cpu (diagnostics only; not for speed claims)\n"
             "  --keep-weights (original GGUF, F32 activations/KV, CPU only)\n"

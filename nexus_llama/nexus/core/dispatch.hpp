@@ -289,6 +289,8 @@ inline JSON apply(Config & c,const Model & m,const std::vector<Device> & availab
             c.weight_only="reference";
             notes.push_back("no_simd_use_weight_only_reference");
         }
+        if (c.residual!="baseline" && c.weight_only!="fused") throw std::invalid_argument("residual_requires_fused_kernel");
+        if (c.residual!="baseline") notes.push_back("experimental_approximate_split_swiglu");
         notes.push_back("original_weight_codes_float32_activation_float32_kv");
         notes.push_back("no_legacy_quantized_activation_fallback");
         if (m.stateful()) notes.push_back("recurrent_backend_state_distinct_from_attention_kv");
@@ -337,19 +339,27 @@ inline JSON apply(Config & c,const Model & m,const std::vector<Device> & availab
     if (c.expert_window_mib && (!m.experts || !m.used || m.experts>4096 || c.weight_only=="off" ||
             selected.gpu || c.map_policy=="legacy"))
         throw std::invalid_argument("expert_window_requires_strict_cpu_moe");
+    if (c.decode_policy!="legacy" && (c.decode_policy!="bands" || c.weight_only!="fused" || selected.gpu))
+        throw std::invalid_argument("bands_requires_strict_fused_cpu");
+    if (c.dense_policy!="legacy" && (c.dense_policy!="anchor" || !c.dense_window_mib))
+        throw std::invalid_argument("invalid_dense_policy_or_missing_window");
+    if (c.dense_window_mib && (c.weight_only=="off" || selected.gpu || c.map_policy=="legacy"))
+        throw std::invalid_argument("dense_window_requires_strict_cpu");
     if (c.map_policy=="auto") {
-        const bool demand=c.weight_only!="off" && (c.expert_window_mib || m.arch=="qwen4exp" ||
+        const bool demand=c.weight_only!="off" && (c.dense_window_mib || c.expert_window_mib || m.arch=="qwen4exp" ||
             (m.experts && m.bytes>=4096*MiB) || (c.working_mib && m.bytes>c.working_mib*MiB));
         c.map_policy=demand?"demand":"legacy";
     }
     if (c.map_policy=="demand") notes.push_back("skip_whole_mapping_prefetch");
+    if (c.dense_window_mib) notes.push_back("bound_encoded_dense_views_not_os_cache");
+    if (c.dense_policy=="anchor") notes.push_back("soft_retain_dominant_dense_view");
     if (c.expert_window_mib) notes.push_back("bound_selected_expert_views_not_os_cache");
     if (m.experts) notes.push_back("routed_model_keep_expert_cache_explicit");
     if (rule.plan==Plan::local_gpt && !m.chat) notes.push_back("raw_prompt_no_chat_template");
     if (m.stateful() && !c.draft) notes.push_back("no_speculative_state_slots");
     if (!m.complete) notes.push_back("metadata_only_incomplete_payload");
     return {{"requested",c.variant},{"variant",rule.name},{"architecture",m.arch},
-        {"map_policy",c.map_policy},{"expert_window_mib",c.expert_window_mib},
+        {"residual_mode",c.residual},{"dense_window_mib",c.dense_window_mib},{"dense_policy",c.dense_policy},{"decode_policy",c.decode_policy},{"map_policy",c.map_policy},{"expert_window_mib",c.expert_window_mib},
         {"weight_only",c.weight_only},{"activation_policy",c.weight_only!="off"?"f32_weight_dot":"backend_default"},
         {"k_cache",c.k_cache},{"v_cache",c.v_cache},{"float_only",c.float_only},{"fp_lane",c.fp_lane},{"fp_rows_per_tile",cpu.fp_rows},
         {"cpu_kernel_build",cpu.isa},{"cpu_features",cpu.features},{"eligible_matvec_tensors",candidate_count},{"backend",selected.backend},{"device",selected.name},{"gpu_mib",c.gpu_mib},
