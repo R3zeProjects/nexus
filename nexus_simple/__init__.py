@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .memory import NexusMemory, chunk_text
     from .native_engine import EngineError, NativeConfig, NexusSession
+    from .cpu_isa import CpuCapabilities, detect_cpu_capabilities
     from .context.intent_buffer import IntentBuffer, IntentEntry
     from .context.pipeline import ContextPipeline
     from .context.tiered_store import ColdRecord, CoverageReport, HotColdContextManager, HotEntry
@@ -116,12 +117,14 @@ if TYPE_CHECKING:
         LongQueryBackend,
     )
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 __all__ = [
     "EngineError",
     "NativeConfig",
     "NexusSession",
+    "CpuCapabilities",
+    "detect_cpu_capabilities",
     "ComponentFactories",
     "NexusConfig",
     "StorageSettings",
@@ -290,6 +293,7 @@ _EXPORTS = {
     for owner, symbols in {
         "memory": ("NexusMemory", "chunk_text"),
         "native_engine": ("EngineError", "NativeConfig", "NexusSession"),
+        "cpu_isa": ("CpuCapabilities", "detect_cpu_capabilities"),
         "context.intent_buffer": ("IntentBuffer", "IntentEntry"),
         "context.pipeline": ("ContextPipeline",),
         "context.tiered_store": ("ColdRecord", "CoverageReport", "HotColdContextManager", "HotEntry"),

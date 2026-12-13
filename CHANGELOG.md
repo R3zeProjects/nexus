@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.7.2] - 2026-12-13
+
+### Added
+- **Automatic CPU ISA detection & multi-tier release dispatch (`nexus_simple/cpu_isa.py`):**
+  pure-stdlib CPU capability prober (`CpuCapabilities`, `detect_cpu_capabilities`, Beta)
+  using Win32 `kernel32.IsProcessorFeaturePresent`, Linux `/proc/cpuinfo`, and macOS `sysctl`.
+  Automatically selects the fastest supported x86-64 tier (`avx512` → `avx2` → `avx` → `sse42`,
+  or `arm64`), verifies `SHA256SUMS.txt`, runs a live `--list-devices` hardware smoke check,
+  and steps down the fallback ladder if an instruction set fails on host silicon.
+- **Multi-ISA prebuilt binaries & `nexus download-engine`:** GitHub Release `v0.7.2` ships
+  static Windows x64 binaries for `avx512`, `avx2`, `avx`, and `sse42` alongside `SHA256SUMS.txt`
+  and `isa-manifest.json`; `install.ps1` and `nexus download-engine` auto-pick the exact match.
+- **Target ISA flags in `start.py build`:** added `--isa auto|native|avx512|avx2|avx|sse42`
+  and `--skip-tests` for reproducible multi-ISA builds, plus automatic lookup of `bin/nexus-engine.exe`.
+- **Expanded `nexus doctor` & offline test suite:** `nexus doctor` now reports host CPU ISA
+  flags, selected tier, fallback chain, and installed binary ISA metadata; added `tests/test_cpu_isa.py`.
+
 ## [0.7.1] - 2026-12-13
 
 ### Added

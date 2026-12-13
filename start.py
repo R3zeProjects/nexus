@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from nexus_simple import EngineError, NativeConfig, NexusSession
+from nexus_simple.cpu_isa import SUPPORTED_BUILD_ISAS, cmake_flags_for_isa
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BUILD = ROOT / "build-flow"
@@ -30,10 +31,10 @@ def worker_path(directory, explicit=None):
         return worker
     name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
     out = directory.resolve() / "bin"
-    for path in (out / "Release" / name, out / name):
+    for path in (out / "Release" / name, out / name, ROOT / "bin" / name):
         if path.is_file():
             return path
-    raise ValueError("Build first with 'python start.py build', or pass --worker PATH")
+    raise ValueError("Build first with 'python start.py build', run '.\\install.ps1', or pass --worker PATH")
 
 
 def _windows_msvc_env() -> dict[str, str] | None:
@@ -82,9 +83,21 @@ def build(args):
         raise ValueError("--jobs must be 1..128")
     if build_dir in (ROOT, ROOT / "nexus_llama"):
         raise ValueError("Select a separate build directory")
-    configure = ["cmake", "-S", str(ROOT / "nexus_llama"), "-B", str(build_dir),
-                 "-DCMAKE_BUILD_TYPE=Release", "-DGGML_NATIVE=ON", "-DGGML_VULKAN=OFF",
-                 "-DLLAMA_NEXUS=ON", "-DLLAMA_NEXUS_CORE=ON", "-DNEXUS_BUILD_TESTS=ON"]
+    isa = getattr(args, "isa", "auto")
+    isa_flags = cmake_flags_for_isa(isa)
+    configure = [
+        "cmake",
+        "-S",
+        str(ROOT / "nexus_llama"),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        *isa_flags,
+        "-DGGML_VULKAN=OFF",
+        "-DLLAMA_NEXUS=ON",
+        "-DLLAMA_NEXUS_CORE=ON",
+        "-DNEXUS_BUILD_TESTS=ON",
+    ]
     build_env = None
     if os.name == "nt":
         configure += ["-DBUILD_SHARED_LIBS=OFF"]
@@ -94,9 +107,10 @@ def build(args):
     subprocess.run(configure, check=True, env=build_env)
     subprocess.run(["cmake", "--build", str(build_dir), "--config", "Release",
                     "--parallel", str(args.jobs)], check=True, env=build_env)
-    subprocess.run(["ctest", "--test-dir", str(build_dir), "-C", "Release",
-                    "--output-on-failure", "--no-tests=error"], check=True, env=build_env)
-    print("Ready:", worker_path(build_dir))
+    if not getattr(args, "skip_tests", False):
+        subprocess.run(["ctest", "--test-dir", str(build_dir), "-C", "Release",
+                        "--output-on-failure", "--no-tests=error"], check=True, env=build_env)
+    print(f"Ready ({isa}):", worker_path(build_dir))
 
 
 def mode(value):
@@ -235,6 +249,10 @@ def main():
         p.add_argument("--build-dir", type=Path, default=DEFAULT_BUILD)
         if name == "build":
             p.add_argument("--jobs", type=int, default=4)
+            p.add_argument("--isa", choices=SUPPORTED_BUILD_ISAS, default="auto",
+                           help="Target CPU instruction set (auto detects host CPU capabilities)")
+            p.add_argument("--skip-tests", action="store_true",
+                           help="Skip running ctest after build (useful for cross-ISA builds like avx512)")
             continue
         p.add_argument("--model", type=Path, required=True)
         p.add_argument("--worker", type=Path)

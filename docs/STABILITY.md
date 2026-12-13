@@ -59,6 +59,7 @@
 | `BugItem`, `DeployReport`, `DependencyCheck`, `ConfigurateReport`, `OpsRunner` | Experimental | отладочные ops-утилиты |
 | `RewritingEngine`, `RewritingEngineConfig`, `RewriteMetrics`, `RewriteResult`, `RewriteError`, `rewrite_text_simple` | Beta | ограниченный асинхронный движок переписывания текста и промптов с проверкой `finish_reason` и метриками |
 | `NativeConfig`, `NexusSession`, `EngineError` | Beta | клиент локального нативного воркера `nexus-engine` (Nexus Anchor / Flow 2) |
+| `CpuCapabilities`, `detect_cpu_capabilities` | Beta | кроссплатформенный детект CPU ISA (`avx512`/`avx2`/`avx`/`sse42`/`arm64`) и автоподбор бинарника `nexus-engine` |
 | distributed-подсистема (`python -m nexus_simple.distributed`) | Experimental | включается только явной конфигурацией |
 | ACSOE-рантайм (`native/acsoe`, `model="acsoe"`) | Experimental | без GPU, рост стоимости с длиной контекста |
 

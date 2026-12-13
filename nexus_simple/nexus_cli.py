@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .cpu_isa import DEFAULT_RELEASE_REPO, detect_cpu_capabilities, download_engine_for_host
 
 
 def _find_engine_binary() -> Path | None:
@@ -43,11 +44,13 @@ def _find_engine_binary() -> Path | None:
 
 
 def _probe_environment() -> dict[str, Any]:
-    """Collect hardware, optional packages, and recommended Nexus profiles."""
+    """Collect hardware, CPU ISA capabilities, optional packages, and recommended profiles."""
+    caps = detect_cpu_capabilities()
     info: dict[str, Any] = {
         "nexus_version": __version__,
         "python": platform.python_version(),
         "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "cpu_isa": caps.to_dict(),
         "ram_gb": None,
         "cuda_available": False,
         "gpu_name": None,
@@ -55,6 +58,7 @@ def _probe_environment() -> dict[str, Any]:
         "triton_available": False,
         "packages": {},
         "nexus_engine_bin": None,
+        "nexus_engine_isa": None,
         "recommended_image_profile": "eco",
         "recommended_llm_mode": "compact",
     }
@@ -86,6 +90,14 @@ def _probe_environment() -> dict[str, Any]:
 
     eng = _find_engine_binary()
     info["nexus_engine_bin"] = str(eng) if eng else None
+    if eng is not None:
+        isa_meta_path = eng.with_suffix(".isa.json")
+        if isa_meta_path.is_file():
+            try:
+                isa_meta = json.loads(isa_meta_path.read_text(encoding="utf-8"))
+                info["nexus_engine_isa"] = isa_meta.get("selected_tier")
+            except (OSError, json.JSONDecodeError):
+                info["nexus_engine_isa"] = None
 
     vram = info["vram_gb"] or 0.0
     ram = info["ram_gb"] or 16.0
@@ -117,19 +129,55 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"Nexus AI v{info['nexus_version']} — Environment Doctor")
     print("-" * 52)
     print(f"Python       : {info['python']} on {info['platform']}")
+    cpu_isa = info["cpu_isa"]
+    isa_flags = [
+        k
+        for k in ("sse42", "avx", "f16c", "fma", "avx2", "avx512f", "neon")
+        if cpu_isa.get(k)
+    ]
+    print(f"CPU ISA      : tier={cpu_isa['tier']} (flags: {', '.join(isa_flags) or 'baseline'})")
+    print(f"ISA Fallback : {' -> '.join(cpu_isa['fallback_chain'])}")
     print(f"System RAM   : {info['ram_gb']} GiB" if info["ram_gb"] else "System RAM   : (install psutil for exact RAM)")
     if info["cuda_available"]:
         print(f"CUDA GPU     : {info['gpu_name']} ({info['vram_gb']} GiB VRAM)")
     else:
         print("CUDA GPU     : not detected (CPU / external server mode)")
     print(f"Triton NF4   : {'READY' if info['triton_available'] else 'not installed (pip install triton-windows on Windows)'}")
-    engine_hint = "not found (run .\\install.ps1 or python start.py build)"
+    engine_hint = "not found (run .\\install.ps1 or nexus download-engine)"
     engine_str = info["nexus_engine_bin"] or engine_hint
+    if info["nexus_engine_isa"]:
+        engine_str = f"{engine_str} [isa={info['nexus_engine_isa']}]"
     print(f"nexus-engine : {engine_str}")
     print("Packages     : " + ", ".join(f"{k}={v or 'missing'}" for k, v in info["packages"].items()))
     print("-" * 52)
     print(f"Recommended image profile : {info['recommended_image_profile']}")
     print(f"Recommended LLM mode      : {info['recommended_llm_mode']}")
+    return 0
+
+
+def _cmd_download_engine(args: argparse.Namespace) -> int:
+    exe_name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
+    dest = Path(args.dest) if args.dest else Path.cwd() / "bin" / exe_name
+    version = args.version or f"v{__version__}"
+    try:
+        meta = download_engine_for_host(
+            dest,
+            version=version,
+            isa=args.isa,
+            repo=args.repo,
+            verify_sha256=not args.no_verify,
+            smoke_test=not args.no_smoke,
+        )
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(meta, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"Installed {meta['asset']} (tier={meta['selected_tier']}, "
+            f"sha256_verified={meta['sha256_verified']}, smoke_tested={meta['smoke_tested']}) -> {meta['path']}"
+        )
     return 0
 
 
@@ -219,8 +267,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"nexus {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Inspect hardware, CUDA/Triton, nexus-engine binary, and recommended profiles")
+    p_doc = sub.add_parser("doctor", help="Inspect hardware, CPU ISA, CUDA/Triton, nexus-engine binary, and profiles")
     p_doc.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
+
+    p_dl = sub.add_parser("download-engine", help="Auto-detect CPU ISA and download matching prebuilt nexus-engine binary")
+    p_dl.add_argument("--version", default=f"v{__version__}", help="GitHub release tag (default: current version)")
+    p_dl.add_argument("--isa", default="auto", choices=("auto", "avx512", "avx2", "avx", "sse42"), help="CPU ISA tier")
+    p_dl.add_argument("--dest", default=None, help="Destination executable path (default: ./bin/nexus-engine.exe)")
+    p_dl.add_argument("--repo", default=DEFAULT_RELEASE_REPO, help="GitHub repo slug")
+    p_dl.add_argument("--no-verify", action="store_true", help="Skip SHA256 verification")
+    p_dl.add_argument("--no-smoke", action="store_true", help="Skip --list-devices hardware smoke test")
+    p_dl.add_argument("--json", action="store_true", help="Print installation metadata as JSON")
 
     p_draw = sub.add_parser("draw", help="Generate an image locally via nexus_image (Z-Image-Turbo / eco Triton NF4->FP8)")
     p_draw.add_argument("prompt", help="Text prompt to render")
@@ -287,6 +344,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(raw)
     if args.command == "doctor":
         return _cmd_doctor(args)
+    if args.command == "download-engine":
+        return _cmd_download_engine(args)
     if args.command == "draw":
         return _cmd_draw(args)
     if args.command == "edit":

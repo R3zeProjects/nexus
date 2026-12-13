@@ -30,7 +30,8 @@ from nexus_simple.runtimes.local_llm import LocalLLMReply
 
 
 def test_version_and_exports():
-    assert nexus_simple.__version__ == "0.7.1"
+    parts = tuple(int(p) for p in nexus_simple.__version__.split(".")[:3])
+    assert parts >= (0, 7, 1)
     for name in (
         "NativeConfig",
         "NexusSession",

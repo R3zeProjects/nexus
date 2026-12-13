@@ -1,16 +1,21 @@
 <#
 .SYNOPSIS
-    One-command Windows installer for Nexus AI v0.7.1.
-    Installs the unified Python package (nexus_simple + nexus_image + nexus_studio)
-    and downloads the prebuilt static nexus-engine-win64-avx2.exe binary (no MSVC needed).
+    One-command Windows installer for Nexus AI v0.7.2 with automatic CPU ISA selection.
+    Installs the unified Python package (nexus_simple + nexus_image + nexus_studio),
+    probes host CPU capabilities (AVX-512 / AVX2 / AVX / SSE4.2), downloads the optimal
+    prebuilt static nexus-engine binary, verifies SHA256, and hardware smoke-tests it
+    with automatic fallback down the ISA ladder.
 
 .EXAMPLE
     .\install.ps1
-    .\install.ps1 -Extras "all"
+    .\install.ps1 -Isa avx2
+    .\install.ps1 -Extras "all" -InstallTriton
     .\install.ps1 -SkipEngine
 #>
 param(
-    [string]$Version = "v0.7.1",
+    [string]$Version = "v0.7.2",
+    [ValidateSet("auto", "avx512", "avx2", "avx", "sse42")]
+    [string]$Isa = "auto",
     [string]$Extras = "native,image,studio",
     [string]$Python = "python",
     [switch]$SkipEngine,
@@ -23,7 +28,7 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $BinDir = Join-Path $Root "bin"
 $EnginePath = Join-Path $BinDir "nexus-engine.exe"
 
-Write-Host "==> Installing Nexus AI ($Version) from $Root" -ForegroundColor Cyan
+Write-Host "==> Installing Nexus AI ($Version, isa=$Isa) from $Root" -ForegroundColor Cyan
 
 if ([string]::IsNullOrWhiteSpace($Extras)) {
     & $Python -m pip install -e $Root
@@ -41,28 +46,11 @@ if ($InstallTriton) {
 
 if (-not $SkipEngine) {
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-    $AssetUrl = "https://github.com/$Repo/releases/download/$Version/nexus-engine-win64-avx2.exe"
-    $SumUrl = "https://github.com/$Repo/releases/download/$Version/SHA256SUMS.txt"
-
-    Write-Host "==> Downloading prebuilt nexus-engine ($Version)..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $AssetUrl -OutFile $EnginePath -UseBasicParsing
-
-    try {
-        $SumsText = (Invoke-WebRequest -Uri $SumUrl -UseBasicParsing).Content
-        $ExpectedLine = ($SumsText -split "`r?`n") | Where-Object { $_ -match "nexus-engine-win64-avx2\.exe" } | Select-Object -First 1
-        if ($ExpectedLine) {
-            $ExpectedHash = ($ExpectedLine.Trim() -split "\s+")[0].ToUpperInvariant()
-            $ActualHash = (Get-FileHash -Algorithm SHA256 -Path $EnginePath).Hash.ToUpperInvariant()
-            if ($ActualHash -ne $ExpectedHash) {
-                Remove-Item -Force $EnginePath -ErrorAction SilentlyContinue
-                throw "SHA256 mismatch! Expected $ExpectedHash, got $ActualHash"
-            }
-            Write-Host "    SHA256 verified: $ActualHash" -ForegroundColor Green
-        }
-    } catch {
-        Write-Warning "Could not verify SHA256SUMS.txt automatically: $_"
+    Write-Host "==> Probing CPU instruction sets & downloading optimal nexus-engine ($Version)..." -ForegroundColor Cyan
+    & $Python -m nexus_simple.nexus_cli download-engine --version $Version --isa $Isa --repo $Repo --dest $EnginePath
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to install matching nexus-engine binary (exit code $LASTEXITCODE)"
     }
-    Write-Host "    Installed native engine to $EnginePath" -ForegroundColor Green
 }
 
 Write-Host ""

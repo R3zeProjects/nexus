@@ -1,8 +1,8 @@
-# Nexus AI (`v0.7.1`)
+# Nexus AI (`v0.7.2`)
 
-**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on consumer Windows/Linux hardware — zero cloud keys, zero Docker.**
+**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on consumer Windows/Linux hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/version-0.7.1-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.2-blue.svg)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
 
@@ -57,25 +57,36 @@ Generated 100% locally on an **RTX 4060 Ti 16 GB + Ryzen 7 PRO 1700X (32 GiB RAM
 
 ## Quick Installation
 
-### Windows (1 command — downloads prebuilt `nexus-engine.exe`, no C++ compiler required)
+### Windows (1 command — auto-detects your CPU ISA & downloads the fastest matching `nexus-engine.exe`)
 
 ```powershell
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
 .\install.ps1
-# Optional: enable Triton NF4->FP8 GPU kernels on Windows CUDA environments:
-.\install.ps1 -InstallTriton
+# Optional: override ISA tier or install Triton NF4->FP8 GPU kernels:
+.\install.ps1 -Isa avx2 -InstallTriton
 ```
+
+#### Automatic CPU Instruction Set Selection (`v0.7.2`)
+
+`install.ps1` and `nexus download-engine` probe your CPU via Win32 `IsProcessorFeaturePresent` (Linux: `/proc/cpuinfo`, macOS: `sysctl`), select the fastest prebuilt binary, verify `SHA256SUMS.txt`, and run a live `nexus-engine --list-devices` hardware check with automatic fallback down the ladder:
+
+| Tier | Release Asset | Target CPUs | Fallback |
+|---|---|---|---|
+| **`avx512`** | `nexus-engine-win64-avx512.exe` | Intel 11th+ gen / Xeon / AMD Zen 4 & Zen 5 | `avx512 → avx2 → avx → sse42` |
+| **`avx2`** | `nexus-engine-win64-avx2.exe` | Intel Haswell+ (4th–14th gen) / AMD Zen 1–3 | `avx2 → avx → sse42` |
+| **`avx`** | `nexus-engine-win64-avx.exe` | Intel Sandy/Ivy Bridge / Xeon E5 v1–v2 | `avx → sse42` |
+| **`sse42`** | `nexus-engine-win64-sse42.exe` | Universal x86-64 baseline / older VMs | `sse42` |
 
 ### Linux / macOS / Manual `pip`
 
 ```bash
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
-pip install -e .                  # zero-dependency core (NexusMemory + CLI)
-pip install -e ".[all]"           # + numpy, Pillow, scipy, psutil
-pip install -e ".[faiss,st]"      # + FAISS & sentence-transformers
-python start.py build --jobs 8    # optional: compile native nexus-engine from source
+pip install -e .                           # zero-dependency core (NexusMemory + CLI)
+pip install -e ".[all]"                    # + numpy, Pillow, scipy, psutil
+pip install -e ".[faiss,st]"               # + FAISS & sentence-transformers
+python start.py build --isa auto --jobs 8  # compile native nexus-engine for your CPU ISA
 ```
 
 ---
