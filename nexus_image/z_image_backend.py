@@ -895,11 +895,11 @@ class HeavyZImageSession:
             self.transformer = empty_tr.eval()
             fused_swiglu = 0
             fused_qkv = 0
-            if (self.quant_mode in ("fp8", "mixed") or self.resource_profile.quant_scheme == "fp8") and not zero_copy_ram:
-                from nexus_simple.runtimes.packed_layers import fuse_fp8_qkv, fuse_fp8_swiglu
+            if not zero_copy_ram:
+                from nexus_simple.runtimes.packed_layers import fuse_packed_qkv, fuse_packed_swiglu
 
-                fused_swiglu = fuse_fp8_swiglu(self.transformer)
-                fused_qkv = fuse_fp8_qkv(self.transformer)
+                fused_swiglu = fuse_packed_swiglu(self.transformer)
+                fused_qkv = fuse_packed_qkv(self.transformer)
             if stream_mode:
                 from nexus_simple.runtimes.packed_layers import pin_module_tensors
 
@@ -976,11 +976,11 @@ class HeavyZImageSession:
                 save_ms = float(s_info["elapsed_ms"])
             fused_swiglu = 0
             fused_qkv = 0
-            if self.quant_mode == "fp8" or self.resource_profile.quant_scheme == "fp8":
-                from nexus_simple.runtimes.packed_layers import fuse_fp8_qkv, fuse_fp8_swiglu
+            if not stream_mode:
+                from nexus_simple.runtimes.packed_layers import fuse_packed_qkv, fuse_packed_swiglu
 
-                fused_swiglu = fuse_fp8_swiglu(self.transformer)
-                fused_qkv = fuse_fp8_qkv(self.transformer)
+                fused_swiglu = fuse_packed_swiglu(self.transformer)
+                fused_qkv = fuse_packed_qkv(self.transformer)
             if stream_mode:
                 from nexus_simple.runtimes.packed_layers import pin_module_tensors
 
@@ -1044,6 +1044,21 @@ class HeavyZImageSession:
         )
         self._pipes[mode] = pipe
         return pipe
+
+    def unload(self) -> None:
+        """Release GPU transformer, VAE, cached text encoder, and diffusers pipelines cleanly."""
+        self.transformer = None
+        self.vae = None
+        self._cached_te = None
+        self._pipes.clear()
+
+
+@_exclusive
+def clear_heavy_zimage_sessions() -> None:
+    """Unload and evict all cached HeavyZImageSession instances to reclaim GPU VRAM."""
+    for old_sess in list(_SESSION_CACHE.values()):
+        old_sess.unload()
+    release_heavy_zimage_session()
 
 
 @_exclusive
