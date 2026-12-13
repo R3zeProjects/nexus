@@ -3,6 +3,7 @@
 Pure standard-library module (zero third-party imports) so it works during
 installation, minimal wheel checks, and offline diagnostics.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -194,7 +195,9 @@ def _probe_macos_flags() -> dict[str, bool]:
     combined = ""
     for key in ("machdep.cpu.features", "machdep.cpu.leaf7_features"):
         try:
-            out = subprocess.check_output(["sysctl", "-n", key], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            out = subprocess.check_output(
+                ["sysctl", "-n", key], text=True, stderr=subprocess.DEVNULL, timeout=5
+            )
             combined += " " + out
         except (OSError, subprocess.SubprocessError):
             continue
@@ -526,7 +529,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         enabled = [
             name
-            for name in ("sse2", "sse3", "ssse3", "sse41", "sse42", "avx", "f16c", "fma", "avx2", "avx512f", "neon")
+            for name in (
+                "sse2",
+                "sse3",
+                "ssse3",
+                "sse41",
+                "sse42",
+                "avx",
+                "f16c",
+                "fma",
+                "avx2",
+                "avx512f",
+                "neon",
+            )
             if getattr(caps, name)
         ]
         print(f"CPU Arch       : {caps.arch} ({caps.os_name})")

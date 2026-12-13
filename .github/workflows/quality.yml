@@ -23,10 +23,10 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -38,10 +38,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
-            BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            BASE_SHA="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
           fi
-          if [[ -n "$BASE_SHA" ]]; then
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" -- '*.py' > changed-python-files.txt
           else
             git ls-files '*.py' > changed-python-files.txt
@@ -73,8 +73,8 @@ jobs:
     # Включается как блокирующий гейт после стабилизации аннотаций.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -95,8 +95,8 @@ jobs:
       matrix:
         python: ["3.10", "3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -109,12 +109,31 @@ jobs:
       - name: pytest
         run: pytest tests/ -q --cov=nexus_simple --cov-report=xml --cov-report=term
 
+  tests-multimodal:
+    name: tests-multimodal
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: install image & studio extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[image,studio]" pytest
+      - name: pytest nexus_image & nexus_studio
+        run: |
+          pytest tests_image/ -q
+          pytest tests_studio/ -q -k "not local_models_registry_and_gating and not real_dpt_midas"
+
   stability:
     name: stability
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: check stability coverage
@@ -124,10 +143,10 @@ jobs:
     name: security
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -140,10 +159,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]]; then
-            BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            BASE_SHA="$(git rev-parse --verify HEAD^ 2>/dev/null || true)"
           fi
-          if [[ -n "$BASE_SHA" ]]; then
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$GITHUB_SHA" -- '*.py' > changed-python-files.txt
           else
             git ls-files '*.py' > changed-python-files.txt
@@ -159,12 +178,12 @@ jobs:
             echo "No changed Python files to security-scan."
           fi
       - name: pip-audit
-        # Первые две недели не блокирует: транзитивные CVE без фикса.
+        # Audit third-party dependencies while skipping the local editable nexus_simple package.
         continue-on-error: true
-        run: pip-audit --strict
+        run: pip-audit --skip-editable --strict
       - name: gitleaks
         # Для публичных репозиториев лицензия не требуется.
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -174,10 +193,10 @@ jobs:
     # Включается как блокирующий после появления базового покрытия.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -193,16 +212,18 @@ jobs:
         run: |
           if [[ -n "${{ github.base_ref }}" ]]; then
             diff-cover coverage.xml --compare-branch="origin/${{ github.base_ref }}" --fail-under=70
-          else
+          elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
             diff-cover coverage.xml --compare-branch="$(git rev-parse HEAD^)" --fail-under=70
+          else
+            echo "No parent commit available for diff-cover."
           fi
 
   sbom:
     name: sbom
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -213,7 +234,7 @@ jobs:
           pip install cyclonedx-bom
       - name: generate sbom
         run: cyclonedx-py environment -o sbom.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sbom
           path: sbom.json
@@ -223,8 +244,8 @@ jobs:
     name: wheel-minimal
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -286,8 +307,8 @@ jobs:
     name: faiss
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -322,10 +343,10 @@ jobs:
     needs: [wheel-minimal, faiss]
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip

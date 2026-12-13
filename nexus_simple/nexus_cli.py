@@ -3,6 +3,7 @@
 Zero third-party imports at module load time so `pip install` minimal wheels and
 offline environments keep fast startup (<50 ms) and clean import boundaries.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -69,7 +70,16 @@ def _probe_environment() -> dict[str, Any]:
     except (ImportError, OSError, AttributeError):
         info["ram_gb"] = None
 
-    for pkg in ("nexus_simple", "nexus_image", "nexus_studio", "numpy", "PIL", "torch", "diffusers", "triton"):
+    for pkg in (
+        "nexus_simple",
+        "nexus_image",
+        "nexus_studio",
+        "numpy",
+        "PIL",
+        "torch",
+        "diffusers",
+        "triton",
+    ):
         try:
             mod = importlib.import_module(pkg)
             info["packages"][pkg] = getattr(mod, "__version__", "installed")
@@ -130,14 +140,14 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print("-" * 52)
     print(f"Python       : {info['python']} on {info['platform']}")
     cpu_isa = info["cpu_isa"]
-    isa_flags = [
-        k
-        for k in ("sse42", "avx", "f16c", "fma", "avx2", "avx512f", "neon")
-        if cpu_isa.get(k)
-    ]
+    isa_flags = [k for k in ("sse42", "avx", "f16c", "fma", "avx2", "avx512f", "neon") if cpu_isa.get(k)]
     print(f"CPU ISA      : tier={cpu_isa['tier']} (flags: {', '.join(isa_flags) or 'baseline'})")
     print(f"ISA Fallback : {' -> '.join(cpu_isa['fallback_chain'])}")
-    print(f"System RAM   : {info['ram_gb']} GiB" if info["ram_gb"] else "System RAM   : (install psutil for exact RAM)")
+    print(
+        f"System RAM   : {info['ram_gb']} GiB"
+        if info["ram_gb"]
+        else "System RAM   : (install psutil for exact RAM)"
+    )
     if info["cuda_available"]:
         print(f"CUDA GPU     : {info['gpu_name']} ({info['vram_gb']} GiB VRAM)")
     else:
@@ -188,7 +198,9 @@ def _cmd_draw(args: argparse.Namespace) -> int:
     try:
         nexus_image = importlib.import_module("nexus_image")
     except ImportError as exc:
-        print(f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr)
+        print(
+            f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr
+        )
         return 1
 
     kwargs: dict[str, Any] = {
@@ -215,7 +227,9 @@ def _cmd_edit(args: argparse.Namespace) -> int:
     try:
         nexus_image = importlib.import_module("nexus_image")
     except ImportError as exc:
-        print(f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr)
+        print(
+            f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr
+        )
         return 1
 
     kwargs: dict[str, Any] = {
@@ -270,22 +284,36 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"nexus {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Inspect hardware, CPU ISA, CUDA/Triton, nexus-engine binary, and profiles")
+    p_doc = sub.add_parser(
+        "doctor", help="Inspect hardware, CPU ISA, CUDA/Triton, nexus-engine binary, and profiles"
+    )
     p_doc.add_argument("--json", action="store_true", help="Print diagnostics as JSON")
 
-    p_dl = sub.add_parser("download-engine", help="Auto-detect CPU ISA and download matching prebuilt nexus-engine binary")
-    p_dl.add_argument("--version", default=f"v{__version__}", help="GitHub release tag (default: current version)")
-    p_dl.add_argument("--isa", default="auto", choices=("auto", "avx512", "avx2", "avx", "sse42"), help="CPU ISA tier")
-    p_dl.add_argument("--dest", default=None, help="Destination executable path (default: ./bin/nexus-engine.exe)")
+    p_dl = sub.add_parser(
+        "download-engine", help="Auto-detect CPU ISA and download matching prebuilt nexus-engine binary"
+    )
+    p_dl.add_argument(
+        "--version", default=f"v{__version__}", help="GitHub release tag (default: current version)"
+    )
+    p_dl.add_argument(
+        "--isa", default="auto", choices=("auto", "avx512", "avx2", "avx", "sse42"), help="CPU ISA tier"
+    )
+    p_dl.add_argument(
+        "--dest", default=None, help="Destination executable path (default: ./bin/nexus-engine.exe)"
+    )
     p_dl.add_argument("--repo", default=DEFAULT_RELEASE_REPO, help="GitHub repo slug")
     p_dl.add_argument("--no-verify", action="store_true", help="Skip SHA256 verification")
     p_dl.add_argument("--no-smoke", action="store_true", help="Skip --list-devices hardware smoke test")
     p_dl.add_argument("--json", action="store_true", help="Print installation metadata as JSON")
 
-    p_draw = sub.add_parser("draw", help="Generate an image locally via nexus_image (Z-Image-Turbo / eco Triton NF4->FP8)")
+    p_draw = sub.add_parser(
+        "draw", help="Generate an image locally via nexus_image (Z-Image-Turbo / eco Triton NF4->FP8)"
+    )
     p_draw.add_argument("prompt", help="Text prompt to render")
     p_draw.add_argument("-o", "--out", default="nexus_output.png", help="Output PNG path")
-    p_draw.add_argument("--profile", default="eco", help="Resource profile (eco, ultra, nano, max_speed, auto)")
+    p_draw.add_argument(
+        "--profile", default="eco", help="Resource profile (eco, ultra, nano, max_speed, auto)"
+    )
     p_draw.add_argument("--width", type=int, default=768, help="Output width in pixels")
     p_draw.add_argument("--height", type=int, default=768, help="Output height in pixels")
     p_draw.add_argument("--steps", type=int, default=None, help="Override inference steps")
@@ -332,7 +360,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             studio_main = importlib.import_module("nexus_studio.__main__")
         except ImportError as exc:
-            print(f"nexus_studio is not available: {exc}\nInstall extras: pip install -e '.[studio]'", file=sys.stderr)
+            print(
+                f"nexus_studio is not available: {exc}\nInstall extras: pip install -e '.[studio]'",
+                file=sys.stderr,
+            )
             return 1
         sys.argv = ["nexus-studio", *raw[1:]]
         res = studio_main.main()

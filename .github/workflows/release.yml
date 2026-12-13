@@ -23,8 +23,8 @@ jobs:
       matrix:
         isa: [avx512, avx2, avx, sse42]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: install build tools
@@ -48,7 +48,7 @@ jobs:
           if [[ "${{ matrix.isa }}" != "avx512" ]]; then
             "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}" --list-devices
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.isa }}
           path: release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}
@@ -61,8 +61,8 @@ jobs:
       matrix:
         isa: [avx512, avx2, avx, sse42]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: install ninja
@@ -80,7 +80,7 @@ jobs:
           if ("${{ matrix.isa }}" -ne "avx512") {
             & "release-assets\nexus-engine-win64-${{ matrix.isa }}.exe" --list-devices
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.isa }}
           path: release-assets/nexus-engine-win64-${{ matrix.isa }}.exe
@@ -90,8 +90,8 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [build-linux, build-windows]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: downloaded-assets
           merge-multiple: true

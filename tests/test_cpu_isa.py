@@ -1,4 +1,5 @@
 """Offline unit tests for automatic CPU ISA detection and release fallback dispatch."""
+
 from __future__ import annotations
 
 import hashlib
@@ -25,14 +26,25 @@ from nexus_simple.cpu_isa import (
 def test_select_isa_tier_hierarchy():
     assert select_isa_tier("AMD64", {"sse42": True}) == "sse42"
     assert select_isa_tier("x86_64", {"sse42": True, "avx": True}) == "avx"
-    assert select_isa_tier("x86_64", {"sse42": True, "avx": True, "avx2": True, "fma": True, "f16c": True}) == "avx2"
+    assert (
+        select_isa_tier("x86_64", {"sse42": True, "avx": True, "avx2": True, "fma": True, "f16c": True})
+        == "avx2"
+    )
     # AVX2 without FMA must step back to AVX
     assert select_isa_tier("x86_64", {"sse42": True, "avx": True, "avx2": True, "fma": False}) == "avx"
     # Full AVX-512 selects avx512
     assert (
         select_isa_tier(
             "x86_64",
-            {"sse42": True, "avx": True, "avx2": True, "fma": True, "f16c": True, "avx512f": True, "avx512_full": True},
+            {
+                "sse42": True,
+                "avx": True,
+                "avx2": True,
+                "fma": True,
+                "f16c": True,
+                "avx512f": True,
+                "avx512_full": True,
+            },
         )
         == "avx512"
     )
@@ -40,7 +52,15 @@ def test_select_isa_tier_hierarchy():
     assert (
         select_isa_tier(
             "x86_64",
-            {"sse42": True, "avx": True, "avx2": True, "fma": True, "f16c": True, "avx512f": True, "avx512_full": False},
+            {
+                "sse42": True,
+                "avx": True,
+                "avx2": True,
+                "fma": True,
+                "f16c": True,
+                "avx512f": True,
+                "avx512_full": False,
+            },
         )
         == "avx2"
     )
