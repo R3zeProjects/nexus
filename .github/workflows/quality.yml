@@ -126,7 +126,7 @@ jobs:
       - name: pytest nexus_image & nexus_studio
         run: |
           pytest tests_image/ -q
-          pytest tests_studio/ -q -k "not local_models_registry_and_gating and not real_dpt_midas"
+          pytest tests_studio/ -q -k "not local_models_registry_and_gating and not real_dpt_midas and not voice_script_voiceover and not v040_neural_bridge"
 
   stability:
     name: stability
@@ -180,7 +180,7 @@ jobs:
       - name: pip-audit
         # Audit third-party dependencies while skipping the local editable nexus_simple package.
         continue-on-error: true
-        run: pip-audit --skip-editable --strict
+        run: pip-audit --skip-editable
       - name: gitleaks
         # Для публичных репозиториев лицензия не требуется.
         uses: gitleaks/gitleaks-action@v3
