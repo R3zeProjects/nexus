@@ -4,12 +4,19 @@
 #include <atomic>
 #include <memory>
 
+namespace titan::decoder::v1::detail { class Prefix; }
+
 namespace titan::completion::v1 {
 enum class Phase : std::uint8_t { idle, running, retired };
+enum class PrefixMode : std::uint8_t { linear, blocked };
+struct PrefixState final {
+    Count tokens{},bytes{},index{},budget{};
+};
 struct Snapshot final {
     Phase phase;
     Count vocabulary,context;
     cpu::wt::Stats payload;
+    PrefixState prefix{};
 };
 
 class Prepared;
@@ -18,19 +25,24 @@ using Open=std::expected<Owner,Failure>;
 
 /// Consumes the store even on failure. A successful call includes one real BOS forward pass.
 [[nodiscard]] Open prepare(cpu::wt::Store,Options = {},std::stop_token = {}) noexcept;
+/// Explicit opt-in, one trusted caller and one immutable model. The budget
+/// includes the prefix index in addition to KV and numerical scratch.
+[[nodiscard]] Open prepare_prefix(cpu::wt::Store,PrefixMode,Options = {},std::stop_token = {}) noexcept;
 
-/// One file and one immutable vocabulary. KV never escapes an answer. The owner
+/// One file and one immutable vocabulary. No external KV. The owner
 /// must join all callers before destruction. A concurrent second request fails busy.
 class Prepared final {
     friend Open prepare(cpu::wt::Store,Options,std::stop_token) noexcept;
+    friend Open prepare_prefix(cpu::wt::Store,PrefixMode,Options,std::stop_token) noexcept;
     cpu::wt::Store store_;
     tok::Owner vocabulary_;
     Options options_;
     std::atomic<Phase> phase_{Phase::idle};
+    std::unique_ptr<cpu::detail::Prefix> prefix_{};
     Prepared(cpu::wt::Store,tok::Owner,Options) noexcept;
     [[nodiscard]] Result respond(View,Token,ByteSinkV1*,std::stop_token) noexcept;
 public:
-    ~Prepared()=default;
+    ~Prepared();
     Prepared(const Prepared&)=delete;
     Prepared(Prepared&&)=delete;
     Prepared& operator=(const Prepared&)=delete;
@@ -41,5 +53,7 @@ public:
     [[nodiscard]] Result stream(View,Token,ByteSinkV1&,std::stop_token = {}) noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
+    /// Forget retained rows. Does not close the file or preempt a generation.
+    [[nodiscard]] std::expected<void,Failure> forget() noexcept;
 };
 } // namespace titan::completion::v1

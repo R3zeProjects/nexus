@@ -38,6 +38,7 @@ struct Reply final {
     std::vector<Token> ids;
     Count input_tokens{},kv_bytes{},workspace_bound_bytes{};
     bool stopped{};
+    Count reused_tokens{},forwarded_tokens{};
 };
 using Result=std::expected<Reply,Failure>;
 [[nodiscard]] std::expected<void,tok::Error> validate_input(View prompt) noexcept;

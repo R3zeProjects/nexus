@@ -1,7 +1,8 @@
 """Explicit client for the separately installed Linux CPU nexus-titan worker.
 
-Use a context manager. No PATH search, automatic retries, legacy worker, chat
-state or cross-request KV. Streamed bytes are provisional until generate returns.
+Use a context manager. No PATH search, automatic retries, legacy worker or chat
+history. Private KV reuse requires an explicit opt-in to v3. Streamed bytes are
+provisional until generate returns.
 """
 
 from __future__ import annotations
@@ -11,11 +12,15 @@ import threading
 import weakref
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 
 from . import _standalone_io as io
 from . import _standalone_wire as wire
 from ._standalone_wire import (
     Generation,
+    PrefixPolicy,
+    PrefixReady,
+    PrefixUsage,
     Ready,
     Snapshot,
     TitanBusy,
@@ -27,6 +32,9 @@ from ._standalone_wire import (
 
 __all__ = [
     "Generation",
+    "PrefixPolicy",
+    "PrefixReady",
+    "PrefixUsage",
     "Ready",
     "Snapshot",
     "TitanBusy",
@@ -85,7 +93,7 @@ def _open(spec: io.Launch, timeout_ms: int) -> tuple[io.EndpointV1, Ready]:
             and (spec.sha256 is None or spec.sha256 == signature)
         ):
             raise TitanProcessError("worker_hash_mismatch")
-        ready = wire.read_ready(endpoint.receive(deadline), spec.profile)
+        ready = wire.read_ready(endpoint.receive(deadline), spec.profile, spec.session_bytes)
         endpoint.identify()
         endpoint.boundary()
         return endpoint, ready
@@ -101,11 +109,13 @@ def _abandon(endpoint: io.EndpointV1) -> None:
 
 
 class TitanSession:
-    """One standalone v2 process, one command at a time.
+    """One standalone process, one command at a time. v2 unless prefix_reuse=True.
 
     worker and model are explicit absolute paths. Pass a trusted lowercase
     sha256 to require that exact worker image. The transport timeout is extra
     time for IPC, independent of the cooperative generation deadline.
+    The private v3 prefix belongs to one trusted session. Do not share it
+    across users. session_bytes covers its index, numerical arrays and KV.
     """
 
     def __init__(
@@ -117,7 +127,15 @@ class TitanSession:
         sha256: str | None = None,
         startup_timeout_ms: int = 120000,
         transport_timeout_ms: int = 30000,
+        prefix_reuse: bool = False,
+        session_bytes: int | None = None,
     ):
+        if type(prefix_reuse) is not bool or (
+            session_bytes is not None and (not prefix_reuse or not wire.bounded(session_bytes, 1 << 30))
+        ):
+            raise ValueError("invalid prefix mode or budget")
+        if prefix_reuse and session_bytes is None:
+            session_bytes = 1 << 27
         if not wire.bounded(startup_timeout_ms, wire.MAX_TIME) or not wire.bounded(
             transport_timeout_ms, wire.MAX_TIME
         ):
@@ -126,7 +144,7 @@ class TitanSession:
         self._transport_ms = transport_timeout_ms
         self._last = 0
         self._closed = False
-        channel, hello = _open(io.Launch(worker, model, profile, sha256), startup_timeout_ms)
+        channel, hello = _open(io.Launch(worker, model, profile, sha256, session_bytes), startup_timeout_ms)
         try:
             self._channel = channel
             self._ready = hello
@@ -176,14 +194,24 @@ class TitanSession:
         self.close()
 
     def generate(
-        self, prompt: str, *, max_tokens: int = 32, timeout_ms: int = 120000, on_bytes: Sink | None = None
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 32,
+        timeout_ms: int = 120000,
+        on_bytes: Sink | None = None,
+        prefix: PrefixPolicy | None = None,
     ) -> Generation:
         """Return a verified UTF-8 result. A callback receives uncommitted bytes, not characters."""
         if on_bytes is not None and not callable(on_bytes):
             raise ValueError("on_bytes must be callable")
+        if prefix is not None and (
+            type(prefix) is not PrefixPolicy or not isinstance(self._ready, PrefixReady)
+        ):
+            raise ValueError("prefix policy requires an explicit v3 session")
 
         def build(n: int) -> wire.Command:
-            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None)
+            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix)
 
         result = self._run(build, on_bytes)
         if not isinstance(result, Generation):
@@ -234,6 +262,8 @@ class TitanSession:
                     try:
                         event = reader.feed(line)
                     except TitanRequestError as err:
+                        if isinstance(self._ready, PrefixReady):
+                            self._state = replace(self._state, retained_tokens=0, retained_kv_bytes=0)
                         rejection = err
                         break
                     if isinstance(event, bytes):

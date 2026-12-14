@@ -66,7 +66,7 @@ add_library(titan_numeric STATIC src/numeric.cpp)
 target_link_libraries(titan_numeric PUBLIC titan_weights)
 next_target(titan_numeric)
 
-add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp)
+add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp src/prefix.cpp)
 target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
@@ -236,5 +236,25 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S5b.process.${part} PROPERTIES LABELS S5b TIMEOUT 90)
+    endforeach()
+
+    add_executable(test_prefix_rows tests/prefix/rows.cpp)
+    target_link_libraries(test_prefix_rows PRIVATE titan_decoder)
+    next_target(test_prefix_rows)
+    add_executable(test_prefix_owner tests/prefix/owner.cpp)
+    target_link_libraries(test_prefix_owner PRIVATE titan_completion Threads::Threads)
+    next_target(test_prefix_owner)
+    foreach(id RANGE 1 4)
+        add_test(NAME S7.A0${id} COMMAND test_prefix_rows ${id})
+        add_test(NAME S7.B0${id}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+                    "$<TARGET_FILE:test_prefix_owner>" ${id})
+        set_tests_properties(S7.A0${id} S7.B0${id} PROPERTIES LABELS S7 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS reuse quotas rejection active)
+        add_test(NAME S7.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S7.process.${part} PROPERTIES LABELS S7 TIMEOUT 90)
     endforeach()
 endif()

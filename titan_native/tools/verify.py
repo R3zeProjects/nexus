@@ -1,4 +1,4 @@
-"""Reproduce S0 through S5b in isolation. No access to an old checkout is required."""
+"""Reproduce the native gates through S7 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pip
 PUBLIC += [("completion", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("resident", item) for item in ("lifecycle", "opening", "grammar", "channel")]
 PUBLIC += [("stream", item) for item in ("stream", "pieces", "rejection", "active")]
+PUBLIC += [("prefix", item) for item in ("reuse", "quotas", "rejection", "active")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -115,6 +116,7 @@ def negative(source, build, work, env):
         "numeric",
         "decoder",
         "decoder_schema",
+        "prefix",
         "text",
         "tokenizer",
         "tokenizer_index",
@@ -362,7 +364,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_STREAM",
+        "model_inference": "SYNTHETIC_DENSE_CPU_PREFIX",
     }
 
 
@@ -405,11 +407,12 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_STREAM_PLAIN_TEXT",
+        "scope": "INSTALLED_CPU_PREFIX_PLAIN_TEXT",
         "origin_sha256": ORIGIN,
-        "inference": "SYNTHETIC_DENSE_CPU_STREAM",
+        "inference": "SYNTHETIC_DENSE_CPU_PREFIX",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
-        "text": "RESIDENT_UTF8_INDEPENDENT_REQUESTS",
+        "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3",
+        "prefix": "PRIVATE_EXACT_TOKENS_NO_ANSWER_CACHE",
         "streaming": "PER_PIECE_BYTES_WITH_TERMINAL_RESULT",
         "cancellation": "CLIENT_MARKER_AND_COOPERATIVE_DEADLINE",
         "cluster": "NOT RUN",
@@ -438,7 +441,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S5b INSTALLED_CPU_STREAM_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
+    print("S7 INSTALLED_CPU_PREFIX_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

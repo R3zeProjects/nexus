@@ -5,7 +5,9 @@
 #include "titan/decoder_service.hpp"
 #include "titan/completion_service.hpp"
 #include "titan/resident_service.hpp"
+#include "titan/decoder.hpp"
 
+#include <charconv>
 #include <csignal>
 #include <iostream>
 #include <optional>
@@ -25,17 +27,19 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S5b-dev");
+        api::wire::publish(out, "nexus-titan S7-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
     }
-    if (operation == "--serve-v2") {
-        if (argc!=3 && argc!=5 && argc!=7) return invalid(out);
+    if (operation=="--serve-v2" || operation=="--serve-v3") {
+        const bool prefix=operation=="--serve-v3";
+        if (argc!=3 && argc!=5 && argc!=7 && !(prefix && argc==9)) return invalid(out);
         std::optional<api::Profile> profile;
         std::optional<View> marker;
+        std::optional<std::uint64_t> bytes;
         for (int i=3;i<argc;i+=2) {
             const View name{argv[i]},value{argv[i+1]};
             if (name=="--profile" && !profile) {
@@ -43,8 +47,17 @@ int dispatch(int argc, char** argv) {
                 else if (value=="direct") profile=api::Profile::direct;
                 else return invalid(out);
             } else if (name=="--cancel-file" && !marker && !value.empty()) marker=value;
-            else return invalid(out);
+            else if (prefix && name=="--session-bytes" && !bytes && !value.empty()) {
+                std::uint64_t n{};
+                const auto end=value.data()+value.size();
+                const auto [where,ec]=std::from_chars(value.data(),end,n);
+                if (where!=end || ec!=std::errc{} || !n || n>titan::decoder::v1::max_budget) return invalid(out);
+                bytes=n;
+            } else return invalid(out);
         }
+        if (prefix) return titan::service::v1::serve_prefix(
+            *std::cin.rdbuf(),out,argv[2],
+            {profile.value_or(api::Profile::direct),marker,bytes.value_or(titan::decoder::v1::Options{}.bytes)});
         return titan::service::v1::serve_live(*std::cin.rdbuf(),out,argv[2],
                                              profile.value_or(api::Profile::direct),marker);
     }

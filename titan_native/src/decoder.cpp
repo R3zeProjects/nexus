@@ -1,4 +1,5 @@
 #include "decoder_detail.hpp"
+#include "prefix.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,19 +46,28 @@ void rotate(Vector& x,const detail::Shape& shape,Count position) {
     }
 }
 
-// A fresh cache is local to a single call. Each position holds [all K | all V].
+// Cold storage keeps the original layer-major layout. The optional private
+// tape groups all layers of one position. Each head slice is [all K | all V].
 class Cache final {
     Vector storage_;
     Count width_,positions_;
+    detail::Prefix* rows_;
 public:
-    explicit Cache(const detail::Plan& plan)
-        : storage_(plan.kv_bytes/sizeof(float)),width_(plan.shape.heads.kv),positions_(plan.positions) {}
+    Cache(const detail::Plan& plan,detail::Prefix* rows)
+        : storage_(rows ? 0 : plan.kv_bytes/sizeof(float)),width_(plan.shape.heads.kv),
+          positions_(plan.positions),rows_(rows) {}
+    [[nodiscard]] Count prepared() const noexcept { return rows_ ? rows_->size() : 0; }
+    void open(Count pos,Token id) {
+        if (rows_) rows_->append(pos,id);
+    }
     void append(Count layer,Count pos,Values k,Values v) {
-        auto* dest=storage_.data()+2*width_*(layer*positions_+pos);
+        auto* dest=rows_ ? rows_->row(pos).data()+2*width_*layer
+                         : storage_.data()+2*width_*(layer*positions_+pos);
         std::copy(k.begin(),k.end(),dest);
         std::copy(v.begin(),v.end(),dest+width_);
     }
     [[nodiscard]] Values at(Count layer,Count pos) const {
+        if (rows_) return rows_->row(pos).subspan(2*width_*layer,2*width_);
         return Values{storage_}.subspan(2*width_*(layer*positions_+pos),2*width_);
     }
 };
@@ -154,21 +164,25 @@ class Execution final {
     }
 
 public:
-    Execution(const wt::Store& store,const detail::Plan& plan,Options opts,std::stop_token stop)
-        : store_(store),plan_(plan),numeric_{num::max_values,opts.reduce},stop_(stop),cache_(plan) {}
+    Execution(const wt::Store& store,const detail::Plan& plan,Options opts,std::stop_token stop,
+              detail::Prefix* rows)
+        : store_(store),plan_(plan),numeric_{num::max_values,opts.reduce},stop_(stop),cache_(plan,rows) {}
 
     [[nodiscard]] Reply decode(Prompt input,Token steps,const Options& opts) {
         Reply reply{{},{},plan_.kv_bytes,plan_.workspace};
         reply.ids.reserve(steps);
-        for (Count pos=0;pos<plan_.positions;++pos) {
+        reply.reused_tokens=cache_.prepared();
+        for (Count pos=reply.reused_tokens;pos<plan_.positions;++pos) {
             checkpoint(stop_);
             const Token token=pos<input.size() ? input[pos] : reply.ids.back();
+            cache_.open(pos,token);
             auto x=row("token_embd.weight",token);
             for (Count i=0;i<plan_.shape.axes.layers;++i) {
                 const auto block=std::string("blk.")+std::to_string(i)+".";
                 attention(x,block,i,pos);
                 feed_forward(x,block);
             }
+            ++reply.forwarded_tokens;
             if (pos+1<input.size()) continue;
             const auto h=normalize("output_norm.weight",x);
             auto logits=linear("output.weight",h);
@@ -191,15 +205,29 @@ public:
         return reply;
     }
 };
-} // namespace
-
-Result run(const wt::Store& s,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
+struct Request final { const wt::Store& store; detail::Prefix* rows; };
+Result execute(Request req,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
     try {
-        const auto plan=detail::admit(s,input,steps,opts,stop);
-        return Execution{s,plan,opts,stop}.decode(input,steps,opts);
+        const auto plan=detail::admit(req.store,input,steps,opts,stop);
+        if (req.rows) {
+            const auto values=plan.kv_bytes/plan.positions/sizeof(float);
+            (void)req.rows->start(input,{plan.positions,values,plan.workspace},opts.bytes);
+        }
+        return Execution{req.store,plan,opts,stop,req.rows}.decode(input,steps,opts);
     } catch (const Failure& error) { return std::unexpected(error); }
       catch (const std::bad_alloc&) { return std::unexpected(Failure{E::allocation_failed}); }
       catch (...) { return std::unexpected(Failure{E::internal_error}); }
+}
+
+} // namespace
+
+Result run(const wt::Store& s,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
+    return execute({s,nullptr},input,steps,opts,stop);
+}
+Result detail::resume(Binding owner,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
+    auto reply=execute({owner.store,&owner.rows},input,steps,opts,stop);
+    if (!reply) owner.rows.discard();
+    return reply;
 }
 
 View reason(Failure f) noexcept {

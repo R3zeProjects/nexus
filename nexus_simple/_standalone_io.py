@@ -27,6 +27,7 @@ class Launch:
     model: PathArg
     profile: str
     sha256: str | None
+    session_bytes: int | None = None  # only the explicitly requested v3 service
 
 
 class EndpointV1(Protocol):
@@ -264,6 +265,10 @@ def start(spec: Launch, deadline: int) -> Endpoint:
         raise TitanProcessError("unsupported_platform")
     if type(spec.profile) is not str or spec.profile not in ("direct", "staged"):
         raise ValueError("invalid profile")
+    if spec.session_bytes is not None and (
+        type(spec.session_bytes) is not int or not 1 <= spec.session_bytes <= 1 << 30
+    ):
+        raise ValueError("invalid session budget")
     if spec.sha256 is not None and (
         type(spec.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", spec.sha256)
     ):
@@ -284,16 +289,18 @@ def start(spec: Launch, deadline: int) -> Endpoint:
                 raise TitanProcessError("worker_changed")
             directory = tempfile.TemporaryDirectory(prefix="nexus-titan-")
             marker = Path(directory.name) / "cancel"
+            extra = [] if spec.session_bytes is None else ["--session-bytes", str(spec.session_bytes)]
             _left(deadline)
             child = subprocess.Popen(
                 [
                     str(worker),
-                    "--serve-v2",
+                    "--serve-v3" if extra else "--serve-v2",
                     str(model),
                     "--profile",
                     spec.profile,
                     "--cancel-file",
                     str(marker),
+                    *extra,
                 ],
                 executable=f"/proc/self/fd/{fd}",
                 pass_fds=(fd,),

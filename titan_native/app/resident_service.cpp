@@ -15,7 +15,7 @@ namespace api=titan::completion::v1;
 namespace json=titan::plain_json;
 namespace live=titan::live::v1;
 using Buffer=std::streambuf;
-struct Dialect final { View profile; live::Channel* channel; }; // nullptr selects v1
+struct Dialect final { View profile; live::Channel* channel; bool prefix=false; }; // nullptr selects v1
 
 void identify(std::string& frame,const Id& id) {
     if (std::holds_alternative<std::monostate>(id)) return;
@@ -41,20 +41,30 @@ int failed(Buffer& target,View why) {
 std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialect mode) {
     std::string frame{R"({"event":)"};
     json::quoted(frame,name);
-    frame.append(mode.channel ? R"(,"protocol":"titan-session/2")" : R"(,"protocol":"titan-session/1")");
+    if (mode.prefix) frame.append(R"(,"protocol":"titan-session/3")");
+    else frame.append(mode.channel ? R"(,"protocol":"titan-session/2")" : R"(,"protocol":"titan-session/1")");
     frame.append(R"(,"scope":"resident_plain_text","backend":"cpu")");
     identify(frame,id);
     json::number(frame,"epoch",tick.epoch);
     json::number(frame,"completed",tick.completed);
     json::number(frame,"peak_payload_bytes",info.payload.peak);
     json::number(frame,"live_payload_bytes",info.payload.live);
+    if (mode.prefix) {
+        json::number(frame,"retained_tokens",info.prefix.tokens);
+        json::number(frame,"retained_kv_bytes",info.prefix.bytes);
+    }
     return frame;
 }
 void begin(Buffer& out,Dialect mode,api::Snapshot info) {
     auto frame=event("ready",{},{},info,mode);
     frame.append(R"(,"profile":)");
     json::quoted(frame,mode.profile);
-    frame.append(R"(,"preflight":"bos_forward","history":false,"cross_request_kv":false)");
+    frame.append(R"(,"preflight":"bos_forward","history":false,"cross_request_kv":)");
+    frame.append(mode.prefix ? "true" : "false");
+    if (mode.prefix) {
+        json::number(frame,"session_bytes",info.prefix.budget);
+        json::number(frame,"prefix_index_bytes",info.prefix.index);
+    }
     if (mode.channel) {
         frame.append(R"(,"stream":true,"deadline":true,"cancellation":)");
         frame.append(mode.channel->has_marker() ? "true" : "false");
@@ -121,40 +131,55 @@ std::expected<api::Reply,View> generate(api::Prepared& model,const Request& requ
 template<wire::ReaderV1 Reader,route::RouteV1 Route>
 int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
     begin(out,mode,model.snapshot());
+    // This loop is the only writer. A retired owner already discarded all rows.
+    const auto refuse=[&](View why,const Id& key={}) {
+        if (mode.prefix) (void)model.forget();
+        reject(out,why,key);
+    };
     Counters tick;
     std::string line;
     for (;;) {
         const auto kind=Reader::next(in,line);
         if (kind==wire::Frame::end) return 0;
         if (kind==wire::Frame::oversized) {
-            reject(out,reason(Error::line_too_large));
+            refuse(reason(Error::line_too_large));
             continue;
         }
-        auto request=mode.channel ? parse_live(line) : parse(line);
+        auto request=mode.prefix ? parse_prefix(line) : (mode.channel ? parse_live(line) : parse(line));
         if (!request) {
-            reject(out,reason(request.error()));
+            refuse(reason(request.error()));
             if (request.error()==Error::internal_error) return 5;
             continue;
         }
         const auto& id=request->id;
         const auto action=admit<Route>(*request);
-        if (!action) { reject(out,reason(action.error()),id);continue; }
+        if (!action) { refuse(reason(action.error()),id);continue; }
         if (*action==Action::quit) return 0;
         const auto next=advance(tick,*action);
-        if (!next) { reject(out,reason(next.error()),id);continue; }
+        if (!next) { refuse(reason(next.error()),id);continue; }
+        const bool reset=*action==Action::reset || request->flags.reset || !request->flags.reuse;
+        if (mode.prefix && reset && !model.forget()) return failed(out,"internal_error");
         std::string frame;
         if (*action==Action::generate) {
             const auto reply=generate(model,*request,out,mode.channel);
+            if (mode.prefix && reply && !request->flags.reuse && !model.forget())
+                return failed(out,"internal_error");
             const auto observed=model.snapshot();
             if (!reply) {
                 const auto why=reply.error();
-                reject(out,why,id);
+                refuse(why,id);
                 if (observed.phase==api::Phase::retired) return why=="internal_error" ? 5 : 6;
                 continue;
             }
             frame=event("result",id,*next,observed,mode);
             frame.append(R"(,"generation":true)");
             json::generation(frame,*reply);
+            if (mode.prefix) {
+                frame.append(reply->reused_tokens ? R"(,"path":"kv_prefix")" : R"(,"path":"cold")");
+                json::number(frame,"reused_tokens",reply->reused_tokens);
+                json::number(frame,"prompt_tokens_evaluated",reply->input_tokens-reply->reused_tokens);
+                json::number(frame,"forwarded_tokens",reply->forwarded_tokens);
+            }
         } else {
             frame=event(*action==Action::status ? "status" : "reset",id,*next,model.snapshot(),mode);
         }
@@ -163,25 +188,34 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
         tick=*next;
     }
 }
-int start(Buffer& in,Buffer& out,View path,Profile profile,live::Channel* channel) {
+struct Session final { Profile profile; live::Channel* channel; std::optional<Count> bytes{}; };
+int start(Buffer& in,Buffer& out,View path,Session session) {
+    const auto [profile,channel,bytes]=session;
     if (profile!=Profile::direct && profile!=Profile::staged) return failed(out,"internal_error");
     namespace wt=api::cpu::wt;
     auto file=wt::Store::open(path,wt::Options{wt::default_bytes,1});
     if (!file) return failed(out,wt::reason(file.error()));
-    auto loaded=api::prepare(std::move(*file));
+    const auto policy=profile==Profile::direct ? api::PrefixMode::linear : api::PrefixMode::blocked;
+    auto loaded=bytes ? api::prepare_prefix(std::move(*file),policy,api::Options{*bytes})
+                      : api::prepare(std::move(*file));
     if (!loaded) return failed(out,api::reason(loaded.error()));
     if (profile==Profile::direct)
-        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel});
-    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel});
+        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value()});
+    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value()});
 }
 } // namespace
 
 int serve(Buffer& in,Buffer& out,View path,Profile profile) {
-    return start(in,out,path,profile,nullptr);
+    return start(in,out,path,{profile,nullptr});
 }
 int serve_live(Buffer& in,Buffer& out,View path,Profile profile,std::optional<View> marker) {
     auto channel=live::Channel::open(marker);
     if (!channel) return failed(out,live::g::message(channel.error()));
-    return start(in,out,path,profile,channel->get());
+    return start(in,out,path,{profile,channel->get()});
+}
+int serve_prefix(Buffer& in,Buffer& out,View path,PrefixOptions options) {
+    auto channel=live::Channel::open(options.marker);
+    if (!channel) return failed(out,live::g::message(channel.error()));
+    return start(in,out,path,{options.profile,channel->get(),options.bytes});
 }
 } // namespace titan::service::v1

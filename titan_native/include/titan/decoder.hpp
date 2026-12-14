@@ -55,6 +55,7 @@ struct Reply final {
     Count kv_bytes{};
     Count workspace_bound_bytes{};
     bool stopped{};
+    Count reused_tokens{},forwarded_tokens{};
 };
 using Result=std::expected<Reply,Failure>;
 

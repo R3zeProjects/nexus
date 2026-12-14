@@ -1,4 +1,4 @@
-"""Strict, I/O-free titan-session/2 codec. No legacy protocol negotiation."""
+"""Strict, I/O-free v2 and opt-in v3 codecs. No protocol negotiation."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ MAX_LINE = 1 << 20
 MAX_ID = (1 << 64) - 1
 MAX_TIME = 86_400_000
 PROTOCOL = "titan-session/2"
+PREFIX_PROTOCOL = "titan-session/3"
+_COUNTS = {"retained_tokens", "retained_kv_bytes"}
+_PREFIX_WORK = {"path", "reused_tokens", "prompt_tokens_evaluated", "forwarded_tokens"}
 _BASE = frozenset(
     (
         "event",
@@ -78,6 +81,8 @@ class Snapshot:
     completed: int
     peak_payload_bytes: int
     live_payload_bytes: int
+    retained_tokens: int = 0
+    retained_kv_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +96,33 @@ class Ready:
 
 
 @dataclass(frozen=True, slots=True)
+class PrefixReady(Ready):
+    protocol: ClassVar[str] = PREFIX_PROTOCOL
+    session_bytes: int
+    prefix_index_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class PrefixPolicy:
+    """v3 only: reset before this request, or disable reuse and retention for this request."""
+
+    reuse: bool = True
+    reset: bool = False
+
+    def __post_init__(self):
+        if type(self.reuse) is not bool or type(self.reset) is not bool:
+            raise ValueError("prefix flags must be boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class PrefixUsage:
+    path: str
+    reused_tokens: int
+    prompt_tokens_evaluated: int
+    forwarded_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class Generation:
     output: str = field(repr=False)
     token_ids: tuple[int, ...] = field(repr=False)
@@ -99,6 +131,7 @@ class Generation:
     kv_bytes: int
     workspace_bound_bytes: int
     snapshot: Snapshot
+    prefix: PrefixUsage | None = None
 
     @property
     def generated_tokens(self) -> int:
@@ -113,6 +146,7 @@ class Command:
     steps: int = 0
     timeout_ms: int = 0
     stream: bool = False
+    prefix: PrefixPolicy | None = None
 
 
 def bounded(value, maximum: int, minimum: int = 1) -> bool:
@@ -131,11 +165,15 @@ def control(number: int, op: str) -> Command:
     return Command(number, op, _encode({"id": number, "op": op}))
 
 
-def generation(number: int, prompt: str, steps: int, timeout_ms: int, stream: bool) -> Command:
+def generation(
+    number: int, prompt: str, steps: int, timeout_ms: int, stream: bool, prefix: PrefixPolicy | None = None
+) -> Command:
     if not bounded(number, MAX_ID) or not bounded(steps, 256) or not bounded(timeout_ms, MAX_TIME):
         raise ValueError("invalid generation limits")
     if type(stream) is not bool:
         raise ValueError("invalid stream flag")
+    if prefix is not None and type(prefix) is not PrefixPolicy:
+        raise ValueError("invalid prefix policy")
     if type(prompt) is not str or not 1 <= len(prompt) <= 65536 or "\0" in prompt:
         raise ValueError("invalid prompt")
     try:
@@ -151,11 +189,12 @@ def generation(number: int, prompt: str, steps: int, timeout_ms: int, stream: bo
             "max_tokens": steps,
             "timeout_ms": timeout_ms,
             "stream": stream,
+            **({"reuse": prefix.reuse, "reset": prefix.reset} if prefix is not None else {}),
         }
     )
     if len(body) > MAX_LINE + 1:
         raise ValueError("request too large")
-    return Command(number, "generate", body, steps, timeout_ms, stream)
+    return Command(number, "generate", body, steps, timeout_ms, stream, prefix)
 
 
 def _invalid(*_args) -> NoReturn:
@@ -204,8 +243,8 @@ def _reason(record: dict) -> str:
     return code
 
 
-def _snapshot(r: dict, epoch: int, completed: int, peak: int) -> Snapshot:
-    if r["protocol"] != PROTOCOL or r["scope"] != "resident_plain_text" or r["backend"] != "cpu":
+def _snapshot(r: dict, epoch: int, completed: int, peak: int, protocol: str = PROTOCOL) -> Snapshot:
+    if r["protocol"] != protocol or r["scope"] != "resident_plain_text" or r["backend"] != "cpu":
         raise TitanProtocolError("incompatible_worker")
     if not (
         bounded(r["epoch"], MAX_ID, 0)
@@ -215,21 +254,29 @@ def _snapshot(r: dict, epoch: int, completed: int, peak: int) -> Snapshot:
         and bounded(r["live_payload_bytes"], 0, 0)
     ):
         raise TitanProtocolError("invalid_snapshot")
-    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0)
+    saved = count = 0
+    if protocol == PREFIX_PROTOCOL:
+        count = r["retained_tokens"]
+        saved = r["retained_kv_bytes"]
+        if not bounded(count, 4095, 0) or not bounded(saved, 1 << 30, 0):
+            raise TitanProtocolError("invalid_retention")
+    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0, count, saved)
 
 
-def read_ready(line: bytes, profile: str) -> Ready:
+def read_ready(line: bytes, profile: str, session_bytes: int | None = None) -> Ready:
     r = _read(line)
     if r["event"] == "fatal" and r.keys() == {"event", "reason"}:
         raise TitanProcessError(_reason(r))
+    active = session_bytes is not None
+    keys = _READY | _COUNTS | {"session_bytes", "prefix_index_bytes"} if active else _READY
     if not (
-        r.keys() == _READY
+        r.keys() == keys
         and r["event"] == "ready"
         and profile in ("direct", "staged")
         and r["profile"] == profile
         and r["preflight"] == "bos_forward"
         and r["history"] is False
-        and r["cross_request_kv"] is False
+        and r["cross_request_kv"] is active
         and r["stream"] is True
         and r["deadline"] is True
         and r["cancellation"] is True
@@ -237,7 +284,21 @@ def read_ready(line: bytes, profile: str) -> Ready:
         and bounded(r["vocabulary"], 262144, 260)
     ):
         raise TitanProtocolError("incompatible_worker")
-    return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
+    if session_bytes is None:
+        return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
+    initial = _snapshot(r, 0, 0, 1, PREFIX_PROTOCOL)
+    if not (
+        bounded(session_bytes, 1 << 30)
+        and bounded(r["session_bytes"], 1 << 30)
+        and session_bytes == r["session_bytes"]
+        and bounded(r["prefix_index_bytes"], session_bytes - 1)
+        and not initial.retained_tokens
+        and not initial.retained_kv_bytes
+    ):
+        raise TitanProtocolError("invalid_prefix_ready")
+    return PrefixReady(
+        profile, r["context"], r["vocabulary"], initial, session_bytes, r["prefix_index_bytes"]
+    )
 
 
 class Exchange:
@@ -265,14 +326,26 @@ class Exchange:
             self._closed = False
             return part
         state = self._state
-        if self._cmd.op == "generate" and event == "result" and row.keys() == _RESULT:
-            counters = _snapshot(row, state.epoch, state.completed + 1, state.peak_payload_bytes)
+        active = isinstance(self._ready, PrefixReady)
+        protocol = self._ready.protocol
+        fields = _RESULT | _COUNTS | _PREFIX_WORK if active else _RESULT
+        if self._cmd.op == "generate" and event == "result" and row.keys() == fields:
+            counters = _snapshot(row, state.epoch, state.completed + 1, state.peak_payload_bytes, protocol)
             return self._result(row, counters)
-        if event == self._cmd.op and event in ("reset", "status") and row.keys() == _BASE | {"id"}:
+        controls = _BASE | {"id"} | (_COUNTS if active else set())
+        if event == self._cmd.op and event in ("reset", "status") and row.keys() == controls:
             reset = event == "reset"
-            return _snapshot(
-                row, state.epoch + int(reset), 0 if reset else state.completed, state.peak_payload_bytes
+            counters = _snapshot(
+                row,
+                state.epoch + int(reset),
+                0 if reset else state.completed,
+                state.peak_payload_bytes,
+                protocol,
             )
+            retained = (0, 0) if reset else (state.retained_tokens, state.retained_kv_bytes)
+            if (counters.retained_tokens, counters.retained_kv_bytes) != retained:
+                raise TitanProtocolError("unconfirmed_retention")
+            return counters
         raise TitanProtocolError("unexpected_event")
 
     def _delta(self, row: dict) -> bytes:
@@ -294,6 +367,9 @@ class Exchange:
         ids = row["token_ids"]
         count = row["generated_tokens"]
         n = self._cmd.steps
+        budget = 1 << 27
+        if isinstance(self._ready, PrefixReady):
+            budget = self._ready.session_bytes - self._ready.prefix_index_bytes
         if not (
             row["generation"] is True
             and bounded(row["input_tokens"], self._ready.context - n)
@@ -304,8 +380,8 @@ class Exchange:
             and row["finish_reason"] == ("length" if count == n else "stop")
             and type(row["output"]) is str
             and len(row["output"]) <= 256 * count
-            and bounded(row["kv_bytes"], 1 << 27)
-            and bounded(row["workspace_bound_bytes"], (1 << 27) - row["kv_bytes"])
+            and bounded(row["kv_bytes"], budget)
+            and bounded(row["workspace_bound_bytes"], budget - row["kv_bytes"])
         ):
             raise TitanProtocolError("invalid_result")
         try:
@@ -326,4 +402,31 @@ class Exchange:
             row["kv_bytes"],
             row["workspace_bound_bytes"],
             snapshot,
+            self._work(row, snapshot) if isinstance(self._ready, PrefixReady) else None,
         )
+
+    def _work(self, row: dict, snapshot: Snapshot) -> PrefixUsage:
+        policy = self._cmd.prefix or PrefixPolicy()
+        inputs = row["input_tokens"]
+        width, remainder = divmod(row["kv_bytes"], inputs + self._cmd.steps - 1)
+        actual = inputs + row["generated_tokens"] - int(row["finish_reason"] == "length")
+        keep = actual if policy.reuse else 0
+        previous = self._state.retained_tokens
+        bound = min(previous, inputs - 1) if policy.reuse and not policy.reset else 0
+        reused = row["reused_tokens"]
+        if not (
+            not remainder
+            and width > 0
+            and width % 16 == 0
+            and previous * width == self._state.retained_kv_bytes
+            and bounded(reused, bound, 0)
+            and bounded(row["prompt_tokens_evaluated"], inputs)
+            and row["prompt_tokens_evaluated"] == inputs - reused
+            and bounded(row["forwarded_tokens"], actual)
+            and row["forwarded_tokens"] == actual - reused
+            and row["path"] == ("kv_prefix" if reused else "cold")
+            and snapshot.retained_tokens == keep
+            and snapshot.retained_kv_bytes == keep * width
+        ):
+            raise TitanProtocolError("invalid_prefix_work")
+        return PrefixUsage(row["path"], reused, inputs - reused, actual - reused)

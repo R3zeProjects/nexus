@@ -14,4 +14,11 @@ int serve(std::streambuf& source,std::streambuf& target,std::string_view path,Pr
 /// Separate v2 endpoint. A client-supplied marker path controls this session only.
 int serve_live(std::streambuf& source,std::streambuf& target,std::string_view path,Profile,
                std::optional<std::string_view> marker);
+struct PrefixOptions final {
+    Profile profile;
+    std::optional<std::string_view> marker;
+    std::uint64_t bytes;
+};
+/// Opt-in v3. One process owns a single private prefix. No implicit history.
+int serve_prefix(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions);
 } // namespace titan::service::v1

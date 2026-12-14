@@ -15,6 +15,7 @@
 namespace titan::service::v1 {
 namespace {
 using E=Error;
+enum class Grammar : std::uint8_t { basic, live, prefix };
 namespace wire=nexus::next::v1::wire;
 constexpr auto syntax=E::invalid_json;
 constexpr auto invalid=E::invalid_json_fields;
@@ -116,7 +117,8 @@ public:
         }
         throw syntax;
     }
-    void field(Request& request,View key,bool live) {
+    void field(Request& request,View key,Grammar grammar) {
+        const bool live=grammar!=Grammar::basic;
         if (key=="id") request.id=identifier();
         else if (key=="prompt" || key=="op") {
             expect(rest_.starts_with('"'),invalid);
@@ -136,12 +138,14 @@ public:
             expect(enabled || take("false"),invalid);
             request.flags.supplied=true;
             if (key=="stream" && live) request.flags.stream=enabled;
+            else if (key=="reuse" && grammar==Grammar::prefix) request.flags.reuse=enabled;
+            else if (key=="reset" && grammar==Grammar::prefix) request.flags.reset=enabled;
             else if (enabled && key!="reset") request.flags.unsupported=true;
         }
     }
 };
 
-Request decode(View line,bool live) {
+Request decode(View line,Grammar grammar) {
     expect(line.size()<=wire::max_line,E::line_too_large);
     expect(titan::tokenizer::v1::utf8_valid(line));
     Cursor input{line};
@@ -162,7 +166,7 @@ Request decode(View line,bool live) {
             input.blanks();
             expect(input.take(":"));
             input.blanks();
-            input.field(request,key,live);
+            input.field(request,key,grammar);
             input.blanks();
             if (input.take("}")) break;
             expect(input.take(","));
@@ -170,23 +174,24 @@ Request decode(View line,bool live) {
     }
     input.blanks();
     expect(input.empty());
-    if (live && !request.flags.timeout_ms) {
+    if (grammar!=Grammar::basic && !request.flags.timeout_ms) {
         auto fallback=nexus::next::v1::timeout_ms({});
         expect(fallback.has_value(),E::internal_error);
         request.flags.timeout_ms=*fallback;
     }
     return request;
 }
-Result<Request> checked(View line,bool live) noexcept {
-    try { return decode(line,live); }
+Result<Request> checked(View line,Grammar grammar) noexcept {
+    try { return decode(line,grammar); }
     catch (Error error) { return std::unexpected(error); }
     catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
     catch (...) { return std::unexpected(E::internal_error); }
 }
 } // namespace
 
-Result<Request> parse(View line) noexcept { return checked(line,false); }
-Result<Request> parse_live(View line) noexcept { return checked(line,true); }
+Result<Request> parse(View line) noexcept { return checked(line,Grammar::basic); }
+Result<Request> parse_live(View line) noexcept { return checked(line,Grammar::live); }
+Result<Request> parse_prefix(View line) noexcept { return checked(line,Grammar::prefix); }
 
 Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexcept {
     if (!find) return std::unexpected(E::internal_error);
