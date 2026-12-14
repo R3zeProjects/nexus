@@ -74,6 +74,10 @@ std::span<float> Prefix::row(Count position) & {
     ensure(position<cursor_.size,Error::internal_error);
     return {rows_[position].get(),cursor_.values};
 }
+std::span<const float> Prefix::row(Count position) const & {
+    ensure(position<cursor_.size,Error::internal_error);
+    return {rows_[position].get(),cursor_.values};
+}
 void Prefix::publish() noexcept {
     // start() has already bounded both products by max_budget.
     const auto n=static_cast<std::uint32_t>(cursor_.size);

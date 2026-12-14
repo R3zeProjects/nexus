@@ -1,5 +1,6 @@
 #pragma once
 #include "titan/control.hpp"
+#include "titan/checkpoints.hpp"
 
 #include <optional>
 #include <streambuf>
@@ -21,4 +22,7 @@ struct PrefixOptions final {
 };
 /// Opt-in v3. One process owns a single private prefix. No implicit history.
 int serve_prefix(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions);
+/// Opt-in v4. Full, private snapshots have a second independent budget.
+int serve_checkpoints(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
+                      titan::decoder::v1::Checkpoints);
 } // namespace titan::service::v1

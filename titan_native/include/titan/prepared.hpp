@@ -4,7 +4,7 @@
 #include <atomic>
 #include <memory>
 
-namespace titan::decoder::v1::detail { class Prefix; }
+namespace titan::decoder::v1::detail { class Prefix; class Journal; }
 
 namespace titan::completion::v1 {
 enum class Phase : std::uint8_t { idle, running, retired };
@@ -17,6 +17,12 @@ struct Snapshot final {
     Count vocabulary,context;
     cpu::wt::Stats payload;
     PrefixState prefix{};
+    cpu::CheckpointState checkpoints{};
+    Count checkpoint_index{};
+};
+struct Continuation final {
+    ByteSinkV1* sink{};
+    bool reuse=true,restore_only=false;
 };
 
 class Prepared;
@@ -28,19 +34,29 @@ using Open=std::expected<Owner,Failure>;
 /// Explicit opt-in, one trusted caller and one immutable model. The budget
 /// includes the prefix index in addition to KV and numerical scratch.
 [[nodiscard]] Open prepare_prefix(cpu::wt::Store,PrefixMode,Options = {},std::stop_token = {}) noexcept;
+/// Explicit second, independent budget. Snapshots never leave this owner.
+[[nodiscard]] Open prepare_checkpoints(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
+                                       Options = {},std::stop_token = {}) noexcept;
 
 /// One file and one immutable vocabulary. No external KV. The owner
 /// must join all callers before destruction. A concurrent second request fails busy.
 class Prepared final {
     friend Open prepare(cpu::wt::Store,Options,std::stop_token) noexcept;
     friend Open prepare_prefix(cpu::wt::Store,PrefixMode,Options,std::stop_token) noexcept;
+    friend Open prepare_checkpoints(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
+                                    Options,std::stop_token) noexcept;
     cpu::wt::Store store_;
     tok::Owner vocabulary_;
     Options options_;
     std::atomic<Phase> phase_{Phase::idle};
-    std::unique_ptr<cpu::detail::Prefix> prefix_{};
+    struct Memory final {
+        std::unique_ptr<cpu::detail::Prefix> prefix{};
+        std::unique_ptr<cpu::detail::Journal> journal{};
+        void clear() noexcept;
+        ~Memory();
+    } memory_;
     Prepared(cpu::wt::Store,tok::Owner,Options) noexcept;
-    [[nodiscard]] Result respond(View,Token,ByteSinkV1*,std::stop_token) noexcept;
+    [[nodiscard]] Result respond(View,Token,Continuation,std::stop_token) noexcept;
 public:
     ~Prepared();
     Prepared(const Prepared&)=delete;
@@ -51,6 +67,8 @@ public:
     [[nodiscard]] Result answer(View,Token,std::stop_token = {}) noexcept;
     /// The sink and owner must outlive the call. Only a successful reply commits output.
     [[nodiscard]] Result stream(View,Token,ByteSinkV1&,std::stop_token = {}) noexcept;
+    /// Checkpoint owners only. A miss is a cold request. Never a saved answer.
+    [[nodiscard]] Result continue_from(View,Token,Continuation,std::stop_token = {}) noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
     /// Forget retained rows. Does not close the file or preempt a generation.

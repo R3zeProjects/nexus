@@ -39,6 +39,7 @@ struct Reply final {
     Count input_tokens{},kv_bytes{},workspace_bound_bytes{};
     bool stopped{};
     Count reused_tokens{},forwarded_tokens{};
+    cpu::CheckpointWork checkpoints{};
 };
 using Result=std::expected<Reply,Failure>;
 [[nodiscard]] std::expected<void,tok::Error> validate_input(View prompt) noexcept;

@@ -1,7 +1,7 @@
 """Explicit client for the separately installed Linux CPU nexus-titan worker.
 
 Use a context manager. No PATH search, automatic retries, legacy worker or chat
-history. Private KV reuse requires an explicit opt-in to v3. Streamed bytes are
+history. Private KV reuse requires an explicit opt-in to v3 or v4. Streamed bytes are
 provisional until generate returns.
 """
 
@@ -16,7 +16,10 @@ from dataclasses import replace
 
 from . import _standalone_io as io
 from . import _standalone_wire as wire
+from ._standalone_checkpoints import CheckpointOptions, CheckpointState
 from ._standalone_wire import (
+    CheckpointReady,
+    CheckpointUsage,
     Generation,
     PrefixPolicy,
     PrefixReady,
@@ -31,6 +34,10 @@ from ._standalone_wire import (
 )
 
 __all__ = [
+    "CheckpointOptions",
+    "CheckpointReady",
+    "CheckpointState",
+    "CheckpointUsage",
     "Generation",
     "PrefixPolicy",
     "PrefixReady",
@@ -93,7 +100,9 @@ def _open(spec: io.Launch, timeout_ms: int) -> tuple[io.EndpointV1, Ready]:
             and (spec.sha256 is None or spec.sha256 == signature)
         ):
             raise TitanProcessError("worker_hash_mismatch")
-        ready = wire.read_ready(endpoint.receive(deadline), spec.profile, spec.session_bytes)
+        ready = wire.read_ready(
+            endpoint.receive(deadline), spec.profile, spec.session_bytes, spec.checkpoints
+        )
         endpoint.identify()
         endpoint.boundary()
         return endpoint, ready
@@ -116,6 +125,8 @@ class TitanSession:
     time for IPC, independent of the cooperative generation deadline.
     The private v3 prefix belongs to one trusted session. Do not share it
     across users. session_bytes covers its index, numerical arrays and KV.
+    Supplying checkpoints with prefix_reuse=True selects v4 and a separate
+    bounded journal of raw K/V copies. No answer cache or disk snapshots.
     """
 
     def __init__(
@@ -129,6 +140,7 @@ class TitanSession:
         transport_timeout_ms: int = 30000,
         prefix_reuse: bool = False,
         session_bytes: int | None = None,
+        checkpoints: CheckpointOptions | None = None,
     ):
         if type(prefix_reuse) is not bool or (
             session_bytes is not None and (not prefix_reuse or not wire.bounded(session_bytes, 1 << 30))
@@ -136,6 +148,8 @@ class TitanSession:
             raise ValueError("invalid prefix mode or budget")
         if prefix_reuse and session_bytes is None:
             session_bytes = 1 << 27
+        if checkpoints is not None and (type(checkpoints) is not CheckpointOptions or not prefix_reuse):
+            raise ValueError("checkpoints require explicit prefix reuse")
         if not wire.bounded(startup_timeout_ms, wire.MAX_TIME) or not wire.bounded(
             transport_timeout_ms, wire.MAX_TIME
         ):
@@ -144,7 +158,9 @@ class TitanSession:
         self._transport_ms = transport_timeout_ms
         self._last = 0
         self._closed = False
-        channel, hello = _open(io.Launch(worker, model, profile, sha256, session_bytes), startup_timeout_ms)
+        channel, hello = _open(
+            io.Launch(worker, model, profile, sha256, session_bytes, checkpoints), startup_timeout_ms
+        )
         try:
             self._channel = channel
             self._ready = hello
@@ -208,7 +224,9 @@ class TitanSession:
         if prefix is not None and (
             type(prefix) is not PrefixPolicy or not isinstance(self._ready, PrefixReady)
         ):
-            raise ValueError("prefix policy requires an explicit v3 session")
+            raise ValueError("prefix policy requires an explicit v3 or v4 session")
+        if prefix is not None and prefix.restore_only and not isinstance(self._ready, CheckpointReady):
+            raise ValueError("restore_only requires a v4 session")
 
         def build(n: int) -> wire.Command:
             return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix)
@@ -263,7 +281,14 @@ class TitanSession:
                         event = reader.feed(line)
                     except TitanRequestError as err:
                         if isinstance(self._ready, PrefixReady):
-                            self._state = replace(self._state, retained_tokens=0, retained_kv_bytes=0)
+                            self._state = replace(
+                                self._state,
+                                retained_tokens=0,
+                                retained_kv_bytes=0,
+                                checkpoints=CheckpointState()
+                                if isinstance(self._ready, CheckpointReady)
+                                else None,
+                            )
                         rejection = err
                         break
                     if isinstance(event, bytes):

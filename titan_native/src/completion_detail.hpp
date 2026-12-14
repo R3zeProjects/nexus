@@ -9,6 +9,7 @@ struct Binding final {
     Options options;
     ByteSinkV1* sink{};
     cpu::detail::Prefix* rows{};
+    cpu::detail::Recovery recovery{};
 };
 [[nodiscard]] std::expected<void,Failure> check(View,Token,std::stop_token) noexcept;
 /// Internal only: the vocabulary must have been built from the given store.

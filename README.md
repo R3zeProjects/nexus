@@ -1,17 +1,21 @@
-# Nexus AI · Titan (`0.8.19`)
+# Nexus AI · Titan (`0.8.20`)
 
-> **Working branch, not a full release.** S7 adds opt-in private K/V prefix
-> reuse in the standalone Linux x86-64 CPU worker. See the
+> **Working branch, not a full release.** S8 adds private raw K/V snapshots
+> to the standalone Linux x86-64 CPU worker. See the
 > [native guide](titan_native/README.md) and [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md).
-> **INSTALLED_CPU_PREFIX_PLAIN_TEXT**: run `nexus-titan --serve-v3 PATH`
-> or pass `prefix_reuse=True` to `TitanSession`. Only a verified narrow dense
-> GGUF profile is supported. One process per trusted session; always send the full
-> prompt. When token IDs match, K/V from processed positions can be retained.
-> The last input token is always evaluated. This is not chat memory or an
-> answer cache. Errors and cancellation discard the prefix. Use `reset()` to
-> clear it explicitly. The optional `--session-bytes` (`session_bytes=`) limit
-> covers the prefix index, planned K/V and numerical work, not process RSS.
-> To revert, close the client and open a new one without the option (v2).
+> **INSTALLED_CPU_CHECKPOINT_PLAIN_TEXT**: run `nexus-titan --serve-v4 PATH`
+> or pass both `prefix_reuse=True` and `checkpoints=CheckpointOptions(stride=2)`
+> to `TitanSession` after importing both classes from `nexus_simple.standalone`.
+> Send full prompts. The private journal keeps one branch of processed K/V in RAM.
+> Use `PrefixPolicy(restore_only=True)` to prefer a saved strict prefix over
+> the live tail, or start cold on a miss. No stored answer or chat history.
+> Snapshot bytes have their own cap (default 8 MiB) in addition to the active
+> session budget. Neither is a bound on process RSS. Cancellation, reset and
+> errors clear the journal. To revert, close and reopen without checkpoints.
+>
+> **INSTALLED_CPU_PREFIX_PLAIN_TEXT** remains available via `--serve-v3 PATH`
+> or `prefix_reuse=True` alone. Only a narrow dense GGUF profile is verified.
+> Run a separate process per trusted session. No delta snapshots or disk state.
 >
 > The unchanged default standalone protocol is available via the S6
 > [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md) for the
@@ -122,7 +126,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.19-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.20-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

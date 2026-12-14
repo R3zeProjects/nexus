@@ -1,5 +1,6 @@
 #include "titan/prepared.hpp"
 #include "completion_detail.hpp"
+#include "checkpoints.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +26,11 @@ bool terminal(const Failure& failure) noexcept {
 Prepared::Prepared(cpu::wt::Store store,tok::Owner vocab,Options options) noexcept
     : store_(std::move(store)),vocabulary_(std::move(vocab)),options_(options) {}
 Prepared::~Prepared()=default;
+Prepared::Memory::~Memory()=default;
+void Prepared::Memory::clear() noexcept {
+    if (prefix) prefix->discard();
+    if (journal) journal->clear();
+}
 
 Open prepare(cpu::wt::Store store,Options options,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return std::unexpected(E::cancelled);
@@ -64,7 +70,7 @@ Open prepare_prefix(cpu::wt::Store store,PrefixMode mode,Options options,std::st
     if (!prepared) return prepared;
     try {
         const kv::Policy policy{mode==PrefixMode::linear ? kv::linear : kv::blocked};
-        (*prepared)->prefix_=std::make_unique<kv::Prefix>(policy);
+        (*prepared)->memory_.prefix=std::make_unique<kv::Prefix>(policy);
         (*prepared)->options_=options;
         if (stop.stop_requested()) return std::unexpected(E::cancelled);
         return prepared;
@@ -72,45 +78,77 @@ Open prepare_prefix(cpu::wt::Store store,PrefixMode mode,Options options,std::st
       catch (...) { return std::unexpected(E::internal_error); }
 }
 
+Open prepare_checkpoints(cpu::wt::Store store,PrefixMode mode,cpu::Checkpoints config,
+                         Options options,std::stop_token stop) noexcept {
+    namespace kv=cpu::detail;
+    if (stop.stop_requested()) return std::unexpected(E::cancelled);
+    if (!config.bytes || config.bytes>cpu::max_budget || !config.slots || config.slots>64 ||
+        !config.stride || config.stride>262144)
+        return std::unexpected(cpu::Failure{cpu::Error::invalid_limits});
+    if (config.bytes<sizeof(kv::Journal))
+        return std::unexpected(cpu::Failure{cpu::Error::budget_exhausted});
+    auto prepared=prepare_prefix(std::move(store),mode,options,stop);
+    if (!prepared) return prepared;
+    try {
+        const kv::ArchivePolicy policy{mode==PrefixMode::linear ? kv::oldest_leaf : kv::scan_leaf};
+        (*prepared)->memory_.journal=std::make_unique<kv::Journal>(config,policy);
+        if (stop.stop_requested()) return std::unexpected(E::cancelled);
+        return prepared;
+    } catch (cpu::Failure f) { return std::unexpected(f); }
+      catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
+      catch (...) { return std::unexpected(E::internal_error); }
+}
+
 std::expected<void,Failure> Prepared::forget() noexcept {
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
         return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
-    if (prefix_) prefix_->discard();
+    memory_.clear();
     phase_.store(Phase::idle,std::memory_order_release);
     return {};
 }
 
 Snapshot Prepared::snapshot() const noexcept {
     PrefixState state;
-    if (prefix_) {
-        const auto retained=prefix_->retained();
+    if (memory_.prefix) {
+        const auto retained=memory_.prefix->retained();
         state={retained.tokens,retained.bytes,sizeof(cpu::detail::Prefix),options_.bytes};
     }
     return {phase_.load(std::memory_order_acquire),static_cast<Count>(vocabulary_->size()),
-            std::min<Count>(store_.catalog()->profile().context,cpu::max_context),store_.stats(),state};
+            std::min<Count>(store_.catalog()->profile().context,cpu::max_context),store_.stats(),state,
+            memory_.journal ? memory_.journal->retained() : cpu::CheckpointState{},
+            memory_.journal ? sizeof(cpu::detail::Journal) : Count{0}};
 }
 
 Result Prepared::answer(View text,Token steps,std::stop_token stop) noexcept {
-    return respond(text,steps,nullptr,stop);
+    return respond(text,steps,{},stop);
 }
 
 Result Prepared::stream(View text,Token steps,ByteSinkV1& sink,std::stop_token stop) noexcept {
-    return respond(text,steps,&sink,stop);
+    return respond(text,steps,{&sink},stop);
 }
 
-Result Prepared::respond(View text,Token steps,ByteSinkV1* sink,std::stop_token stop) noexcept {
+Result Prepared::continue_from(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
+    if (!memory_.journal) return std::unexpected(E::invalid_request);
+    return respond(text,steps,how,stop);
+}
+
+Result Prepared::respond(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
         return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
     const auto valid=detail::check(text,steps,stop);
-    Result answer=valid ? detail::complete({store_,*vocabulary_,options_,sink,prefix_.get()},text,steps,stop)
+    if (!how.reuse) memory_.clear();
+    const cpu::detail::Recovery recovery{how.reuse ? memory_.journal.get() : nullptr,
+                                          how.reuse && how.restore_only};
+    const detail::Binding binding{store_,*vocabulary_,options_,how.sink,memory_.prefix.get(),recovery};
+    Result answer=valid ? detail::complete(binding,text,steps,stop)
                         : Result(std::unexpected(valid.error()));
     if (!released(store_)) answer=std::unexpected(E::internal_error);
-    if (prefix_) {
-        if (answer) prefix_->publish();
-        else prefix_->discard();
-    }
+    if (answer && how.reuse) {
+        if (memory_.prefix) memory_.prefix->publish();
+        if (memory_.journal) memory_.journal->publish();
+    } else memory_.clear();
     const bool retire=!answer && terminal(answer.error());
     phase_.store(retire ? Phase::retired : Phase::idle,std::memory_order_release);
     return answer;

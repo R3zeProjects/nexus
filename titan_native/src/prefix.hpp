@@ -50,6 +50,9 @@ public:
     void append(Count position,Token);
     /// Borrow for one layer only, after append and before discard.
     [[nodiscard]] std::span<float> row(Count position) &;
+    [[nodiscard]] std::span<const float> row(Count position) const &;
+    [[nodiscard]] Prompt ids() const noexcept { return Prompt{ids_}.first(cursor_.size); }
+    [[nodiscard]] Count width() const noexcept { return cursor_.values; }
     [[nodiscard]] Count size() const noexcept { return cursor_.size; }
     [[nodiscard]] Retention retained() const noexcept { return published_.load(std::memory_order_acquire); }
     void discard() noexcept;
@@ -58,6 +61,11 @@ public:
 
 /// Only a private Prepared may bind this pair. No caller-supplied continuation.
 /// The owner must publish only after complete rendering, or discard on any fault.
-struct Binding final { const wt::Store& store; Prefix& rows; };
+class Journal;
+struct Recovery final {
+    Journal* journal{};
+    bool restore_only{};
+};
+struct Binding final { const wt::Store& store; Prefix& rows; Recovery recovery{}; };
 [[nodiscard]] Result resume(Binding,Prompt,Token,Options,std::stop_token) noexcept;
 } // namespace titan::decoder::v1::detail

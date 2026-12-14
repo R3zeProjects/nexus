@@ -23,7 +23,8 @@ enum class Action : std::uint8_t { generate, status, reset, quit };
 struct Flags final {
     bool supplied{},unsupported{},stream{};
     int timeout_ms{}; // positive only after parse_live
-    bool reuse=true,reset=false; // v3 only
+    bool reuse=true,reset=false; // v3 and v4
+    bool restore_only=false; // v4 only
 };
 struct Request final {
     std::string op="generate";
@@ -44,6 +45,8 @@ struct Counters final {
 [[nodiscard]] Result<Request> parse_live(View line) noexcept;
 /// Strict v3 grammar. Enables reuse and per-request reset, not chat or answer caches.
 [[nodiscard]] Result<Request> parse_prefix(View line) noexcept;
+/// Explicit v4 only. Restore from a strict, private, raw K/V snapshot.
+[[nodiscard]] Result<Request> parse_checkpoints(View line) noexcept;
 namespace detail {
 [[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
 }

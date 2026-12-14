@@ -48,7 +48,7 @@ Result generate(const cpu::wt::Store& store,View prompt,Token steps,Options opts
 }
 
 Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token stop) noexcept {
-    const auto& [store,vocab,opts,sink,rows]=binding;
+    const auto& [store,vocab,opts,sink,rows,recovery]=binding;
     const auto room=static_cast<tok::Id>(cpu::max_context-steps);
     auto encoded=vocab.prompt(prompt,room,opts.policy,stop);
     if (!encoded) return std::unexpected(encoded.error());
@@ -58,7 +58,7 @@ Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token 
         for (Count j=0;j<input.size();++j) input[j]=static_cast<Token>((*encoded)[j]);
         Pieces pieces(vocab,sink);
         const cpu::Options policy{opts.bytes,opts.reduce,static_cast<Token>(vocab.eos()),sink ? &pieces : nullptr};
-        auto result=rows ? cpu::detail::resume({store,*rows},input,steps,policy,stop)
+        auto result=rows ? cpu::detail::resume({store,*rows,recovery},input,steps,policy,stop)
                          : cpu::run(store,input,steps,policy,stop);
         if (pieces.failure) return std::unexpected(*pieces.failure);
         if (!result) return std::unexpected(result.error());
@@ -71,7 +71,7 @@ Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token 
         if (stop.stop_requested()) return std::unexpected(Error::cancelled);
         return Reply{std::move(*output),std::move(result->ids),input.size(),result->kv_bytes,
                      result->workspace_bound_bytes,result->stopped,result->reused_tokens,
-                     result->forwarded_tokens};
+                     result->forwarded_tokens,result->checkpoints};
     } catch (const std::bad_alloc&) { return std::unexpected(Error::allocation_failed); }
       catch (...) { return std::unexpected(Error::internal_error); }
 }

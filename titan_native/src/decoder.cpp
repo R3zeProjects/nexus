@@ -1,5 +1,5 @@
 #include "decoder_detail.hpp"
-#include "prefix.hpp"
+#include "checkpoints.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +57,15 @@ public:
         : storage_(rows ? 0 : plan.kv_bytes/sizeof(float)),width_(plan.shape.heads.kv),
           positions_(plan.positions),rows_(rows) {}
     [[nodiscard]] Count prepared() const noexcept { return rows_ ? rows_->size() : 0; }
+    void save(detail::Journal* journal,CheckpointWork& work,Count input,std::stop_token stop) {
+        if (!journal) return;
+        const auto& config=journal->config();
+        const auto n=rows_->size();
+        if ((n<input || config.decode) && n%config.stride==0) {
+            if (journal->capture(*rows_,stop)) ++work.captured;
+            else ++work.skipped;
+        }
+    }
     void open(Count pos,Token id) {
         if (rows_) rows_->append(pos,id);
     }
@@ -168,7 +177,7 @@ public:
               detail::Prefix* rows)
         : store_(store),plan_(plan),numeric_{num::max_values,opts.reduce},stop_(stop),cache_(plan,rows) {}
 
-    [[nodiscard]] Reply decode(Prompt input,Token steps,const Options& opts) {
+    [[nodiscard]] Reply decode(Prompt input,Token steps,const Options& opts,detail::Journal* journal) {
         Reply reply{{},{},plan_.kv_bytes,plan_.workspace};
         reply.ids.reserve(steps);
         reply.reused_tokens=cache_.prepared();
@@ -183,6 +192,7 @@ public:
                 feed_forward(x,block);
             }
             ++reply.forwarded_tokens;
+            cache_.save(journal,reply.checkpoints,input.size(),stop_);
             if (pos+1<input.size()) continue;
             const auto h=normalize("output_norm.weight",x);
             auto logits=linear("output.weight",h);
@@ -205,15 +215,27 @@ public:
         return reply;
     }
 };
-struct Request final { const wt::Store& store; detail::Prefix* rows; };
+struct Request final { const wt::Store& store; detail::Prefix* rows; detail::Recovery recovery{}; };
 Result execute(Request req,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
     try {
         const auto plan=detail::admit(req.store,input,steps,opts,stop);
+        auto* journal=req.recovery.journal;
+        bool restored=false;
         if (req.rows) {
+            if (req.recovery.restore_only) {
+                ensure(journal,E::invalid_request);
+                req.rows->discard();
+            }
             const auto values=plan.kv_bytes/plan.positions/sizeof(float);
             (void)req.rows->start(input,{plan.positions,values,plan.workspace},opts.bytes);
+            if (journal) {
+                journal->filter(input);
+                if (!req.rows->size()) restored=journal->restore(input,*req.rows,stop);
+            }
         }
-        return Execution{req.store,plan,opts,stop,req.rows}.decode(input,steps,opts);
+        auto reply=Execution{req.store,plan,opts,stop,req.rows}.decode(input,steps,opts,journal);
+        reply.checkpoints.restored=restored;
+        return reply;
     } catch (const Failure& error) { return std::unexpected(error); }
       catch (const std::bad_alloc&) { return std::unexpected(Failure{E::allocation_failed}); }
       catch (...) { return std::unexpected(Failure{E::internal_error}); }
@@ -225,8 +247,11 @@ Result run(const wt::Store& s,Prompt input,Token steps,Options opts,std::stop_to
     return execute({s,nullptr},input,steps,opts,stop);
 }
 Result detail::resume(Binding owner,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
-    auto reply=execute({owner.store,&owner.rows},input,steps,opts,stop);
-    if (!reply) owner.rows.discard();
+    auto reply=execute({owner.store,&owner.rows,owner.recovery},input,steps,opts,stop);
+    if (!reply) {
+        owner.rows.discard();
+        if (owner.recovery.journal) owner.recovery.journal->clear();
+    }
     return reply;
 }
 

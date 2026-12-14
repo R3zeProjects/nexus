@@ -16,6 +16,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Protocol
 
+from ._standalone_checkpoints import CheckpointOptions
 from ._standalone_wire import MAX_LINE, TitanProcessError, TitanProtocolError
 
 PathArg = str | os.PathLike[str]
@@ -27,7 +28,8 @@ class Launch:
     model: PathArg
     profile: str
     sha256: str | None
-    session_bytes: int | None = None  # only the explicitly requested v3 service
+    session_bytes: int | None = None  # explicitly requested v3 or v4 only
+    checkpoints: CheckpointOptions | None = None
 
 
 class EndpointV1(Protocol):
@@ -269,6 +271,10 @@ def start(spec: Launch, deadline: int) -> Endpoint:
         type(spec.session_bytes) is not int or not 1 <= spec.session_bytes <= 1 << 30
     ):
         raise ValueError("invalid session budget")
+    if spec.checkpoints is not None and (
+        type(spec.checkpoints) is not CheckpointOptions or spec.session_bytes is None
+    ):
+        raise ValueError("invalid checkpoint settings")
     if spec.sha256 is not None and (
         type(spec.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", spec.sha256)
     ):
@@ -290,11 +296,15 @@ def start(spec: Launch, deadline: int) -> Endpoint:
             directory = tempfile.TemporaryDirectory(prefix="nexus-titan-")
             marker = Path(directory.name) / "cancel"
             extra = [] if spec.session_bytes is None else ["--session-bytes", str(spec.session_bytes)]
+            service = "--serve-v3" if extra else "--serve-v2"
+            if spec.checkpoints is not None:
+                service = "--serve-v4"
+                extra.extend(spec.checkpoints.arguments())
             _left(deadline)
             child = subprocess.Popen(
                 [
                     str(worker),
-                    "--serve-v3" if extra else "--serve-v2",
+                    service,
                     str(model),
                     "--profile",
                     spec.profile,

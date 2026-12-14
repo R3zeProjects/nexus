@@ -1,4 +1,4 @@
-"""S0–S7 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S8 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -232,6 +232,11 @@ def tree(root):
         "src/decoder_schema.cpp",
         "src/decoder.cpp",
         "src/prefix.hpp",
+        "include/titan/checkpoints.hpp",
+        "src/checkpoints.cpp",
+        "src/checkpoints.hpp",
+        "tests/checkpoint/journal.cpp",
+        "tests/checkpoint/owner.cpp",
         "src/prefix.cpp",
         "tests/prefix/rows.cpp",
         "tests/prefix/owner.cpp",
@@ -371,7 +376,50 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         build / "nexus-titan",
         *sorted(f for f in build.glob("test_*") if f.is_file()),
     ]
-    require(len(programs) == (35 if tests else 1), "program inventory")
+    expected_programs = {"nexus-titan"}
+    if tests:
+        expected_programs |= {
+            "test_" + name
+            for name in [
+                "admission",
+                "batch",
+                "budget",
+                "catalog",
+                "checkpoint_journal",
+                "checkpoint_owner",
+                "completion",
+                "context",
+                "control",
+                "decode",
+                "decoder",
+                "execution",
+                "flow",
+                "guard",
+                "history",
+                "layers",
+                "manifest",
+                "numeric",
+                "ownership",
+                "pages",
+                "prefix_owner",
+                "prefix_rows",
+                "prepared",
+                "routing",
+                "scalar",
+                "session",
+                "session_frame",
+                "state",
+                "stream",
+                "text",
+                "tokenizer",
+                "transport",
+                "views",
+                "watch",
+                "weights",
+                "wire",
+            ]
+        }
+    require({path.name for path in programs} == expected_programs, "program inventory")
     for path in libs + programs:
         check_dependency(text(["nm", "-C", path]))
     links = sorted(build.rglob("link.txt"))
@@ -417,6 +465,12 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::completion::v1::Prepared::forget(",
         "titan::service::v1::serve_prefix(",
         "titan::service::v1::parse_prefix(",
+        "titan::decoder::v1::detail::Journal::capture(",
+        "titan::decoder::v1::detail::Journal::restore(",
+        "titan::completion::v1::prepare_checkpoints(",
+        "titan::completion::v1::Prepared::continue_from(",
+        "titan::service::v1::serve_checkpoints(",
+        "titan::service::v1::parse_checkpoints(",
         "titan::live::v1::Watch::start(",
         "titan::live::v1::Watch::finish(",
         "titan::live::v1::Channel::marker(",
@@ -463,6 +517,8 @@ def executions(root, xml):
     names |= {"S5b.process." + name for name in ("stream", "pieces", "rejection", "active")}
     names |= {f"S7.{group}0{n}" for group in ("A", "B") for n in range(1, 5)}
     names |= {"S7.process." + name for name in ("reuse", "quotas", "rejection", "active")}
+    names |= {f"S8.{group}0{n}" for group in ("A", "B") for n in range(1, 5)}
+    names |= {"S8.process." + name for name in ("restore", "quotas", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

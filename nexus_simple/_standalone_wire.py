@@ -1,4 +1,4 @@
-"""Strict, I/O-free v2 and opt-in v3 codecs. No protocol negotiation."""
+"""Strict, I/O-free v2 and opt-in v3/v4 codecs. No protocol negotiation."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import ClassVar, NoReturn
+
+from . import _standalone_checkpoints as raw
 
 MAX_LINE = 1 << 20
 MAX_ID = (1 << 64) - 1
@@ -83,6 +85,7 @@ class Snapshot:
     live_payload_bytes: int
     retained_tokens: int = 0
     retained_kv_bytes: int = 0
+    checkpoints: raw.CheckpointState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,14 +106,22 @@ class PrefixReady(Ready):
 
 
 @dataclass(frozen=True, slots=True)
+class CheckpointReady(PrefixReady):
+    protocol: ClassVar[str] = raw.PROTOCOL
+    checkpoints: raw.CheckpointOptions
+    snapshot_index_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class PrefixPolicy:
-    """v3 only: reset before this request, or disable reuse and retention for this request."""
+    """v3 and v4: reset or disable retention. Only v4 can force a snapshot lookup."""
 
     reuse: bool = True
     reset: bool = False
+    restore_only: bool = False
 
     def __post_init__(self):
-        if type(self.reuse) is not bool or type(self.reset) is not bool:
+        if any(type(flag) is not bool for flag in (self.reuse, self.reset, self.restore_only)):
             raise ValueError("prefix flags must be boolean")
 
 
@@ -120,6 +131,12 @@ class PrefixUsage:
     reused_tokens: int
     prompt_tokens_evaluated: int
     forwarded_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointUsage(PrefixUsage):
+    captured: int
+    skipped: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +207,7 @@ def generation(
             "timeout_ms": timeout_ms,
             "stream": stream,
             **({"reuse": prefix.reuse, "reset": prefix.reset} if prefix is not None else {}),
+            **({"restore_only": True} if prefix is not None and prefix.restore_only else {}),
         }
     )
     if len(body) > MAX_LINE + 1:
@@ -255,20 +273,34 @@ def _snapshot(r: dict, epoch: int, completed: int, peak: int, protocol: str = PR
     ):
         raise TitanProtocolError("invalid_snapshot")
     saved = count = 0
-    if protocol == PREFIX_PROTOCOL:
+    journal = None
+    if protocol in (PREFIX_PROTOCOL, raw.PROTOCOL):
         count = r["retained_tokens"]
         saved = r["retained_kv_bytes"]
         if not bounded(count, 4095, 0) or not bounded(saved, 1 << 30, 0):
             raise TitanProtocolError("invalid_retention")
-    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0, count, saved)
+    if protocol == raw.PROTOCOL:
+        journal = raw.CheckpointState.read(r)
+        if journal is None:
+            raise TitanProtocolError("invalid_checkpoint_state")
+    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0, count, saved, journal)
 
 
-def read_ready(line: bytes, profile: str, session_bytes: int | None = None) -> Ready:
+def read_ready(
+    line: bytes,
+    profile: str,
+    session_bytes: int | None = None,
+    checkpoints: raw.CheckpointOptions | None = None,
+) -> Ready:
     r = _read(line)
     if r["event"] == "fatal" and r.keys() == {"event", "reason"}:
         raise TitanProcessError(_reason(r))
     active = session_bytes is not None
     keys = _READY | _COUNTS | {"session_bytes", "prefix_index_bytes"} if active else _READY
+    if checkpoints is not None:
+        if type(checkpoints) is not raw.CheckpointOptions or not active:
+            raise TitanProtocolError("invalid_checkpoint_settings")
+        keys = keys | raw.READY
     if not (
         r.keys() == keys
         and r["event"] == "ready"
@@ -286,7 +318,7 @@ def read_ready(line: bytes, profile: str, session_bytes: int | None = None) -> R
         raise TitanProtocolError("incompatible_worker")
     if session_bytes is None:
         return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
-    initial = _snapshot(r, 0, 0, 1, PREFIX_PROTOCOL)
+    initial = _snapshot(r, 0, 0, 1, raw.PROTOCOL if checkpoints is not None else PREFIX_PROTOCOL)
     if not (
         bounded(session_bytes, 1 << 30)
         and bounded(r["session_bytes"], 1 << 30)
@@ -296,6 +328,19 @@ def read_ready(line: bytes, profile: str, session_bytes: int | None = None) -> R
         and not initial.retained_kv_bytes
     ):
         raise TitanProtocolError("invalid_prefix_ready")
+    if checkpoints is not None:
+        if not checkpoints.confirmed(r) or initial.checkpoints != raw.CheckpointState():
+            raise TitanProtocolError("invalid_checkpoint_ready")
+        return CheckpointReady(
+            profile,
+            r["context"],
+            r["vocabulary"],
+            initial,
+            session_bytes,
+            r["prefix_index_bytes"],
+            checkpoints,
+            r["snapshot_index_bytes"],
+        )
     return PrefixReady(
         profile, r["context"], r["vocabulary"], initial, session_bytes, r["prefix_index_bytes"]
     )
@@ -329,10 +374,15 @@ class Exchange:
         active = isinstance(self._ready, PrefixReady)
         protocol = self._ready.protocol
         fields = _RESULT | _COUNTS | _PREFIX_WORK if active else _RESULT
+        archived = isinstance(self._ready, CheckpointReady)
+        if archived:
+            fields = fields | raw.STATE | raw.WORK
         if self._cmd.op == "generate" and event == "result" and row.keys() == fields:
             counters = _snapshot(row, state.epoch, state.completed + 1, state.peak_payload_bytes, protocol)
             return self._result(row, counters)
         controls = _BASE | {"id"} | (_COUNTS if active else set())
+        if archived:
+            controls = controls | raw.STATE
         if event == self._cmd.op and event in ("reset", "status") and row.keys() == controls:
             reset = event == "reset"
             counters = _snapshot(
@@ -345,6 +395,8 @@ class Exchange:
             retained = (0, 0) if reset else (state.retained_tokens, state.retained_kv_bytes)
             if (counters.retained_tokens, counters.retained_kv_bytes) != retained:
                 raise TitanProtocolError("unconfirmed_retention")
+            if archived and counters.checkpoints != (raw.CheckpointState() if reset else state.checkpoints):
+                raise TitanProtocolError("unconfirmed_checkpoint_state")
             return counters
         raise TitanProtocolError("unexpected_event")
 
@@ -424,9 +476,23 @@ class Exchange:
             and row["prompt_tokens_evaluated"] == inputs - reused
             and bounded(row["forwarded_tokens"], actual)
             and row["forwarded_tokens"] == actual - reused
-            and row["path"] == ("kv_prefix" if reused else "cold")
             and snapshot.retained_tokens == keep
             and snapshot.retained_kv_bytes == keep * width
         ):
+            raise TitanProtocolError("invalid_prefix_work")
+        if isinstance(self._ready, CheckpointReady):
+            prior = self._state.checkpoints if policy.reuse and not policy.reset else raw.CheckpointState()
+            if prior is None or snapshot.checkpoints is None:
+                raise TitanProtocolError("missing_checkpoint_state")
+            config = self._ready.checkpoints
+            work = raw.Work(
+                config, config.bytes - self._ready.snapshot_index_bytes, prior, snapshot.checkpoints
+            )
+            if not work.valid(row, width, keep, policy.restore_only):
+                raise TitanProtocolError("invalid_checkpoint_work")
+            return CheckpointUsage(
+                row["path"], reused, inputs - reused, actual - reused, row["captured"], row["skipped"]
+            )
+        if row["path"] != ("kv_prefix" if reused else "cold") or policy.restore_only:
             raise TitanProtocolError("invalid_prefix_work")
         return PrefixUsage(row["path"], reused, inputs - reused, actual - reused)

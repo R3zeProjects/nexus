@@ -1,6 +1,7 @@
 #pragma once
 
 #include "titan/numeric.hpp"
+#include "titan/checkpoints.hpp"
 
 #include <cstdint>
 #include <expected>
@@ -56,6 +57,7 @@ struct Reply final {
     Count workspace_bound_bytes{};
     bool stopped{};
     Count reused_tokens{},forwarded_tokens{};
+    CheckpointWork checkpoints{};
 };
 using Result=std::expected<Reply,Failure>;
 

@@ -15,7 +15,13 @@ namespace api=titan::completion::v1;
 namespace json=titan::plain_json;
 namespace live=titan::live::v1;
 using Buffer=std::streambuf;
-struct Dialect final { View profile; live::Channel* channel; bool prefix=false; }; // nullptr selects v1
+using JournalOptions=std::optional<api::cpu::Checkpoints>;
+struct Dialect final {
+    View profile;
+    live::Channel* channel; // nullptr selects v1
+    bool prefix=false;
+    JournalOptions journal{};
+};
 
 void identify(std::string& frame,const Id& id) {
     if (std::holds_alternative<std::monostate>(id)) return;
@@ -41,7 +47,8 @@ int failed(Buffer& target,View why) {
 std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialect mode) {
     std::string frame{R"({"event":)"};
     json::quoted(frame,name);
-    if (mode.prefix) frame.append(R"(,"protocol":"titan-session/3")");
+    if (mode.journal) frame.append(R"(,"protocol":"titan-session/4")");
+    else if (mode.prefix) frame.append(R"(,"protocol":"titan-session/3")");
     else frame.append(mode.channel ? R"(,"protocol":"titan-session/2")" : R"(,"protocol":"titan-session/1")");
     frame.append(R"(,"scope":"resident_plain_text","backend":"cpu")");
     identify(frame,id);
@@ -52,6 +59,11 @@ std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialec
     if (mode.prefix) {
         json::number(frame,"retained_tokens",info.prefix.tokens);
         json::number(frame,"retained_kv_bytes",info.prefix.bytes);
+    }
+    if (mode.journal) {
+        json::number(frame,"snapshots",info.checkpoints.count);
+        json::number(frame,"snapshot_bytes",info.checkpoints.bytes);
+        json::number(frame,"latest_snapshot_tokens",info.checkpoints.latest);
     }
     return frame;
 }
@@ -64,6 +76,14 @@ void begin(Buffer& out,Dialect mode,api::Snapshot info) {
     if (mode.prefix) {
         json::number(frame,"session_bytes",info.prefix.budget);
         json::number(frame,"prefix_index_bytes",info.prefix.index);
+    }
+    if (mode.journal) {
+        frame.append(R"(,"snapshot_codec":"raw","checkpoint_decode":)");
+        frame.append(mode.journal->decode ? "true" : "false");
+        json::number(frame,"snapshot_index_bytes",info.checkpoint_index);
+        json::number(frame,"snapshot_budget_bytes",mode.journal->bytes);
+        json::number(frame,"slots",mode.journal->slots);
+        json::number(frame,"stride",mode.journal->stride);
     }
     if (mode.channel) {
         frame.append(R"(,"stream":true,"deadline":true,"cancellation":)");
@@ -104,7 +124,8 @@ public:
 };
 
 std::expected<api::Reply,View> generate(api::Prepared& model,const Request& request,
-                                       Buffer& out,live::Channel* channel) {
+                                       Buffer& out,Dialect mode) {
+    auto* channel=mode.channel;
     const auto n=static_cast<api::Token>(*request.steps);
     if (!channel) {
         auto reply=model.answer(*request.prompt,n);
@@ -115,8 +136,11 @@ std::expected<api::Reply,View> generate(api::Prepared& model,const Request& requ
     if (!run) return std::unexpected(live::g::message(run.error()));
     Deltas sink(out,request.id);
     const auto stop=(*run)->token();
-    auto answer=request.flags.stream ? model.stream(*request.prompt,n,sink,stop)
-                                     : model.answer(*request.prompt,n,stop);
+    const api::Continuation policy{request.flags.stream ? &sink : nullptr,
+                                    request.flags.reuse,request.flags.restore_only};
+    auto answer=mode.journal ? model.continue_from(*request.prompt,n,policy,stop)
+                : request.flags.stream ? model.stream(*request.prompt,n,sink,stop)
+                                       : model.answer(*request.prompt,n,stop);
     const auto reason=(*run)->finish();
     if (sink.closed) throw *sink.closed;
     if (!answer && model.snapshot().phase==api::Phase::retired)
@@ -145,7 +169,8 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
             refuse(reason(Error::line_too_large));
             continue;
         }
-        auto request=mode.prefix ? parse_prefix(line) : (mode.channel ? parse_live(line) : parse(line));
+        auto request=mode.journal ? parse_checkpoints(line) : mode.prefix ? parse_prefix(line)
+                                   : mode.channel ? parse_live(line) : parse(line);
         if (!request) {
             refuse(reason(request.error()));
             if (request.error()==Error::internal_error) return 5;
@@ -161,7 +186,7 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
         if (mode.prefix && reset && !model.forget()) return failed(out,"internal_error");
         std::string frame;
         if (*action==Action::generate) {
-            const auto reply=generate(model,*request,out,mode.channel);
+            const auto reply=generate(model,*request,out,mode);
             if (mode.prefix && reply && !request->flags.reuse && !model.forget())
                 return failed(out,"internal_error");
             const auto observed=model.snapshot();
@@ -175,10 +200,15 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
             frame.append(R"(,"generation":true)");
             json::generation(frame,*reply);
             if (mode.prefix) {
-                frame.append(reply->reused_tokens ? R"(,"path":"kv_prefix")" : R"(,"path":"cold")");
+                if (reply->checkpoints.restored) frame.append(R"(,"path":"checkpoint")");
+                else frame.append(reply->reused_tokens ? R"(,"path":"kv_prefix")" : R"(,"path":"cold")");
                 json::number(frame,"reused_tokens",reply->reused_tokens);
                 json::number(frame,"prompt_tokens_evaluated",reply->input_tokens-reply->reused_tokens);
                 json::number(frame,"forwarded_tokens",reply->forwarded_tokens);
+            }
+            if (mode.journal) {
+                json::number(frame,"captured",reply->checkpoints.captured);
+                json::number(frame,"skipped",reply->checkpoints.skipped);
             }
         } else {
             frame=event(*action==Action::status ? "status" : "reset",id,*next,model.snapshot(),mode);
@@ -188,20 +218,27 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
         tick=*next;
     }
 }
-struct Session final { Profile profile; live::Channel* channel; std::optional<Count> bytes{}; };
+struct Session final {
+    Profile profile;
+    live::Channel* channel;
+    std::optional<Count> bytes{};
+    JournalOptions journal{};
+};
 int start(Buffer& in,Buffer& out,View path,Session session) {
-    const auto [profile,channel,bytes]=session;
+    const auto [profile,channel,bytes,journal]=session;
     if (profile!=Profile::direct && profile!=Profile::staged) return failed(out,"internal_error");
     namespace wt=api::cpu::wt;
     auto file=wt::Store::open(path,wt::Options{wt::default_bytes,1});
     if (!file) return failed(out,wt::reason(file.error()));
     const auto policy=profile==Profile::direct ? api::PrefixMode::linear : api::PrefixMode::blocked;
-    auto loaded=bytes ? api::prepare_prefix(std::move(*file),policy,api::Options{*bytes})
-                      : api::prepare(std::move(*file));
+    if (journal && !bytes) return failed(out,"internal_error");
+    auto loaded=journal ? api::prepare_checkpoints(std::move(*file),policy,*journal,api::Options{*bytes})
+                 : bytes ? api::prepare_prefix(std::move(*file),policy,api::Options{*bytes})
+                         : api::prepare(std::move(*file));
     if (!loaded) return failed(out,api::reason(loaded.error()));
     if (profile==Profile::direct)
-        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value()});
-    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value()});
+        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value(),journal});
+    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value(),journal});
 }
 } // namespace
 
@@ -217,5 +254,10 @@ int serve_prefix(Buffer& in,Buffer& out,View path,PrefixOptions options) {
     auto channel=live::Channel::open(options.marker);
     if (!channel) return failed(out,live::g::message(channel.error()));
     return start(in,out,path,{options.profile,channel->get(),options.bytes});
+}
+int serve_checkpoints(Buffer& in,Buffer& out,View path,PrefixOptions options,api::cpu::Checkpoints journal) {
+    auto channel=live::Channel::open(options.marker);
+    if (!channel) return failed(out,live::g::message(channel.error()));
+    return start(in,out,path,{options.profile,channel->get(),options.bytes,journal});
 }
 } // namespace titan::service::v1
