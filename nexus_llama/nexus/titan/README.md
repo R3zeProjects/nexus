@@ -63,8 +63,8 @@ C calls: that worker has its own typed CPU planner.
 ## Contract and limits
 
 * 30 existing C symbols remain linkable. 25 implement placement, budgeting,
-  context ownership, callbacks and a CPU device profile here. The five
-  `nexus_kv_cache_*` entries still use the original independent C codec.
+  context ownership, callbacks and a CPU device profile here. The other
+  five `nexus_kv_cache_*` entries provide a standalone two-plane cache.
   Four `nexus_inference_*` declarations in `nexus-api.h` were not exported
   by the original library and are not implemented by this target.
 * Budget names ending in `_gb` mean GiB. Integer charges are authoritative.
@@ -80,3 +80,31 @@ C calls: that worker has its own typed CPU planner.
   callback data; a failed replacement leaves it intact.
 * Not a shared-library ABI guarantee, a Windows or GPU build, a speed claim,
   or a replacement for the model's internal KV implementation.
+
+## Standalone key/value cache
+
+The alternate archive supplies its own C11 cache, not the stock KV object.
+CTest checks both archive members and the link maps of the same caller.
+The [surface test](tests/cache-surface.c) exercises all five functions.
+The [rounding oracle](tests/cache-oracle.c) checks BF16 nearest-even,
+scaled FP8 E4M3FN and INT8 midpoints, exact FP32 copies and batch prefixes.
+Run `ctest --test-dir build-nexus-c -R '^titan-cache-' --no-tests=error`
+after the standalone build above. Eight cache tests must run.
+
+* Each owner holds a fixed capacity, separate K and V arrays and optional
+  per-batch scales. Inputs and outputs are dense in batch, sequence, head,
+  component order. A successful write replaces the entire valid rectangle.
+  A shorter read selects a prefix **of each batch**. It cannot reach a
+  suffix left by a previous, larger write.
+* Supply correctly sized, non-overlapping buffers. Treat the public fields
+  as read-only. Serialize use of a shared owner and free it once.
+  Invalid dimensions, a nonfinite input or an unfilled prefix return -1
+  without altering the last committed data or any output. Creation returns
+  null for an unsupported mode, a size overflow or allocation failure.
+* Reported byte counts describe both payloads and scales at capacity,
+  excluding allocator overhead and the control structure. Tiny scaled
+  payloads can exceed the original size. The supported numerical profile
+  uses IEEE binary32/64, nearest rounding and gradual underflow.
+* This C API does not change llama's internal KV state, accelerator kernels,
+  disk-backed KV or worker selection. To roll back, relink with `libnexus.a`
+  and start with a fresh owner.

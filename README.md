@@ -1,4 +1,4 @@
-# Nexus AI · Titan (`0.8.8`)
+# Nexus AI · Titan (`0.8.9`)
 
 > **Working branch, not a full release.** F08 adds an opt-in native CPU worker
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -22,8 +22,10 @@
 > for Linux x86-64 CPU clients. Configure `nexus_llama/nexus` with
 > `-DNEXUS_TITAN_C=ON`, then link `libnexus-titan.a` instead of `libnexus.a`.
 > Relink with the original archive or use the previous executable to switch back.
-> The default is unchanged. The five independent KV cache functions still use
-> the original implementation. Neither archive is bundled inside the Python wheel.
+> The default is unchanged. The alternate archive now provides its own
+> standalone C key/value cache (FP32, scaled E4M3FN, BF16 and INT8). It
+> does not replace llama's internal KV state, Windows or GPU allocations.
+> Neither archive is bundled inside the Python wheel.
 >
 > F04 S04 adds `nexus_f04.archive.ColdArchive`, an opt-in SQLite archive for
 > versioned documents and batch order. Retrying an identical batch returns its original
@@ -58,7 +60,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.8-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.9-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

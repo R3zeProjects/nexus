@@ -14,7 +14,7 @@ function(titan_c_target target)
 endfunction()
 
 set(titan_c_sources placement.c suffix.c context.c binding.c profile.c)
-add_library(titan-c-control OBJECT ${titan_c_sources})
+add_library(titan-c-control OBJECT ${titan_c_sources} cache.c)
 titan_c_target(titan-c-control)
 # The stock libllama.a contains all ten offload functions in one member.
 # Keep the same extraction boundary, so resolving suffixes cannot pull in a
@@ -23,9 +23,9 @@ set_target_properties(titan-c-control PROPERTIES POSITION_INDEPENDENT_CODE ON
     UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
 set_source_files_properties(placement.c suffix.c PROPERTIES UNITY_GROUP ledger)
 
-# Keep the separate cache ABI available. Its original codec is deliberately
-# not counted as a replacement in this change.
-add_library(nexus-titan STATIC $<TARGET_OBJECTS:titan-c-control> ../src/nexus-kv-cache.c)
+# The alternate archive has no stock C members. The stock nexus archive and
+# the model runtime's internal KV implementation remain independent.
+add_library(nexus-titan STATIC $<TARGET_OBJECTS:titan-c-control>)
 set_target_properties(nexus-titan PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nexus-titan PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_link_libraries(nexus-titan PUBLIC m)
@@ -69,3 +69,42 @@ add_test(NAME titan-c-contract COMMAND "${CMAKE_COMMAND}"
     "-DOLD_RUN=$<TARGET_FILE:titan-c-using-nexus>" "-DNEW_RUN=$<TARGET_FILE:titan-c-using-nexus-titan>"
     "-DLAYOUT=$<TARGET_FILE:titan-c-layout>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/contract.cmake")
 set_tests_properties(titan-c-contract PROPERTIES TIMEOUT 30)
+
+# Positive clients link unchanged to either provider. Tests of new failure
+# contracts run only with the alternate implementation.
+foreach(client IN ITEMS surface oracle)
+    add_library(titan-cache-${client}-caller OBJECT tests/cache-${client}.c)
+    titan_c_target(titan-cache-${client}-caller)
+    foreach(provider IN ITEMS nexus nexus-titan)
+        set(probe "titan-cache-${client}-${provider}")
+        add_executable(${probe} $<TARGET_OBJECTS:titan-cache-${client}-caller>)
+        target_link_libraries(${probe} PRIVATE ${provider})
+        if(client STREQUAL "surface")
+            target_link_options(${probe} PRIVATE "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${probe}.map")
+        endif()
+        add_test(NAME ${probe} COMMAND ${probe})
+        set_tests_properties(${probe} PROPERTIES TIMEOUT 30)
+    endforeach()
+endforeach()
+
+add_executable(titan-cache-failure tests/cache-failure.c cache.c)
+target_compile_definitions(titan-cache-failure PRIVATE NEXUS_TITAN_ALLOC_TEST)
+target_link_libraries(titan-cache-failure PRIVATE m)
+foreach(example IN ITEMS threads limits)
+    add_executable(titan-cache-${example} "tests/cache-${example}.c")
+    target_link_libraries(titan-cache-${example} PRIVATE nexus-titan Threads::Threads)
+endforeach()
+foreach(example IN ITEMS failure threads limits)
+    titan_c_target(titan-cache-${example})
+    add_test(NAME titan-cache-${example} COMMAND titan-cache-${example})
+    set_tests_properties(titan-cache-${example} PROPERTIES TIMEOUT 30)
+endforeach()
+add_test(NAME titan-cache-contract COMMAND "${CMAKE_COMMAND}"
+    "-DAR=${CMAKE_AR}" "-DMAPS=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DSTOCK=$<TARGET_FILE:nexus>" "-DCANDIDATE=$<TARGET_FILE:nexus-titan>"
+    "-DOLD_RUN=$<TARGET_FILE:titan-cache-surface-nexus>"
+    "-DNEW_RUN=$<TARGET_FILE:titan-cache-surface-nexus-titan>"
+    "-DOLD_ORACLE=$<TARGET_FILE:titan-cache-oracle-nexus>"
+    "-DNEW_ORACLE=$<TARGET_FILE:titan-cache-oracle-nexus-titan>"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cache-contract.cmake")
+set_tests_properties(titan-cache-contract PROPERTIES TIMEOUT 30)
