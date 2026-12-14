@@ -1,6 +1,7 @@
 #include "titan/session_frame.hpp"
 #include "titan/tokenizer.hpp"
 #include "titan/decoder.hpp"
+#include "nexus_next/admission.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,8 +18,8 @@ using E=Error;
 namespace wire=nexus::next::v1::wire;
 constexpr auto syntax=E::invalid_json;
 constexpr auto invalid=E::invalid_json_fields;
-constexpr std::array<View,10> keys{
-    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset"
+constexpr std::array<View,11> keys{
+    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset","timeout_ms"
 };
 void expect(bool ok,E error=syntax) {
     if (!ok) throw error;
@@ -115,23 +116,32 @@ public:
         }
         throw syntax;
     }
-    void field(Request& request,View key) {
+    void field(Request& request,View key,bool live) {
         if (key=="id") request.id=identifier();
         else if (key=="prompt" || key=="op") {
             expect(rest_.starts_with('"'),invalid);
             if (key=="op") request.op=string();
             else request.prompt=string();
         } else if (key=="max_tokens") request.steps=integer<Count>(invalid);
+        else if (key=="timeout_ms") {
+            expect(live,invalid);
+            namespace nx=nexus::next::v1;
+            auto checked=nx::timeout_ms(nx::Field::integer(integer<Count>(invalid)));
+            expect(checked.has_value(),invalid);
+            request.flags.timeout_ms=*checked;
+            request.flags.supplied=true;
+        }
         else {
             const bool enabled=take("true");
             expect(enabled || take("false"),invalid);
             request.flags.supplied=true;
-            if (enabled && key!="reset") request.flags.unsupported=true;
+            if (key=="stream" && live) request.flags.stream=enabled;
+            else if (enabled && key!="reset") request.flags.unsupported=true;
         }
     }
 };
 
-Request decode(View line) {
+Request decode(View line,bool live) {
     expect(line.size()<=wire::max_line,E::line_too_large);
     expect(titan::tokenizer::v1::utf8_valid(line));
     Cursor input{line};
@@ -152,7 +162,7 @@ Request decode(View line) {
             input.blanks();
             expect(input.take(":"));
             input.blanks();
-            input.field(request,key);
+            input.field(request,key,live);
             input.blanks();
             if (input.take("}")) break;
             expect(input.take(","));
@@ -160,16 +170,23 @@ Request decode(View line) {
     }
     input.blanks();
     expect(input.empty());
+    if (live && !request.flags.timeout_ms) {
+        auto fallback=nexus::next::v1::timeout_ms({});
+        expect(fallback.has_value(),E::internal_error);
+        request.flags.timeout_ms=*fallback;
+    }
     return request;
 }
-} // namespace
-
-Result<Request> parse(View line) noexcept {
-    try { return decode(line); }
+Result<Request> checked(View line,bool live) noexcept {
+    try { return decode(line,live); }
     catch (Error error) { return std::unexpected(error); }
     catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
     catch (...) { return std::unexpected(E::internal_error); }
 }
+} // namespace
+
+Result<Request> parse(View line) noexcept { return checked(line,false); }
+Result<Request> parse_live(View line) noexcept { return checked(line,true); }
 
 Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexcept {
     if (!find) return std::unexpected(E::internal_error);

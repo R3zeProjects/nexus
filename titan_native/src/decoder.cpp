@@ -157,7 +157,7 @@ public:
     Execution(const wt::Store& store,const detail::Plan& plan,Options opts,std::stop_token stop)
         : store_(store),plan_(plan),numeric_{num::max_values,opts.reduce},stop_(stop),cache_(plan) {}
 
-    [[nodiscard]] Reply decode(Prompt input,Token steps,std::optional<Token> stop_id) {
+    [[nodiscard]] Reply decode(Prompt input,Token steps,const Options& opts) {
         Reply reply{{},{},plan_.kv_bytes,plan_.workspace};
         reply.ids.reserve(steps);
         for (Count pos=0;pos<plan_.positions;++pos) {
@@ -174,12 +174,17 @@ public:
             auto logits=linear("output.weight",h);
             const auto best=std::max_element(logits.begin(),logits.end());
             const auto next=static_cast<Token>(best-logits.begin());
-            if (stop_id && *stop_id==next) {
+            if (opts.stop_id && *opts.stop_id==next) {
                 reply.stopped=true;
                 reply.logits=std::move(logits);
                 break;
             }
             reply.ids.push_back(next);
+            if (opts.sink) {
+                checkpoint(stop_);
+                ensure(opts.sink->write(next),E::sink_rejected);
+                checkpoint(stop_);
+            }
             if (pos+1==plan_.positions) reply.logits=std::move(logits);
         }
         checkpoint(stop_);
@@ -191,7 +196,7 @@ public:
 Result run(const wt::Store& s,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
     try {
         const auto plan=detail::admit(s,input,steps,opts,stop);
-        return Execution{s,plan,opts,stop}.decode(input,steps,opts.stop_id);
+        return Execution{s,plan,opts,stop}.decode(input,steps,opts);
     } catch (const Failure& error) { return std::unexpected(error); }
       catch (const std::bad_alloc&) { return std::unexpected(Failure{E::allocation_failed}); }
       catch (...) { return std::unexpected(Failure{E::internal_error}); }
@@ -215,6 +220,7 @@ View reason(Failure f) noexcept {
     case E::arithmetic: return "arithmetic";
     case E::allocation_failed: return "allocation_failed";
     case E::internal_error: return "internal_error";
+    case E::sink_rejected: return "sink_rejected";
     }
     return "internal_error";
 }

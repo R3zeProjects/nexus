@@ -6,6 +6,7 @@ struct Binding final {
     const cpu::wt::Store& store;
     const tok::Vocabulary& vocab;
     Options options;
+    ByteSinkV1* sink{};
 };
 [[nodiscard]] std::expected<void,Failure> check(View,Token,std::stop_token) noexcept;
 /// Internal only: the vocabulary must have been built from the given store.

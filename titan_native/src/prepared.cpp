@@ -55,11 +55,19 @@ Snapshot Prepared::snapshot() const noexcept {
 }
 
 Result Prepared::answer(View text,Token steps,std::stop_token stop) noexcept {
+    return respond(text,steps,nullptr,stop);
+}
+
+Result Prepared::stream(View text,Token steps,ByteSinkV1& sink,std::stop_token stop) noexcept {
+    return respond(text,steps,&sink,stop);
+}
+
+Result Prepared::respond(View text,Token steps,ByteSinkV1* sink,std::stop_token stop) noexcept {
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
         return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
     const auto valid=detail::check(text,steps,stop);
-    Result answer=valid ? detail::complete({store_,*vocabulary_,options_},text,steps,stop)
+    Result answer=valid ? detail::complete({store_,*vocabulary_,options_,sink},text,steps,stop)
                         : Result(std::unexpected(valid.error()));
     if (!released(store_)) answer=std::unexpected(E::internal_error);
     const bool retire=!answer && terminal(answer.error());

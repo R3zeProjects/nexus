@@ -78,8 +78,12 @@ add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
 
+add_library(titan_watch STATIC src/watch.cpp)
+target_link_libraries(titan_watch PUBLIC next_guard Threads::Threads)
+next_target(titan_watch)
+
 add_library(titan_resident STATIC src/session_frame.cpp app/resident_service.cpp)
-target_link_libraries(titan_resident PUBLIC next_wire next_session titan_completion)
+target_link_libraries(titan_resident PUBLIC next_wire next_session next_admission titan_completion titan_watch)
 next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
@@ -212,5 +216,25 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S5a.process.${part} PROPERTIES LABELS S5a TIMEOUT 90)
+    endforeach()
+
+    add_executable(test_stream tests/stream/decoder.cpp)
+    target_link_libraries(test_stream PRIVATE titan_completion Threads::Threads)
+    next_target(test_stream)
+    add_executable(test_watch tests/stream/watch.cpp)
+    target_link_libraries(test_watch PRIVATE titan_resident)
+    next_target(test_watch)
+    foreach(id RANGE 1 4)
+        add_test(NAME S5b.A0${id}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+                    "$<TARGET_FILE:test_stream>" library ${id})
+        add_test(NAME S5b.B0${id} COMMAND test_watch ${id})
+        set_tests_properties(S5b.A0${id} S5b.B0${id} PROPERTIES LABELS S5b TIMEOUT 45)
+    endforeach()
+    foreach(part IN ITEMS stream pieces rejection active)
+        add_test(NAME S5b.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S5b.process.${part} PROPERTIES LABELS S5b TIMEOUT 90)
     endforeach()
 endif()

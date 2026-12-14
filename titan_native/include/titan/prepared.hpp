@@ -28,6 +28,7 @@ class Prepared final {
     Options options_;
     std::atomic<Phase> phase_{Phase::idle};
     Prepared(cpu::wt::Store,tok::Owner,Options) noexcept;
+    [[nodiscard]] Result respond(View,Token,ByteSinkV1*,std::stop_token) noexcept;
 public:
     ~Prepared()=default;
     Prepared(const Prepared&)=delete;
@@ -36,6 +37,8 @@ public:
     Prepared& operator=(Prepared&&)=delete;
 
     [[nodiscard]] Result answer(View,Token,std::stop_token = {}) noexcept;
+    /// The sink and owner must outlive the call. Only a successful reply commits output.
+    [[nodiscard]] Result stream(View,Token,ByteSinkV1&,std::stop_token = {}) noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
 };

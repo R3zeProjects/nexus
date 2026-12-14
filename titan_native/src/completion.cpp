@@ -5,6 +5,23 @@
 
 namespace titan::completion::v1 {
 static_assert(cpu::max_context==tok::max_context);
+namespace {
+class Pieces final : public cpu::TokenSinkV1 {
+    const tok::Vocabulary& vocab_;
+    ByteSinkV1* target_;
+public:
+    std::optional<tok::Error> failure{};
+    Pieces(const tok::Vocabulary& vocab,ByteSinkV1* sink) noexcept : vocab_(vocab),target_(sink) {}
+    bool write(Token id) noexcept override {
+        auto part=vocab_.piece(static_cast<tok::Id>(id));
+        if (!part) {
+            failure=part.error();
+            return false;
+        }
+        return part->empty() || (target_ && target_->append(*part));
+    }
+};
+} // namespace
 
 std::expected<void,tok::Error> validate_input(View prompt) noexcept {
     if (prompt.size()>tok::max_input) return std::unexpected(tok::Error::input_limit);
@@ -31,7 +48,7 @@ Result generate(const cpu::wt::Store& store,View prompt,Token steps,Options opts
 }
 
 Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token stop) noexcept {
-    const auto& [store,vocab,opts]=binding;
+    const auto& [store,vocab,opts,sink]=binding;
     const auto room=static_cast<tok::Id>(cpu::max_context-steps);
     auto encoded=vocab.prompt(prompt,room,opts.policy,stop);
     if (!encoded) return std::unexpected(encoded.error());
@@ -39,8 +56,10 @@ Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token 
     try {
         std::vector<Token> input(encoded->size());
         for (Count j=0;j<input.size();++j) input[j]=static_cast<Token>((*encoded)[j]);
-        const cpu::Options policy{opts.bytes,opts.reduce,static_cast<Token>(vocab.eos())};
+        Pieces pieces(vocab,sink);
+        const cpu::Options policy{opts.bytes,opts.reduce,static_cast<Token>(vocab.eos()),sink ? &pieces : nullptr};
         auto result=cpu::run(store,input,steps,policy,stop);
+        if (pieces.failure) return std::unexpected(*pieces.failure);
         if (!result) return std::unexpected(result.error());
         // The validated vocabulary size is bounded by 262144, well inside int32.
         tok::Ids generated(result->ids.size());

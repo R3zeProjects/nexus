@@ -1,4 +1,4 @@
-"""Reproduce S0 through S5a in isolation. No access to an old checkout is required."""
+"""Reproduce S0 through S5b in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pip
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("completion", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("resident", item) for item in ("lifecycle", "opening", "grammar", "channel")]
+PUBLIC += [("stream", item) for item in ("stream", "pieces", "rejection", "active")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -120,6 +121,9 @@ def negative(source, build, work, env):
         "completion",
         "prepared",
         "session_frame",
+        "admission",
+        "guard",
+        "watch",
     ):
         case = work / ("incomplete-" + stem)
         shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
@@ -157,6 +161,9 @@ def negative(source, build, work, env):
         "libtitan_tokenizer.a",
         "libtitan_completion.a",
         "libtitan_resident.a",
+        "libnext_admission.a",
+        "libnext_guard.a",
+        "libtitan_watch.a",
     ):
         for variant in ("missing", "changed"):
             folder = work / (omitted + "-" + variant)
@@ -187,6 +194,9 @@ def negative(source, build, work, env):
             "titan_tokenizer",
             "titan_completion",
             "titan_resident",
+            "next_admission",
+            "next_guard",
+            "titan_watch",
         ],
         "overrides_rejected": 4,
     }
@@ -352,7 +362,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_RESIDENT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_STREAM",
     }
 
 
@@ -362,7 +372,7 @@ def main():
     parser.add_argument("--jobs", type=int, choices=range(1, 17), default=4)
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
-    require(sys.platform == "linux", "Linux x86-64 control only")
+    require(sys.platform == "linux", "Linux x86-64 only")
     check_env(os.environ)
     out = args.out.resolve()
     require(
@@ -395,11 +405,13 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_RESIDENT_PLAIN_TEXT",
+        "scope": "INSTALLED_CPU_STREAM_PLAIN_TEXT",
         "origin_sha256": ORIGIN,
-        "inference": "SYNTHETIC_DENSE_CPU_RESIDENT",
+        "inference": "SYNTHETIC_DENSE_CPU_STREAM",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
         "text": "RESIDENT_UTF8_INDEPENDENT_REQUESTS",
+        "streaming": "PER_PIECE_BYTES_WITH_TERMINAL_RESULT",
+        "cancellation": "CLIENT_MARKER_AND_COOPERATIVE_DEADLINE",
         "cluster": "NOT RUN",
         "windows": "NOT RUN",
         "gpu": "NOT RUN",
@@ -426,7 +438,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S5a INSTALLED_CPU_RESIDENT_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
+    print("S5b INSTALLED_CPU_STREAM_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

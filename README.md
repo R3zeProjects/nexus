@@ -1,15 +1,17 @@
-# Nexus AI · Titan (`0.8.16`)
+# Nexus AI · Titan (`0.8.17`)
 
-> **Working branch, not a full release.** S5a adds a local JSONL session
-> to the separately installed [native tool](titan_native/README.md).
-> Scope: **INSTALLED_CPU_RESIDENT_PLAIN_TEXT** on Linux x86-64. Run
-> `nexus-titan --serve-v1 PATH` with the exact TinyStories 260K example
-> from the guide. Wait for `ready`, then send one JSON object per line,
-> e.g. `{"op":"generate","id":1,"prompt":"Once","max_tokens":8}`.
-> The process keeps the file open and retains the vocabulary, reading
-> weights in windows. It does not keep chat history or reuse KV across
-> requests. No streaming or external cancellation yet. Only a narrow
-> dense `llama` GGUF profile with compatible byte vocabulary is supported.
+> **Working branch, not a full release.** S5b streams text from the
+> separately installed [native tool](titan_native/README.md).
+> Scope: **INSTALLED_CPU_STREAM_PLAIN_TEXT** on Linux x86-64. Run
+> `nexus-titan --serve-v2 PATH` with the pinned TinyStories 260K example,
+> wait for `ready`, then send one JSON object per line, e.g.
+> `{"id":1,"prompt":"Once","max_tokens":8,"stream":true,"timeout_ms":120000}`.
+> Concatenate the provisional `delta.bytes` arrays. Only `result` commits
+> an answer. For cooperative cancellation add `--cancel-file PATH` at startup,
+> create that marker, then remove it after the terminal event. The next
+> request can reuse the open model, not previous chat history or KV.
+> Only a narrow dense `llama` GGUF profile with compatible byte vocabulary
+> is supported. Restart with `--serve-v1 PATH` for the non-streaming session.
 > `--complete PATH --steps 8` still reads one UTF-8 prompt through EOF.
 > `--decode-ids PATH --ids 1 --steps 8` still works without automatic BOS/EOS.
 > `--inspect-gguf`, `--catalog-v1` and `--scan-weights` remain diagnostics;
@@ -84,7 +86,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.16-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.17-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

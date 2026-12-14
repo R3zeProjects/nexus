@@ -8,6 +8,7 @@
 
 #include <csignal>
 #include <iostream>
+#include <optional>
 #include <string_view>
 
 namespace {
@@ -24,12 +25,28 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S5a-dev");
+        api::wire::publish(out, "nexus-titan S5b-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
+    }
+    if (operation == "--serve-v2") {
+        if (argc!=3 && argc!=5 && argc!=7) return invalid(out);
+        std::optional<api::Profile> profile;
+        std::optional<View> marker;
+        for (int i=3;i<argc;i+=2) {
+            const View name{argv[i]},value{argv[i+1]};
+            if (name=="--profile" && !profile) {
+                if (value=="staged") profile=api::Profile::staged;
+                else if (value=="direct") profile=api::Profile::direct;
+                else return invalid(out);
+            } else if (name=="--cancel-file" && !marker && !value.empty()) marker=value;
+            else return invalid(out);
+        }
+        return titan::service::v1::serve_live(*std::cin.rdbuf(),out,argv[2],
+                                             profile.value_or(api::Profile::direct),marker);
     }
     if (operation == "--serve-v1") {
         auto profile=api::Profile::direct;

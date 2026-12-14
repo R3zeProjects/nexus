@@ -24,7 +24,8 @@ inline constexpr Count max_budget=Count{1}<<30;
 enum class Error : std::uint8_t {
     cancelled, store_closed, invalid_request, invalid_limits, unsupported_architecture,
     unsupported_feature, invalid_metadata, invalid_tensor, unsupported_layout, invalid_id,
-    context_exceeded, budget_exhausted, numeric, arithmetic, allocation_failed, internal_error
+    context_exceeded, budget_exhausted, numeric, arithmetic, allocation_failed, internal_error,
+    sink_rejected
 };
 struct Failure final {
     Error code{};
@@ -32,12 +33,21 @@ struct Failure final {
 };
 [[nodiscard]] View reason(Failure) noexcept;
 
+/// Borrowed only for run(). Synchronous provisional output; no prompt or EOS.
+struct TokenSinkV1 {
+    static constexpr int version=1;
+    [[nodiscard]] virtual bool write(Token) noexcept=0;
+protected:
+    ~TokenSinkV1()=default;
+};
+
 struct Options final {
     /// KV plus a conservative bound on numerical working arrays; excludes the S1 and S2 quotas.
     Count bytes=Count{128}<<20;
     num::ReductionV1 reduce=num::ordered;
     /// Only an explicit marker ends the continuation early. The marker is not returned.
     std::optional<Token> stop_id{};
+    TokenSinkV1* sink{};
 };
 struct Reply final {
     std::vector<Token> ids;

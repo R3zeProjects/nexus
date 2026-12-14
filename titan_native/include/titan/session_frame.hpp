@@ -20,7 +20,10 @@ enum class Error : std::uint8_t {
 };
 template<class T> using Result=std::expected<T,Error>;
 enum class Action : std::uint8_t { generate, status, reset, quit };
-struct Flags final { bool supplied{},unsupported{}; };
+struct Flags final {
+    bool supplied{},unsupported{},stream{};
+    int timeout_ms{}; // positive only after parse_live
+};
 struct Request final {
     std::string op="generate";
     Id id{};
@@ -36,6 +39,8 @@ struct Counters final {
 [[nodiscard]] View reason(Error) noexcept;
 /// Flat bounded session grammar. A syntax error does not retain a partial id.
 [[nodiscard]] Result<Request> parse(View line) noexcept;
+/// Strict v2 grammar. v1 cannot authorize an active stream or a timeout.
+[[nodiscard]] Result<Request> parse_live(View line) noexcept;
 namespace detail {
 [[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
 }

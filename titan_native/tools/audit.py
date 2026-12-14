@@ -1,4 +1,4 @@
-"""S0–S5a source, build and installed-image evidence. This is not an inference test."""
+"""S0–S5b source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ LINK_LIBS = [
     "libtitan_decoder.a",
     "libtitan_numeric.a",
     "libtitan_weights.a",
-    "libnext_ledger.a",
     "libtitan_tokenizer.a",
     "libtitan_catalog.a",
     "libnext_source.a",
@@ -32,6 +31,10 @@ LINK_LIBS = [
     "libnext_manifest.a",
     "libnext_routing.a",
     "libnext_text.a",
+    "libnext_admission.a",
+    "libtitan_watch.a",
+    "libnext_guard.a",
+    "libnext_ledger.a",
     "libnext_scalar.a",
 ]
 SYSTEM = {
@@ -80,6 +83,7 @@ ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {
     "libtitan_tokenizer.a",
     "libtitan_completion.a",
     "libtitan_resident.a",
+    "libtitan_watch.a",
 }
 
 
@@ -249,6 +253,10 @@ def tree(root):
         "app/resident_service.cpp",
         "tests/resident/frame.cpp",
         "tests/resident/prepared.cpp",
+        "include/titan/watch.hpp",
+        "src/watch.cpp",
+        "tests/stream/decoder.cpp",
+        "tests/stream/watch.cpp",
         "app/control.cpp",
         "app/frame.cpp",
         "app/main.cpp",
@@ -359,7 +367,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         build / "nexus-titan",
         *sorted(f for f in build.glob("test_*") if f.is_file()),
     ]
-    require(len(programs) == (31 if tests else 1), "program inventory")
+    require(len(programs) == (33 if tests else 1), "program inventory")
     for path in libs + programs:
         check_dependency(text(["nm", "-C", path]))
     links = sorted(build.rglob("link.txt"))
@@ -395,6 +403,14 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::service::v1::serve(",
         "titan::service::v1::parse(",
         "titan::service::v1::advance(",
+        "titan::completion::v1::Prepared::stream(",
+        "titan::service::v1::serve_live(",
+        "titan::service::v1::parse_live(",
+        "titan::live::v1::Watch::start(",
+        "titan::live::v1::Watch::finish(",
+        "titan::live::v1::Channel::marker(",
+        "nexus::next::v1::guard::Gate::poll(",
+        "nexus::next::v1::timeout_ms(",
         "titan::tokenizer::v1::load(",
         "titan::tokenizer::v1::Vocabulary::encode(",
         "titan::tokenizer::v1::Vocabulary::prompt(",
@@ -432,6 +448,8 @@ def executions(root, xml):
     names |= {"S4.process." + name for name in ("content", "arguments", "errors", "pipe")}
     names |= {f"S5a.{group}0{n}" for group in ("A", "B") for n in range(1, 5)}
     names |= {"S5a.process." + name for name in ("lifecycle", "opening", "grammar", "channel")}
+    names |= {f"S5b.{group}0{n}" for group in ("A", "B") for n in range(1, 5)}
+    names |= {"S5b.process." + name for name in ("stream", "pieces", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

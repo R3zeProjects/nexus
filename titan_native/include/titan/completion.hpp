@@ -19,6 +19,15 @@ enum class Error : std::uint8_t {
 using Failure=std::variant<Error,tok::Error,cpu::Failure>;
 [[nodiscard]] View reason(const Failure&) noexcept;
 
+/// Nonempty provisional bytes. May split UTF-8. Never keep the borrowed view.
+/// Returning false stops generation without retrying this or an earlier part.
+struct ByteSinkV1 {
+    static constexpr int version=1;
+    [[nodiscard]] virtual bool append(View) noexcept=0;
+protected:
+    ~ByteSinkV1()=default;
+};
+
 struct Options final {
     Count bytes=cpu::Options{}.bytes; // active numerical payload and KV only
     cpu::num::ReductionV1 reduce=cpu::num::ordered;
