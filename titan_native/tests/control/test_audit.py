@@ -75,6 +75,7 @@ class Independent(unittest.TestCase):
         cmd = (
             "/usr/bin/c++ -O3 CMakeFiles/nexus-titan.dir/app/main.cpp.o -o nexus-titan "
             "libtitan_control.a libnext_wire.a libnext_session.a libnext_flow.a "
+            "libtitan_decoder.a libtitan_numeric.a "
             "libtitan_weights.a libtitan_catalog.a libnext_source.a libnext_execution.a "
             "libnext_manifest.a libnext_routing.a libnext_ledger.a libnext_scalar.a"
         )
@@ -93,6 +94,8 @@ class Independent(unittest.TestCase):
         self.invalid(check_link, cmd.replace("libnext_wire.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libtitan_catalog.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libtitan_weights.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libtitan_decoder.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libtitan_numeric.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libnext_ledger.a", "libfallback.a"))
 
     def test_no_inherited_override(self):

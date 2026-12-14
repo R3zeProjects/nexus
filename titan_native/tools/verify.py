@@ -1,4 +1,4 @@
-"""Reproduce S0 through S2 in isolation. No access to an old checkout is required."""
+"""Reproduce S0 through S3 in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
+PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -104,7 +105,7 @@ def compile_one(source, build, jobs, env, *, tests=True, debug=False):
 
 def negative(source, build, work, env):
     work.mkdir()
-    for stem in ("wire", "catalog", "weights"):
+    for stem in ("wire", "catalog", "weights", "numeric", "decoder", "decoder_schema"):
         case = work / ("incomplete-" + stem)
         shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
         missing = run(
@@ -131,7 +132,13 @@ def negative(source, build, work, env):
         require("External compiler and linker" in log, "wrong dependency override failure")
     cmd = check_link((build / "CMakeFiles/nexus-titan.dir/link.txt").read_text(encoding="utf-8"))
     # Re-link only isolated, verified inputs. Never touch the real source or target files.
-    for omitted in ("libnext_wire.a", "libtitan_catalog.a", "libtitan_weights.a"):
+    for omitted in (
+        "libnext_wire.a",
+        "libtitan_catalog.a",
+        "libtitan_weights.a",
+        "libtitan_numeric.a",
+        "libtitan_decoder.a",
+    ):
         for variant in ("missing", "changed"):
             folder = work / (omitted + "-" + variant)
             dst = folder / APP_OBJECT
@@ -151,7 +158,7 @@ def negative(source, build, work, env):
         "source_absent": True,
         "archive_absent": True,
         "archive_changed": True,
-        "checked_modules": ["next_wire", "titan_catalog", "titan_weights"],
+        "checked_modules": ["next_wire", "titan_catalog", "titan_weights", "titan_numeric", "titan_decoder"],
         "overrides_rejected": 4,
     }
 
@@ -316,7 +323,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "NOT IMPLEMENTED",
+        "model_inference": "SYNTHETIC_DENSE_CPU_IDS_ONLY",
     }
 
 
@@ -359,9 +366,12 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_WEIGHT_SCAN_ONLY",
+        "scope": "INSTALLED_CPU_TOKEN_IDS_ONLY",
         "origin_sha256": ORIGIN,
-        "inference": "NOT IMPLEMENTED",
+        "inference": "SYNTHETIC_DENSE_CPU_IDS_ONLY",
+        "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
+        "text": "NOT IMPLEMENTED",
+        "cluster": "NOT RUN",
         "windows": "NOT RUN",
         "gpu": "NOT RUN",
         "audit_cases": 6,
@@ -387,7 +397,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S2 INSTALLED_WEIGHT_SCAN_ONLY: tensor bytes, no inference. All requested local gates passed.")
+    print("S3 INSTALLED_CPU_TOKEN_IDS_ONLY: synthetic fixture, no text. All requested local gates passed.")
 
 
 if __name__ == "__main__":

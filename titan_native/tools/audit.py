@@ -1,4 +1,4 @@
-"""S0–S2 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S3 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ LINK_LIBS = [
     "libnext_wire.a",
     "libnext_session.a",
     "libnext_flow.a",
+    "libtitan_decoder.a",
+    "libtitan_numeric.a",
     "libtitan_weights.a",
     "libtitan_catalog.a",
     "libnext_source.a",
@@ -69,6 +71,8 @@ ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {
     "libtitan_control.a",
     "libtitan_catalog.a",
     "libtitan_weights.a",
+    "libtitan_decoder.a",
+    "libtitan_numeric.a",
 }
 
 
@@ -207,6 +211,17 @@ def tree(root):
         "src/weights.cpp",
         "src/weights_scan.cpp",
         "tests/weights/unit.cpp",
+        "include/titan/numeric.hpp",
+        "src/numeric.cpp",
+        "tests/numeric/fixture.hpp",
+        "tests/numeric/unit.cpp",
+        "include/titan/decoder.hpp",
+        "include/titan/decoder_service.hpp",
+        "src/decoder_detail.hpp",
+        "src/decoder_schema.cpp",
+        "src/decoder.cpp",
+        "app/decoder_service.cpp",
+        "tests/decoder/unit.cpp",
         "app/control.cpp",
         "app/frame.cpp",
         "app/main.cpp",
@@ -317,7 +332,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         build / "nexus-titan",
         *sorted(f for f in build.glob("test_*") if f.is_file()),
     ]
-    require(len(programs) == (25 if tests else 1), "program inventory")
+    require(len(programs) == (27 if tests else 1), "program inventory")
     for path in libs + programs:
         check_dependency(text(["nm", "-C", path]))
     links = sorted(build.rglob("link.txt"))
@@ -340,6 +355,11 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::weights::v1::Store::open(",
         "titan::weights::v1::Store::read(",
         "titan::weights::v1::scan(",
+        "titan::numeric::v1::read_row(",
+        "titan::numeric::v1::matvec(",
+        "titan::decoder::v1::detail::admit(",
+        "titan::decoder::v1::run(",
+        "titan::decoder::v1::once(",
         "nexus::next::v1::Ledger::claim(",
     ):
         require(symbol in linked, "missing real operational boundary")
@@ -364,6 +384,9 @@ def executions(root, xml):
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
     names |= {f"S2.W{n:02}" for n in range(1, 14)}
     names |= {"S2.process." + name for name in ("content", "arguments", "errors", "pipe")}
+    names |= {f"S3.N{n:02}" for n in range(1, 12)}
+    names |= {f"S3.D{n:02}" for n in range(1, 10)}
+    names |= {"S3.process." + name for name in ("content", "arguments", "errors", "pipe")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(
