@@ -1,6 +1,11 @@
-# Nexus AI · Titan (`0.8.2`)
+# Nexus AI · Titan (`0.8.3`)
 
-> **Working branch, not a full release.** F04 S02 adds `nexus_f04.documents`, an opt-in,
+> **Working branch, not a full release.** F04 S03 adds `nexus_f04.batch` to map out-of-order
+> replies back to their original parts, including caller-marked skips. Empty inputs keep their
+> positions. Set `Profile(source=True)` for exact source offsets. This standalone API does
+> not submit tasks, write to storage, or change `ingest_document`.
+>
+> F04 S02 adds `nexus_f04.documents`, an opt-in,
 > in-memory API for versioned references and exact quotes. Identical text can retain separate
 > owners and positions. Replay requires the complete ordered originals and a separately held
 > seal. This does not change `ingest_document`, migrate a database, or grant access.
@@ -18,7 +23,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.2-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.3-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
