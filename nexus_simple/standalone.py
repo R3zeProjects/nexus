@@ -1,0 +1,265 @@
+"""Explicit client for the separately installed Linux CPU nexus-titan worker.
+
+Use a context manager. No PATH search, automatic retries, legacy worker, chat
+state or cross-request KV. Streamed bytes are provisional until generate returns.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import weakref
+from collections.abc import Callable
+from contextlib import suppress
+
+from . import _standalone_io as io
+from . import _standalone_wire as wire
+from ._standalone_wire import (
+    Generation,
+    Ready,
+    Snapshot,
+    TitanBusy,
+    TitanError,
+    TitanProcessError,
+    TitanProtocolError,
+    TitanRequestError,
+)
+
+__all__ = [
+    "Generation",
+    "Ready",
+    "Snapshot",
+    "TitanBusy",
+    "TitanError",
+    "TitanProcessError",
+    "TitanProtocolError",
+    "TitanRequestError",
+    "TitanSession",
+]
+
+Sink = Callable[[bytes], None]
+_RETIRED = frozenset(
+    ("model_source_changed", "model_file_io_error", "model_source_closed", "internal_error", "model_retired")
+)
+
+
+class _Signal:
+    """No delayed marker from one command can signal a later ticket."""
+
+    def __init__(self, channel: io.EndpointV1):
+        self._channel = channel
+        self._lock = threading.Lock()
+        self._ticket: object | None = None
+
+    def begin(self) -> None:
+        with self._lock:
+            self._channel.clear()
+            self._ticket = object()
+
+    def end(self) -> None:
+        with self._lock:
+            self._ticket = None
+            self._channel.clear()
+
+    def request(self) -> bool:
+        current = self._ticket
+        if current is None:
+            return False
+        with self._lock:
+            if self._ticket is not current:
+                return False
+            self._channel.signal()
+            return True
+
+
+def _open(spec: io.Launch, timeout_ms: int) -> tuple[io.EndpointV1, Ready]:
+    deadline = io.after(timeout_ms)
+    endpoint = io.start(spec, deadline)
+    try:
+        if type(endpoint.version) is not int or endpoint.version != 1:
+            raise TitanProtocolError("unsupported_driver")
+        signature = endpoint.worker_sha256
+        if not (
+            type(signature) is str
+            and re.fullmatch("[0-9a-f]{64}", signature)
+            and (spec.sha256 is None or spec.sha256 == signature)
+        ):
+            raise TitanProcessError("worker_hash_mismatch")
+        ready = wire.read_ready(endpoint.receive(deadline), spec.profile)
+        endpoint.identify()
+        endpoint.boundary()
+        return endpoint, ready
+    except BaseException:
+        endpoint.shutdown(False)
+        raise
+
+
+def _abandon(endpoint: io.EndpointV1) -> None:
+    # Best effort only; the owner should close explicitly or use with.
+    with suppress(TitanError, OSError):
+        endpoint.shutdown(False)
+
+
+class TitanSession:
+    """One standalone v2 process, one command at a time.
+
+    worker and model are explicit absolute paths. Pass a trusted lowercase
+    sha256 to require that exact worker image. The transport timeout is extra
+    time for IPC, independent of the cooperative generation deadline.
+    """
+
+    def __init__(
+        self,
+        *,
+        worker: io.PathArg,
+        model: io.PathArg,
+        profile: str = "direct",
+        sha256: str | None = None,
+        startup_timeout_ms: int = 120000,
+        transport_timeout_ms: int = 30000,
+    ):
+        if not wire.bounded(startup_timeout_ms, wire.MAX_TIME) or not wire.bounded(
+            transport_timeout_ms, wire.MAX_TIME
+        ):
+            raise ValueError("invalid transport or startup timeout")
+        self._lock = threading.Lock()
+        self._transport_ms = transport_timeout_ms
+        self._last = 0
+        self._closed = False
+        channel, hello = _open(io.Launch(worker, model, profile, sha256), startup_timeout_ms)
+        try:
+            self._channel = channel
+            self._ready = hello
+            self._state = hello.initial
+            self._signal = _Signal(channel)
+            self._finalizer = weakref.finalize(self, _abandon, channel)
+        except BaseException:
+            channel.shutdown(False)
+            raise
+
+    @property
+    def ready(self) -> Ready:
+        return self._ready
+
+    @property
+    def worker_sha256(self) -> str:
+        return self._channel.worker_sha256
+
+    @property
+    def pid(self) -> int | None:
+        return None if self._closed else self._channel.pid
+
+    def cancel(self) -> bool:
+        """Signal active generation, including from another thread; result may already be committed."""
+        return self._signal.request()
+
+    def _shutdown(self, graceful: bool) -> None:
+        if not self._closed:
+            self._closed = True
+            self._finalizer.detach()
+            self._channel.shutdown(graceful)
+
+    def close(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            raise TitanBusy("busy")
+        try:
+            self._shutdown(True)
+        finally:
+            self._lock.release()
+
+    def __enter__(self):
+        if self._closed:
+            raise TitanProcessError("session_closed")
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def generate(
+        self, prompt: str, *, max_tokens: int = 32, timeout_ms: int = 120000, on_bytes: Sink | None = None
+    ) -> Generation:
+        """Return a verified UTF-8 result. A callback receives uncommitted bytes, not characters."""
+        if on_bytes is not None and not callable(on_bytes):
+            raise ValueError("on_bytes must be callable")
+
+        def build(n: int) -> wire.Command:
+            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None)
+
+        result = self._run(build, on_bytes)
+        if not isinstance(result, Generation):
+            raise TitanProtocolError("unexpected_result")
+        return result
+
+    def status(self) -> Snapshot:
+        return self._control("status")
+
+    def reset(self) -> Snapshot:
+        return self._control("reset")
+
+    def _control(self, op: str) -> Snapshot:
+        result = self._run(lambda n: wire.control(n, op), None)
+        if not isinstance(result, Snapshot):
+            raise TitanProtocolError("unexpected_result")
+        return result
+
+    def _run(self, build: Callable[[int], wire.Command], sink: Sink | None) -> Generation | Snapshot:
+        if not self._lock.acquire(blocking=False):
+            raise TitanBusy("busy")
+        try:
+            if self._closed:
+                raise TitanProcessError("session_closed")
+            if self._last >= wire.MAX_ID:
+                raise TitanProcessError("request_id_exhausted")
+            command = build(self._last + 1)
+            self._last = command.number
+            return self._transfer(command, sink)
+        finally:
+            self._lock.release()
+
+    def _transfer(self, command: wire.Command, sink: Sink | None) -> Generation | Snapshot:
+        channel = self._channel
+        deadline = io.after(command.timeout_ms + self._transport_ms)
+        reader = wire.Exchange(self._ready, self._state, command)
+        callback_error = None
+        rejection = None
+        generate = command.op == "generate"
+        try:
+            channel.boundary()
+            if generate:
+                self._signal.begin()
+            try:
+                channel.send(command.body, deadline)
+                while True:
+                    line = channel.receive(deadline)
+                    try:
+                        event = reader.feed(line)
+                    except TitanRequestError as err:
+                        rejection = err
+                        break
+                    if isinstance(event, bytes):
+                        if sink is not None and callback_error is None:
+                            try:
+                                sink(event)
+                            except Exception as err:  # noqa: BLE001 - drain before re-raising the caller's exception
+                                callback_error = err
+                                self.cancel()
+                        continue
+                    self._state = event.snapshot if isinstance(event, Generation) else event
+                    break
+            finally:
+                if generate:
+                    self._signal.end()
+            if rejection is not None and rejection.code in _RETIRED:
+                self._shutdown(False)
+            else:
+                channel.boundary()
+        except BaseException as failure:
+            self._shutdown(False)
+            if callback_error is not None and isinstance(failure, Exception):
+                raise callback_error from failure
+            raise
+        if callback_error is not None:
+            raise callback_error
+        if rejection is not None:
+            raise rejection
+        return event

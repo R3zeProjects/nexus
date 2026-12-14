@@ -1,0 +1,252 @@
+"""S6 B: explicit Linux gate. Requires a real installed S5b; never silently skipped."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import runpy
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from nexus_simple import _standalone_io as io
+from nexus_simple import _standalone_wire as w
+
+
+@pytest.fixture(scope="module")
+def installed():
+    assert sys.platform == "linux", "S6 Linux gate requires a native Linux host"
+    exe = Path(os.environ["TITAN_STANDALONE_TEST_BIN"]).resolve(strict=True)
+    pin = os.environ["TITAN_STANDALONE_TEST_SHA256"]
+    assert os.access(exe, os.X_OK) and hashlib.sha256(exe.read_bytes()).hexdigest() == pin
+    return exe, pin
+
+
+@pytest.fixture
+def model(tmp_path):
+    build = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "titan_native/tests/completion/process.py")
+    )["fixture"]
+    path = tmp_path / "Вес 1.gguf"
+    path.write_bytes(build())
+    return path
+
+
+@pytest.fixture
+def pipes():
+    source, feed = os.pipe()
+    sink, target = os.pipe()
+    try:
+        yield io.Pipes(source, target), feed, sink
+    finally:
+        for fd in (source, feed, sink, target):
+            os.close(fd)
+
+
+def test_split_read_and_joined_frames(pipes):
+    link, feed, _ = pipes
+    os.write(feed, b'{"event":"a')
+    with pytest.raises(w.TitanProcessError, match="transport_timeout"):
+        link.receive(io.after(5))
+    # The buffer still has an incomplete frame. An actual session retires on timeout.
+    os.write(feed, b'"}\n{"event":"b"}\n')
+    assert link.receive(io.after(500)) == b'{"event":"a"}\n'
+    with pytest.raises(w.TitanProtocolError):
+        link.boundary()
+    assert link.receive(io.after(500)) == b'{"event":"b"}\n'
+    link.boundary()
+    os.write(feed, b"x")
+    with pytest.raises(w.TitanProtocolError):
+        link.boundary()
+
+
+def test_exact_large_write(pipes):
+    link, _, sink = pipes
+    payload = b"x" * 393216 + b"\n"
+    copies = []
+
+    def reader():
+        remaining = len(payload)
+        while remaining:
+            b = os.read(sink, min(remaining, 8192))
+            if not b:
+                break
+            copies.append(b)
+            remaining -= len(b)
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    link.send(payload, io.after(5000))
+    thread.join(5)
+    assert not thread.is_alive() and b"".join(copies) == payload
+
+
+def test_write_timeout_and_deadline(pipes):
+    link, feed, _ = pipes
+    with pytest.raises(w.TitanProcessError, match="transport_timeout"):
+        link.send(b"a" * (1 << 20), io.after(5))
+    os.write(feed, b"X\nY\n")
+    assert link.receive(io.after(500)) == b"X\n"
+    with pytest.raises(w.TitanProcessError, match="transport_timeout"):
+        link.receive(0)
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_frame_limit(pipes, over):
+    link, feed, _ = pipes
+    payload = b"a" * (w.MAX_LINE + int(over)) + b"\n"
+    os.set_blocking(feed, False)
+    finished = threading.Event()
+
+    def writer():
+        i = 0
+        while i < len(payload) and not finished.is_set():
+            try:
+                i += os.write(feed, payload[i : i + 8192])
+            except BlockingIOError:
+                finished.wait(0.0001)
+
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        if over:
+            with pytest.raises(w.TitanProtocolError):
+                link.receive(io.after(5000))
+        else:
+            assert link.receive(io.after(5000)) == payload
+    finally:
+        finished.set()
+        thread.join(5)
+        assert not thread.is_alive()
+
+
+def test_broken_channel_no_retry():
+    source, feed = os.pipe()
+    sink, target = os.pipe()
+    os.close(feed)
+    os.close(sink)
+    try:
+        link = io.Pipes(source, target)
+        with pytest.raises(w.TitanProcessError):
+            link.receive(io.after(500))
+        with pytest.raises(w.TitanProcessError):
+            link.send(b"{}\n", io.after(500))
+    finally:
+        os.close(source)
+        os.close(target)
+
+
+def test_actual_image_identity_channel_cleanup(installed, model, tmp_path, monkeypatch):
+    worker, pin = installed
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TITAN_SESSION_ENGINE", "ignored")
+    for profile in ("direct", "staged"):
+        config = io.Launch(worker, model, profile, pin)
+        endpoint = io.start(config, io.after(5000))
+        pid = endpoint.pid
+        assert type(pid) is int and pid > 0 and endpoint.worker_sha256 == pin and endpoint.version == 1
+        root = endpoint.marker.parent
+        try:
+            assert (root.stat().st_mode & 0o077) == 0
+            hello = w.read_ready(endpoint.receive(io.after(5000)), profile)
+            assert hello.vocabulary == 261 and hello.context == 8
+            endpoint.identify()
+            assert os.path.samefile(f"/proc/{pid}/exe", worker)
+            endpoint.boundary()
+            endpoint.signal()
+            endpoint.signal()
+            assert endpoint.marker.is_file() and endpoint.marker.stat().st_size == 0
+            endpoint.clear()
+            endpoint.clear()
+            assert not endpoint.marker.exists()
+            cmd = w.control(1, "status")
+            endpoint.send(cmd.body, io.after(500))
+            status = w.Exchange(hello, hello.initial, cmd).feed(endpoint.receive(io.after(5000)))
+            assert status == hello.initial
+        finally:
+            endpoint.shutdown(True)
+            endpoint.shutdown(False)
+        assert endpoint.pid is None and not root.exists()
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+
+
+def test_refuse_missing_changed_and_non_executable(installed, model, tmp_path):
+    worker, pin = installed
+    not_worker = tmp_path / "not a worker"
+    not_worker.write_text("not executable")
+    for path in (tmp_path / "missing", tmp_path, not_worker):
+        with pytest.raises(w.TitanProcessError):
+            io.start(io.Launch(path, model, "direct", pin), io.after(500))
+    with pytest.raises(w.TitanProcessError, match="worker_hash_mismatch"):
+        io.start(io.Launch(worker, model, "direct", "0" * 64), io.after(500))
+    with pytest.raises(w.TitanProcessError, match="transport_timeout"):
+        io.start(io.Launch(worker, model, "direct", pin), 0)
+    with pytest.raises(w.TitanProcessError):
+        io.start(io.Launch(worker, tmp_path / "missing", "direct", pin), io.after(500))
+    for settings in (
+        (worker.name, model, "direct", pin),
+        (worker, model.name, "direct", pin),
+        (worker, model, "other", pin),
+        (worker, model, "direct", "short"),
+    ):
+        with pytest.raises(ValueError):
+            io.start(io.Launch(*settings), io.after(500))
+
+
+def test_failed_pipe_setup_reaps_child(installed, model, monkeypatch):
+    worker, pin = installed
+    made = []
+    start = subprocess.Popen
+
+    def track(*args, **kwargs):
+        child = start(*args, **kwargs)
+        made.append((child, Path(kwargs["cwd"])))
+        return child
+
+    def deny(*_):
+        raise OSError("PRIVATE")
+
+    monkeypatch.setattr(subprocess, "Popen", track)
+    monkeypatch.setattr(io, "Pipes", deny)
+    with pytest.raises(w.TitanProcessError) as error:
+        io.start(io.Launch(worker, model, "direct", pin), io.after(5000))
+    assert "PRIVATE" not in str(error.value) and len(made) == 1
+    child, folder = made[0]
+    assert child.poll() is not None and child.stdin.closed and child.stdout.closed and not folder.exists()
+
+
+def test_aborted_worker_and_prompt_cleanup(installed, model):
+    worker, pin = installed
+    endpoint = io.start(io.Launch(worker, model, "direct", None), io.after(5000))
+    pid = endpoint.pid
+    folder = endpoint.marker.parent
+    try:
+        assert endpoint.worker_sha256 == pin
+        assert w.read_ready(endpoint.receive(io.after(5000)), "direct")
+        endpoint.signal()
+    finally:
+        endpoint.shutdown(False)
+    assert not folder.exists()
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+def test_force_reap_when_terminate_not_enough(monkeypatch):
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        monkeypatch.setattr(child, "terminate", lambda: None)
+        io.reap(child, False)
+        assert child.returncode is not None and child.stdin.closed and child.stdout.closed
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)

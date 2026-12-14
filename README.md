@@ -1,7 +1,30 @@
-# Nexus AI · Titan (`0.8.17`)
+# Nexus AI · Titan (`0.8.18`)
 
-> **Working branch, not a full release.** S5b streams text from the
-> separately installed [native tool](titan_native/README.md).
+> **Working branch, not a full release.** S6 adds an explicit
+> [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md) for the
+> [separately installed standalone worker](titan_native/README.md).
+> **INSTALLED_PYTHON_STANDALONE_CLIENT**: Linux x86-64 CPU, Python 3.12,
+> protocol `titan-session/2` on the pinned TinyStories 260K example.
+> Install the wheel and the native binary separately. Neither the executable
+> nor the model is bundled in the wheel. Use trusted absolute paths; pass an
+> independent expected digest as `sha256=` to require a particular executable.
+>
+> ```python
+> from nexus_simple.standalone import TitanSession
+>
+> with TitanSession(worker="/opt/titan/bin/nexus-titan",
+>                   model="/models/stories260K.gguf") as client:
+>     result = client.generate("Once", max_tokens=8)
+>     print(result.output, result.token_ids)
+> ```
+>
+> For streaming, pass `on_bytes=` to `generate`. Wait for success before
+> committing the concatenated bytes. Use `client.cancel()` for cooperative
+> cancellation. No automatic retry, download, engine search or fallback.
+> The existing `NexusSession` and CLI defaults are unchanged.
+>
+> The following native commands run independently of the Python client.
+> S5b streams text from the separately installed tool.
 > Scope: **INSTALLED_CPU_STREAM_PLAIN_TEXT** on Linux x86-64. Run
 > `nexus-titan --serve-v2 PATH` with the pinned TinyStories 260K example,
 > wait for `ready`, then send one JSON object per line, e.g.
@@ -18,7 +41,7 @@
 > `--control-v1` and `--capabilities` describe control mode only.
 > This binary uses no llama.cpp, ggml, Python or fallback engine. Install into
 > a fresh prefix, not via the Python wheel or `start.py`. Stop it to revert.
-> Default text worker selection, Python API and saved data are unchanged.
+> Default text worker selection, existing APIs and saved data are unchanged.
 >
 > F08 adds an opt-in hybrid CPU worker (`nexus-engine-titan`)
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -86,7 +109,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.17-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.18-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
