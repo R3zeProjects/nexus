@@ -1,8 +1,15 @@
-# Nexus AI (`v0.7.4`)
+# Nexus AI · Titan (`0.8.0`)
+
+> **Working branch, not a full release.** This first increment (F04 S01) connects the bounded
+> text splitter to `nexus_simple.chunk_text` and the default memory chunker. For exact source
+> offsets and whitespace, use `nexus_f04.split_source`. Oversized calls raise
+> `nexus_f04.QuotaError` rather than returning truncated text.
+> The suite overview and binary download instructions below refer to the v0.7.4 baseline.
+> For existing native binaries, specify `nexus download-engine --version v0.7.4` explicitly.
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/version-0.7.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Titan-0.8.0-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
