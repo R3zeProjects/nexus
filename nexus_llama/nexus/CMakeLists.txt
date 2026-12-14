@@ -62,3 +62,8 @@ if (NEXUS_BUILD_TESTS)
     target_link_libraries(test-nexus-kv-cache PRIVATE nexus)
     add_test(NAME nexus-kv-cache COMMAND test-nexus-kv-cache)
 endif()
+
+option(NEXUS_TITAN_C "Build the optional static Titan CPU C API alongside nexus" OFF)
+if (NEXUS_TITAN_C OR NEXUS_TITAN_CPU)
+    add_subdirectory(titan)
+endif()
