@@ -1,6 +1,12 @@
-# Nexus AI · Titan (`0.8.3`)
+# Nexus AI · Titan (`0.8.4`)
 
-> **Working branch, not a full release.** F04 S03 adds `nexus_f04.batch` to map out-of-order
+> **Working branch, not a full release.** F08 updates the Python `NexusSession` adapter:
+> worker lifecycle, request handling, stream recovery and reporting. The C++ worker is
+> unchanged. The CPU checks use tiny synthetic GGUF fixtures, not a production model.
+> Set `TITAN_SESSION_ENGINE` to the local worker to run both CPU cases in
+> [the session tests](tests/test_titan_session.py).
+>
+> F04 S03 adds `nexus_f04.batch` to map out-of-order
 > replies back to their original parts, including caller-marked skips. Empty inputs keep their
 > positions. Set `Profile(source=True)` for exact source offsets. This standalone API does
 > not submit tasks, write to storage, or change `ingest_document`.
@@ -23,7 +29,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.3-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.4-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
