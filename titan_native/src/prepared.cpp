@@ -1,5 +1,6 @@
 #include "titan/prepared.hpp"
 #include "completion_detail.hpp"
+#include "answers.hpp"
 #include "delta.hpp"
 
 #include <algorithm>
@@ -28,6 +29,10 @@ Prepared::Prepared(cpu::wt::Store store,tok::Owner vocab,Options options) noexce
 Prepared::~Prepared()=default;
 Prepared::Memory::~Memory()=default;
 void Prepared::Memory::clear() noexcept {
+    drop_positions();
+    if (answers) answers->clear();
+}
+void Prepared::Memory::drop_positions() noexcept {
     if (prefix) prefix->discard();
     if (journal) journal->clear();
     if (delta) delta->clear();
@@ -121,6 +126,24 @@ Open prepare_delta(cpu::wt::Store store,PrefixMode mode,cpu::Checkpoints config,
       catch (...) { return std::unexpected(E::internal_error); }
 }
 
+Open prepare_answers(cpu::wt::Store store,PrefixMode mode,AnswerOptions config,
+                     Options options,std::stop_token stop) noexcept {
+    if (stop.stop_requested()) return std::unexpected(E::cancelled);
+    try {
+        const detail::AnswerPolicy policy{mode==PrefixMode::linear ? detail::compare_block : detail::compare_ids};
+        auto answers=std::make_unique<detail::Answers>(config,policy);
+        auto prepared=config.delta
+            ? prepare_delta(std::move(store),mode,*config.journal,options,stop)
+            : config.journal ? prepare_checkpoints(std::move(store),mode,*config.journal,options,stop)
+                             : prepare_prefix(std::move(store),mode,options,stop);
+        if (!prepared) return prepared;
+        (*prepared)->memory_.answers=std::move(answers);
+        return prepared;
+    } catch (cpu::Failure f) { return std::unexpected(f); }
+      catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
+      catch (...) { return std::unexpected(E::internal_error); }
+}
+
 std::expected<cpu::Verification,Failure> Prepared::audit_snapshots(std::stop_token stop) noexcept {
     if (!memory_.delta) return std::unexpected(E::invalid_request);
     auto before=Phase::idle;
@@ -156,7 +179,9 @@ Snapshot Prepared::snapshot() const noexcept {
             memory_.delta ? memory_.delta->retained() :
                 memory_.journal ? memory_.journal->retained() : cpu::CheckpointState{},
             memory_.delta ? sizeof(cpu::detail::Delta) :
-                memory_.journal ? sizeof(cpu::detail::Journal) : Count{0}};
+                memory_.journal ? sizeof(cpu::detail::Journal) : Count{0},
+            memory_.answers ? memory_.answers->retained() : AnswerState{},
+            memory_.answers ? sizeof(detail::Answers) : Count{0}};
 }
 
 Result Prepared::answer(View text,Token steps,std::stop_token stop) noexcept {
@@ -168,7 +193,7 @@ Result Prepared::stream(View text,Token steps,ByteSinkV1& sink,std::stop_token s
 }
 
 Result Prepared::continue_from(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
-    if (!memory_.journal && !memory_.delta) return std::unexpected(E::invalid_request);
+    if (!memory_.journal && !memory_.delta && !memory_.answers) return std::unexpected(E::invalid_request);
     return respond(text,steps,how,stop);
 }
 
@@ -176,20 +201,29 @@ Result Prepared::respond(View text,Token steps,Continuation how,std::stop_token 
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
         return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
-    const auto valid=detail::check(text,steps,stop);
-    if (!how.reuse) memory_.clear();
+    auto valid=detail::check(text,steps,stop);
+    auto* cache=memory_.answers.get();
+    if (valid && ((!cache && !how.space.empty()) || (cache && !detail::Answers::valid_space(how.space)) ||
+                  (how.restore_only && !memory_.journal && !memory_.delta)))
+        valid=std::unexpected(E::invalid_request);
+    if (valid && cache && cache->activate(how.space)) memory_.drop_positions();
+    if (!how.reuse) memory_.drop_positions();
     const cpu::detail::Recovery recovery{how.reuse ? memory_.journal.get() : nullptr,
                                           how.reuse && how.restore_only,
                                           how.reuse ? memory_.delta.get() : nullptr};
-    const detail::Binding binding{store_,*vocabulary_,options_,how.sink,memory_.prefix.get(),recovery};
+    const detail::Binding binding{store_,*vocabulary_,options_,how.sink,memory_.prefix.get(),recovery,
+                                  how.reuse && how.cache ? cache : nullptr};
     Result answer=valid ? detail::complete(binding,text,steps,stop)
                         : Result(std::unexpected(valid.error()));
     if (!released(store_)) answer=std::unexpected(E::internal_error);
+    if (answer && cache && stop.stop_requested()) answer=std::unexpected(E::cancelled);
     if (answer && how.reuse) {
         if (memory_.prefix) memory_.prefix->publish();
         if (memory_.journal) memory_.journal->publish();
         if (memory_.delta) memory_.delta->publish();
-    } else memory_.clear();
+        if (cache) cache->publish();
+    } else if (answer) memory_.drop_positions();
+    else memory_.clear();
     const bool retire=!answer && terminal(answer.error());
     phase_.store(retire ? Phase::retired : Phase::idle,std::memory_order_release);
     return answer;

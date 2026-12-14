@@ -1,6 +1,7 @@
 #pragma once
 #include "titan/control.hpp"
 #include "titan/checkpoints.hpp"
+#include "titan/answer_options.hpp"
 
 #include <optional>
 #include <streambuf>
@@ -28,4 +29,7 @@ int serve_checkpoints(std::streambuf&,std::streambuf&,std::string_view,PrefixOpt
 /// Opt-in v5. Shared prefix cuts and audit, no external state import.
 int serve_delta(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
                 titan::decoder::v1::Checkpoints);
+/// v6 is a separate opt-in. No implicit answer table in v1–v5.
+int serve_answers(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
+                  titan::completion::v1::AnswerOptions);
 } // namespace titan::service::v1

@@ -1,7 +1,7 @@
 """Explicit client for the separately installed Linux CPU nexus-titan worker.
 
 Use a context manager. No PATH search, automatic retries, legacy worker or chat
-history. Private KV reuse requires an explicit opt-in to v3–v5. Streamed bytes are
+history. Private KV reuse requires an explicit opt-in to v3–v6. Streamed bytes are
 provisional until generate returns.
 """
 
@@ -16,15 +16,19 @@ from dataclasses import replace
 
 from . import _standalone_io as io
 from . import _standalone_wire as wire
+from ._standalone_answers import AnswerOptions, AnswerPolicy, AnswerState
 from ._standalone_checkpoints import CheckpointOptions, CheckpointState
 from ._standalone_wire import (
+    AnswerReady,
     CheckpointReady,
     CheckpointUsage,
+    DeltaAnswerReady,
     DeltaReady,
     Generation,
     PrefixPolicy,
     PrefixReady,
     PrefixUsage,
+    RawAnswerReady,
     Ready,
     Snapshot,
     SnapshotAudit,
@@ -36,15 +40,21 @@ from ._standalone_wire import (
 )
 
 __all__ = [
+    "AnswerOptions",
+    "AnswerPolicy",
+    "AnswerReady",
+    "AnswerState",
     "CheckpointOptions",
     "CheckpointReady",
     "CheckpointState",
     "CheckpointUsage",
+    "DeltaAnswerReady",
     "DeltaReady",
     "Generation",
     "PrefixPolicy",
     "PrefixReady",
     "PrefixUsage",
+    "RawAnswerReady",
     "Ready",
     "Snapshot",
     "SnapshotAudit",
@@ -105,7 +115,7 @@ def _open(spec: io.Launch, timeout_ms: int) -> tuple[io.EndpointV1, Ready]:
         ):
             raise TitanProcessError("worker_hash_mismatch")
         ready = wire.read_ready(
-            endpoint.receive(deadline), spec.profile, spec.session_bytes, spec.checkpoints
+            endpoint.receive(deadline), spec.profile, spec.session_bytes, spec.checkpoints, spec.answers
         )
         endpoint.identify()
         endpoint.boundary()
@@ -130,7 +140,8 @@ class TitanSession:
     The private v3 prefix belongs to one trusted session. Do not share it
     across users. session_bytes covers its index, numerical arrays and KV.
     Supplying checkpoints with prefix_reuse=True selects a separate bounded
-    journal: v4 raw or opt-in v5 delta. No answer cache or disk snapshots.
+    journal: v4 raw or opt-in v5 delta. Only answers selects v6, optionally
+    together with checkpoints. The answer table never leaves the process.
     """
 
     def __init__(
@@ -145,6 +156,7 @@ class TitanSession:
         prefix_reuse: bool = False,
         session_bytes: int | None = None,
         checkpoints: CheckpointOptions | None = None,
+        answers: AnswerOptions | None = None,
     ):
         if type(prefix_reuse) is not bool or (
             session_bytes is not None and (not prefix_reuse or not wire.bounded(session_bytes, 1 << 30))
@@ -154,6 +166,8 @@ class TitanSession:
             session_bytes = 1 << 27
         if checkpoints is not None and (type(checkpoints) is not CheckpointOptions or not prefix_reuse):
             raise ValueError("checkpoints require explicit prefix reuse")
+        if answers is not None and (type(answers) is not AnswerOptions or not prefix_reuse):
+            raise ValueError("answers require explicit prefix reuse")
         if not wire.bounded(startup_timeout_ms, wire.MAX_TIME) or not wire.bounded(
             transport_timeout_ms, wire.MAX_TIME
         ):
@@ -161,9 +175,10 @@ class TitanSession:
         self._lock = threading.Lock()
         self._transport_ms = transport_timeout_ms
         self._last = 0
+        self._namespace = ""
         self._closed = False
         channel, hello = _open(
-            io.Launch(worker, model, profile, sha256, session_bytes, checkpoints), startup_timeout_ms
+            io.Launch(worker, model, profile, sha256, session_bytes, checkpoints, answers), startup_timeout_ms
         )
         try:
             self._channel = channel
@@ -221,19 +236,26 @@ class TitanSession:
         timeout_ms: int = 120000,
         on_bytes: Sink | None = None,
         prefix: PrefixPolicy | None = None,
+        answers: AnswerPolicy | None = None,
     ) -> Generation:
-        """Return a verified UTF-8 result. A callback receives uncommitted bytes, not characters."""
+        """Provisional byte callbacks on generation; a v6 hit delivers saved bytes once after validation."""
         if on_bytes is not None and not callable(on_bytes):
             raise ValueError("on_bytes must be callable")
         if prefix is not None and (
             type(prefix) is not PrefixPolicy or not isinstance(self._ready, PrefixReady)
         ):
-            raise ValueError("prefix policy requires an explicit v3, v4 or v5 session")
+            raise ValueError("prefix policy requires an explicit prefix session")
         if prefix is not None and prefix.restore_only and not isinstance(self._ready, CheckpointReady):
-            raise ValueError("restore_only requires a v4 or v5 session")
+            raise ValueError("restore_only requires a checkpoint session")
+        if answers is not None and (
+            type(answers) is not AnswerPolicy or self._ready.protocol != AnswerReady.protocol
+        ):
+            raise ValueError("answer policy requires an explicit v6 session")
+        if answers is None and self._ready.protocol == AnswerReady.protocol:
+            answers = AnswerPolicy()
 
         def build(n: int) -> wire.Command:
-            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix)
+            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix, answers)
 
         result = self._run(build, on_bytes)
         if not isinstance(result, Generation):
@@ -244,9 +266,9 @@ class TitanSession:
         return self._control("status")
 
     def audit_snapshots(self, *, timeout_ms: int = 120000) -> SnapshotAudit:
-        """Ask a v5 owner to verify its retained cuts without exposing K/V."""
-        if self._ready.protocol != DeltaReady.protocol:
-            raise ValueError("snapshot audit requires a v5 delta session")
+        """Ask a delta owner to verify its retained cuts without exposing K/V."""
+        if self._ready.protocol != DeltaReady.protocol and not isinstance(self._ready, DeltaAnswerReady):
+            raise ValueError("snapshot audit requires a delta session")
         result = self._run(lambda n: wire.audit(n, timeout_ms), None)
         if not isinstance(result, SnapshotAudit):
             raise TitanProtocolError("unexpected_result")
@@ -277,10 +299,25 @@ class TitanSession:
         finally:
             self._lock.release()
 
+    def _empty_retention(self) -> Snapshot:
+        return replace(
+            self._state,
+            retained_tokens=0,
+            retained_kv_bytes=0,
+            checkpoints=CheckpointState() if isinstance(self._ready, CheckpointReady) else None,
+            answers=AnswerState() if self._state.answers is not None else None,
+        )
+
     def _transfer(self, command: wire.Command, sink: Sink | None) -> Generation | Snapshot | SnapshotAudit:
         channel = self._channel
         deadline = io.after(command.timeout_ms + self._transport_ms)
-        reader = wire.Exchange(self._ready, self._state, command)
+        before = self._state
+        if command.answers is not None and (
+            command.answers.namespace != self._namespace
+            or (command.prefix is not None and command.prefix.reset)
+        ):
+            before = self._empty_retention()
+        reader = wire.Exchange(self._ready, before, command)
         callback_error = None
         rejection = None
         cancellable = command.op in ("generate", "audit_snapshots")
@@ -296,14 +333,8 @@ class TitanSession:
                         event = reader.feed(line)
                     except TitanRequestError as err:
                         if isinstance(self._ready, PrefixReady):
-                            self._state = replace(
-                                self._state,
-                                retained_tokens=0,
-                                retained_kv_bytes=0,
-                                checkpoints=CheckpointState()
-                                if isinstance(self._ready, CheckpointReady)
-                                else None,
-                            )
+                            self._state = self._empty_retention()
+                            self._namespace = ""
                         rejection = err
                         break
                     if isinstance(event, bytes):
@@ -315,6 +346,10 @@ class TitanSession:
                                 self.cancel()
                         continue
                     self._state = event.snapshot if isinstance(event, (Generation, SnapshotAudit)) else event
+                    if command.answers is not None:
+                        self._namespace = command.answers.namespace
+                    elif command.op == "reset":
+                        self._namespace = ""
                     break
             finally:
                 if cancellable:
@@ -332,4 +367,13 @@ class TitanSession:
             raise callback_error
         if rejection is not None:
             raise rejection
+        # No cache deltas exist. Callback errors here are local; the terminal
+        # frame and transport boundary have already committed the transaction.
+        if (
+            sink is not None
+            and isinstance(event, Generation)
+            and event.answer_state == "hit"
+            and event.output
+        ):
+            sink(event.output.encode("utf-8"))
         return event

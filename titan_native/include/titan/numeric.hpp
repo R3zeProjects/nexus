@@ -28,6 +28,8 @@ struct Failure final {
 };
 template<class T> using Result = std::expected<T,Failure>;
 [[nodiscard]] View reason(Failure) noexcept;
+/// Admission check shared with exact answer replay. Never change caller settings.
+[[nodiscard]] bool environment_ok() noexcept;
 
 inline constexpr Count max_values=Count{1}<<20;
 /// A pure step in increasing column order. May not change the floating environment.

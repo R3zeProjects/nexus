@@ -16,6 +16,7 @@ from pathlib import Path
 from time import monotonic_ns
 from typing import Protocol
 
+from ._standalone_answers import AnswerOptions
 from ._standalone_checkpoints import CheckpointOptions
 from ._standalone_wire import MAX_LINE, TitanProcessError, TitanProtocolError
 
@@ -28,8 +29,9 @@ class Launch:
     model: PathArg
     profile: str
     sha256: str | None
-    session_bytes: int | None = None  # explicitly requested v3 or v4 only
+    session_bytes: int | None = None  # explicitly requested prefix only
     checkpoints: CheckpointOptions | None = None
+    answers: AnswerOptions | None = None
 
 
 class EndpointV1(Protocol):
@@ -275,6 +277,8 @@ def start(spec: Launch, deadline: int) -> Endpoint:
         type(spec.checkpoints) is not CheckpointOptions or spec.session_bytes is None
     ):
         raise ValueError("invalid checkpoint settings")
+    if spec.answers is not None and (type(spec.answers) is not AnswerOptions or spec.session_bytes is None):
+        raise ValueError("invalid answer settings")
     if spec.sha256 is not None and (
         type(spec.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", spec.sha256)
     ):
@@ -300,6 +304,11 @@ def start(spec: Launch, deadline: int) -> Endpoint:
             if spec.checkpoints is not None:
                 service = "--serve-v5" if spec.checkpoints.codec == "delta" else "--serve-v4"
                 extra.extend(spec.checkpoints.arguments())
+            if spec.answers is not None:
+                service = "--serve-v6"
+                extra.extend(spec.answers.arguments())
+                if spec.checkpoints is not None:
+                    extra.extend(["--snapshot-codec", spec.checkpoints.codec])
             _left(deadline)
             child = subprocess.Popen(
                 [

@@ -30,7 +30,7 @@ inline void quoted(std::string& frame,View text) {
 }
 inline void generation(std::string& frame,const completion::v1::Reply& reply,std::optional<Count> peak={}) {
     number(frame,"input_tokens",reply.input_tokens);
-    number(frame,"generated_tokens",reply.ids.size());
+    number(frame,"generated_tokens",reply.answer_state==completion::v1::Disposition::hit ? 0 : reply.ids.size());
     number(frame,"kv_bytes",reply.kv_bytes);
     number(frame,"workspace_bound_bytes",reply.workspace_bound_bytes);
     if (peak) {

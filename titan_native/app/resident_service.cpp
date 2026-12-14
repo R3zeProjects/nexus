@@ -17,13 +17,28 @@ namespace json=titan::plain_json;
 namespace live=titan::live::v1;
 using Buffer=std::streambuf;
 using JournalOptions=std::optional<api::cpu::Checkpoints>;
+using CacheOptions=std::optional<api::AnswerOptions>;
 struct Dialect final {
     View profile;
     live::Channel* channel; // nullptr selects v1
     bool prefix=false;
     JournalOptions journal{};
     bool delta=false;
+    CacheOptions answers{};
 };
+
+View disposition(api::Disposition result) noexcept {
+    using M=api::Disposition;
+    switch(result) {
+    case M::hit: return "hit";
+    case M::stored: return "stored";
+    case M::empty: return "empty";
+    case M::no_space: return "no_space";
+    case M::no_memory: return "no_memory";
+    case M::bypassed: return "bypassed";
+    }
+    return "internal_error";
+}
 
 void identify(std::string& frame,const Id& id) {
     if (std::holds_alternative<std::monostate>(id)) return;
@@ -49,7 +64,8 @@ int failed(Buffer& target,View why) {
 std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialect mode) {
     std::string frame{R"({"event":)"};
     json::quoted(frame,name);
-    if (mode.delta) frame.append(R"(,"protocol":"titan-session/5")");
+    if (mode.answers) frame.append(R"(,"protocol":"titan-session/6")");
+    else if (mode.delta) frame.append(R"(,"protocol":"titan-session/5")");
     else if (mode.journal) frame.append(R"(,"protocol":"titan-session/4")");
     else if (mode.prefix) frame.append(R"(,"protocol":"titan-session/3")");
     else frame.append(mode.channel ? R"(,"protocol":"titan-session/2")" : R"(,"protocol":"titan-session/1")");
@@ -59,6 +75,11 @@ std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialec
     json::number(frame,"completed",tick.completed);
     json::number(frame,"peak_payload_bytes",info.payload.peak);
     json::number(frame,"live_payload_bytes",info.payload.live);
+    if (mode.answers) {
+        json::number(frame,"answer_count",info.answers.count);
+        json::number(frame,"answer_bytes",info.answers.bytes);
+        json::number(frame,"answer_capacity_bytes",info.answers.capacity);
+    }
     if (mode.prefix) {
         json::number(frame,"retained_tokens",info.prefix.tokens);
         json::number(frame,"retained_kv_bytes",info.prefix.bytes);
@@ -76,6 +97,12 @@ void begin(Buffer& out,Dialect mode,api::Snapshot info) {
     json::quoted(frame,mode.profile);
     frame.append(R"(,"preflight":"bos_forward","history":false,"cross_request_kv":)");
     frame.append(mode.prefix ? "true" : "false");
+    if (mode.answers) {
+        json::number(frame,"answer_budget_bytes",mode.answers->bytes);
+        json::number(frame,"answer_index_bytes",info.answer_index);
+        json::number(frame,"answer_ttl_ms",mode.answers->ttl_ms);
+        if (!mode.journal) frame.append(R"(,"snapshot_codec":"none")");
+    }
     if (mode.prefix) {
         json::number(frame,"session_bytes",info.prefix.budget);
         json::number(frame,"prefix_index_bytes",info.prefix.index);
@@ -141,8 +168,9 @@ std::expected<api::Reply,View> generate(api::Prepared& model,const Request& requ
     Deltas sink(out,request.id);
     const auto stop=(*run)->token();
     const api::Continuation policy{request.flags.stream ? &sink : nullptr,
-                                    request.flags.reuse,request.flags.restore_only};
-    auto answer=mode.journal ? model.continue_from(*request.prompt,n,policy,stop)
+                                    request.flags.reuse,request.flags.restore_only,
+                                    request.flags.space,request.flags.cache};
+    auto answer=(mode.journal || mode.answers) ? model.continue_from(*request.prompt,n,policy,stop)
                 : request.flags.stream ? model.stream(*request.prompt,n,sink,stop)
                                        : model.answer(*request.prompt,n,stop);
     const auto reason=(*run)->finish();
@@ -201,7 +229,8 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
             refuse(reason(Error::line_too_large));
             continue;
         }
-        auto request=mode.delta ? parse_delta(line) :
+        auto request=mode.answers ? parse_answers(line,mode.journal.has_value(),mode.delta) :
+                     mode.delta ? parse_delta(line) :
                      mode.journal ? parse_checkpoints(line) : mode.prefix ? parse_prefix(line)
                                    : mode.channel ? parse_live(line) : parse(line);
         if (!request) {
@@ -215,7 +244,8 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
         if (*action==Action::quit) return 0;
         const auto next=advance(tick,*action);
         if (!next) { refuse(reason(next.error()),id);continue; }
-        const bool reset=*action==Action::reset || request->flags.reset || !request->flags.reuse;
+        const bool reset=*action==Action::reset || request->flags.reset ||
+                         (!mode.answers && !request->flags.reuse);
         if (mode.prefix && reset && !model.forget()) return failed(out,"internal_error");
         std::string frame;
         if (*action==Action::audit) {
@@ -229,7 +259,7 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
             frame=std::move(*checked);
         } else if (*action==Action::generate) {
             const auto reply=generate(model,*request,out,mode);
-            if (mode.prefix && reply && !request->flags.reuse && !model.forget())
+            if (mode.prefix && !mode.answers && reply && !request->flags.reuse && !model.forget())
                 return failed(out,"internal_error");
             const auto observed=model.snapshot();
             if (!reply) {
@@ -239,13 +269,20 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
                 continue;
             }
             frame=event("result",id,*next,observed,mode);
-            frame.append(R"(,"generation":true)");
+            const bool hit=reply->answer_state==api::Disposition::hit;
+            frame.append(hit ? R"(,"generation":false)" : R"(,"generation":true)");
+            if (mode.answers) {
+                frame.append(R"(,"answer_state":)");
+                json::quoted(frame,disposition(reply->answer_state));
+                json::number(frame,"generator_calls",hit ? 0 : 1);
+            }
             json::generation(frame,*reply);
             if (mode.prefix) {
-                if (reply->checkpoints.restored) frame.append(R"(,"path":"checkpoint")");
+                if (hit) frame.append(R"(,"path":"answer_cache")");
+                else if (reply->checkpoints.restored) frame.append(R"(,"path":"checkpoint")");
                 else frame.append(reply->reused_tokens ? R"(,"path":"kv_prefix")" : R"(,"path":"cold")");
                 json::number(frame,"reused_tokens",reply->reused_tokens);
-                json::number(frame,"prompt_tokens_evaluated",reply->input_tokens-reply->reused_tokens);
+                json::number(frame,"prompt_tokens_evaluated",hit ? 0 : reply->input_tokens-reply->reused_tokens);
                 json::number(frame,"forwarded_tokens",reply->forwarded_tokens);
             }
             if (mode.journal) {
@@ -266,23 +303,26 @@ struct Session final {
     std::optional<Count> bytes{};
     JournalOptions journal{};
     bool delta=false;
+    CacheOptions answers{};
 };
 int start(Buffer& in,Buffer& out,View path,Session session) {
-    const auto [profile,channel,bytes,journal,delta]=session;
+    const auto [profile,channel,bytes,journal,delta,answers]=session;
     if (profile!=Profile::direct && profile!=Profile::staged) return failed(out,"internal_error");
     namespace wt=api::cpu::wt;
     auto file=wt::Store::open(path,wt::Options{wt::default_bytes,1});
     if (!file) return failed(out,wt::reason(file.error()));
     const auto policy=profile==Profile::direct ? api::PrefixMode::linear : api::PrefixMode::blocked;
     if ((journal && !bytes) || (delta && (!journal || !channel))) return failed(out,"internal_error");
-    auto loaded=delta ? api::prepare_delta(std::move(*file),policy,*journal,api::Options{*bytes})
+    if (answers && (!bytes || !channel)) return failed(out,"internal_error");
+    auto loaded=answers ? api::prepare_answers(std::move(*file),policy,*answers,api::Options{*bytes})
+                 : delta ? api::prepare_delta(std::move(*file),policy,*journal,api::Options{*bytes})
                  : journal ? api::prepare_checkpoints(std::move(*file),policy,*journal,api::Options{*bytes})
                  : bytes ? api::prepare_prefix(std::move(*file),policy,api::Options{*bytes})
                          : api::prepare(std::move(*file));
     if (!loaded) return failed(out,api::reason(loaded.error()));
     if (profile==Profile::direct)
-        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value(),journal,delta});
-    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value(),journal,delta});
+        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value(),journal,delta,answers});
+    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value(),journal,delta,answers});
 }
 } // namespace
 
@@ -308,5 +348,10 @@ int serve_delta(Buffer& in,Buffer& out,View path,PrefixOptions options,api::cpu:
     auto channel=live::Channel::open(options.marker);
     if (!channel) return failed(out,live::g::message(channel.error()));
     return start(in,out,path,{options.profile,channel->get(),options.bytes,journal,true});
+}
+int serve_answers(Buffer& in,Buffer& out,View path,PrefixOptions options,api::AnswerOptions config) {
+    auto channel=live::Channel::open(options.marker);
+    if (!channel) return failed(out,live::g::message(channel.error()));
+    return start(in,out,path,{options.profile,channel->get(),options.bytes,config.journal,config.delta,config});
 }
 } // namespace titan::service::v1

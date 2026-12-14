@@ -85,6 +85,8 @@ public:
                                                const Options& = {}, std::stop_token = {}) noexcept;
     /// read() and stats() may run concurrently. Exclude move/reset during calls.
     [[nodiscard]] Result<Window> read(View name, Slice, std::stop_token = {}) const noexcept;
+    /// Same open-source identity and extent checks as read(), no tensor window.
+    [[nodiscard]] Result<void> verify(std::stop_token = {}) const noexcept;
     [[nodiscard]] Stats stats() const noexcept;
     [[nodiscard]] Count capacity() const noexcept;
     [[nodiscard]] const input::Catalog* catalog() const & noexcept;

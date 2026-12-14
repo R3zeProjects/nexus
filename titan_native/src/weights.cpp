@@ -235,6 +235,11 @@ Result<Store> Store::attach(std::shared_ptr<Source> src, const Options& limits, 
       catch (...) { return reject(E::internal_error); }
 }
 
+Result<void> Store::verify(std::stop_token stop) const noexcept {
+    if (!state_) return reject(E::store_closed);
+    try { return state_->transfer(0,{},stop); }
+    catch (...) { return reject(E::internal_error); }
+}
 Result<Window> Store::read(View name, Slice slice, std::stop_token stop) const noexcept {
     if (!state_) return reject(E::store_closed);
     if (stop.stop_requested()) return reject(E::cancelled);

@@ -1,4 +1,4 @@
-"""S0–S9 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S10 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -242,6 +242,12 @@ def tree(root):
         "src/delta.hpp",
         "tests/delta/archive.cpp",
         "tests/delta/owner.cpp",
+        "include/titan/answer_options.hpp",
+        "src/answers.cpp",
+        "src/answers.hpp",
+        "tests/answers/table.cpp",
+        "tests/answers/observed.hpp",
+        "tests/answers/owner.cpp",
         "src/prefix.cpp",
         "tests/prefix/rows.cpp",
         "tests/prefix/owner.cpp",
@@ -394,6 +400,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "checkpoint_owner",
                 "delta_archive",
                 "delta_owner",
+                "answers_table",
+                "answers_owner",
                 "completion",
                 "context",
                 "control",
@@ -485,6 +493,11 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::completion::v1::Prepared::audit_snapshots(",
         "titan::service::v1::serve_delta(",
         "titan::service::v1::parse_delta(",
+        "titan::completion::v1::prepare_answers(",
+        "titan::completion::v1::detail::Answers::get(",
+        "titan::completion::v1::detail::Answers::put(",
+        "titan::service::v1::serve_answers(",
+        "titan::service::v1::parse_answers(",
         "titan::live::v1::Watch::start(",
         "titan::live::v1::Watch::finish(",
         "titan::live::v1::Channel::marker(",
@@ -536,6 +549,9 @@ def executions(root, xml):
     names |= {f"S9.A0{n}" for n in range(1, 5)}
     names |= {f"S9.B0{n}" for n in range(1, 4)}
     names |= {"S9.process." + name for name in ("restore", "quotas", "rejection", "active")}
+    names |= {f"S10.A0{n}" for n in range(1, 6)}
+    names |= {f"S10.B0{n}" for n in range(1, 4)}
+    names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

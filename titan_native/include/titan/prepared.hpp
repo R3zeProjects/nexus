@@ -1,5 +1,5 @@
 #pragma once
-#include "titan/completion.hpp"
+#include "titan/answer_options.hpp"
 #include "titan/verification.hpp"
 
 #include <atomic>
@@ -8,6 +8,7 @@
 namespace titan::decoder::v1::detail { class Prefix; class Journal; class Delta; }
 
 namespace titan::completion::v1 {
+namespace detail { class Answers; }
 enum class Phase : std::uint8_t { idle, running, retired };
 enum class PrefixMode : std::uint8_t { linear, blocked };
 struct PrefixState final {
@@ -20,10 +21,14 @@ struct Snapshot final {
     PrefixState prefix{};
     cpu::CheckpointState checkpoints{};
     Count checkpoint_index{};
+    AnswerState answers{};
+    Count answer_index{};
 };
 struct Continuation final {
     ByteSinkV1* sink{};
     bool reuse=true,restore_only=false;
+    View space{};
+    bool cache=true;
 };
 
 class Prepared;
@@ -41,6 +46,9 @@ using Open=std::expected<Owner,Failure>;
 /// Independent v5 alternative. The same limits apply to the compact representation.
 [[nodiscard]] Open prepare_delta(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
                                  Options = {},std::stop_token = {}) noexcept;
+/// v6 only. Exact answers and any checkpoints have independent byte limits.
+[[nodiscard]] Open prepare_answers(cpu::wt::Store,PrefixMode,AnswerOptions,
+                                   Options = {},std::stop_token = {}) noexcept;
 
 /// One file and one immutable vocabulary. No external KV. The owner
 /// must join all callers before destruction. A concurrent second request fails busy.
@@ -51,6 +59,8 @@ class Prepared final {
                                     Options,std::stop_token) noexcept;
     friend Open prepare_delta(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
                               Options,std::stop_token) noexcept;
+    friend Open prepare_answers(cpu::wt::Store,PrefixMode,AnswerOptions,
+                                Options,std::stop_token) noexcept;
     cpu::wt::Store store_;
     tok::Owner vocabulary_;
     Options options_;
@@ -59,6 +69,8 @@ class Prepared final {
         std::unique_ptr<cpu::detail::Prefix> prefix{};
         std::unique_ptr<cpu::detail::Journal> journal{};
         std::unique_ptr<cpu::detail::Delta> delta{};
+        std::unique_ptr<detail::Answers> answers{};
+        void drop_positions() noexcept;
         void clear() noexcept;
         ~Memory();
     } memory_;
@@ -74,13 +86,13 @@ public:
     [[nodiscard]] Result answer(View,Token,std::stop_token = {}) noexcept;
     /// The sink and owner must outlive the call. Only a successful reply commits output.
     [[nodiscard]] Result stream(View,Token,ByteSinkV1&,std::stop_token = {}) noexcept;
-    /// Checkpoint owners only. A miss is a cold request. Never a saved answer.
+    /// Checkpoint or answer owners. Only prepare_answers enables full replay.
     [[nodiscard]] Result continue_from(View,Token,Continuation,std::stop_token = {}) noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
     /// Verify every retained cut. A successful audit does not change either tape.
     [[nodiscard]] std::expected<cpu::Verification,Failure> audit_snapshots(std::stop_token = {}) noexcept;
-    /// Forget retained rows. Does not close the file or preempt a generation.
+    /// Forget retained rows and answers. Does not close the file or preempt a generation.
     [[nodiscard]] std::expected<void,Failure> forget() noexcept;
 };
 } // namespace titan::completion::v1

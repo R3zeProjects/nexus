@@ -17,10 +17,12 @@ static_assert(sizeof(float)==4 && sizeof(double)==8 && std::numeric_limits<float
 static_assert(4*max_values*max_values<=std::numeric_limits<Count>::max());
 
 auto reject(E e) noexcept { return std::unexpected(Failure{e}); }
+} // namespace
 bool environment_ok() noexcept {
     // Ignore accumulated exception flags; require default masks and no FTZ or DAZ.
     return std::fegetround()==FE_TONEAREST && (_mm_getcsr()&0xffc0U)==0x1f80U;
 }
+namespace {
 constexpr Count width(Word code) noexcept {
     return code==0 ? 4U : (code==1 || code==30 ? 2U : 0U);
 }

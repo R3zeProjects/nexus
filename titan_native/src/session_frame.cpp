@@ -15,12 +15,16 @@
 namespace titan::service::v1 {
 namespace {
 using E=Error;
-enum class Grammar : std::uint8_t { basic, live, prefix, snapshots, compact };
+enum class Grammar : std::uint8_t { basic, live, prefix, snapshots, compact,
+                                    answers, answers_raw, answers_delta };
+constexpr bool caching(Grammar g) noexcept {
+    return g==Grammar::answers || g==Grammar::answers_raw || g==Grammar::answers_delta;
+}
 namespace wire=nexus::next::v1::wire;
 constexpr auto syntax=E::invalid_json;
 constexpr auto invalid=E::invalid_json_fields;
-constexpr std::array<View,11> keys{
-    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset","timeout_ms"
+constexpr std::array<View,12> keys{
+    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset","timeout_ms","namespace"
 };
 void expect(bool ok,E error=syntax) {
     if (!ok) throw error;
@@ -120,6 +124,12 @@ public:
     void field(Request& request,View key,Grammar grammar) {
         const bool live=grammar!=Grammar::basic;
         if (key=="id") request.id=identifier();
+        else if (key=="namespace") {
+            expect(caching(grammar) && rest_.starts_with('"'),invalid);
+            request.flags.space=string();
+            expect(request.flags.space.size()<=256 && request.flags.space.find('\0')==std::string::npos,invalid);
+            request.flags.supplied=true;
+        }
         else if (key=="prompt" || key=="op") {
             expect(rest_.starts_with('"'),invalid);
             if (key=="op") request.op=string();
@@ -137,9 +147,11 @@ public:
             const bool enabled=take("true");
             expect(enabled || take("false"),invalid);
             request.flags.supplied=true;
-            const bool snapshots=grammar==Grammar::snapshots || grammar==Grammar::compact;
-            const bool kv=grammar==Grammar::prefix || snapshots;
+            const bool snapshots=grammar==Grammar::snapshots || grammar==Grammar::compact ||
+                                 grammar==Grammar::answers_raw || grammar==Grammar::answers_delta;
+            const bool kv=grammar==Grammar::prefix || snapshots || caching(grammar);
             if (key=="stream" && live) request.flags.stream=enabled;
+            else if (key=="cache" && caching(grammar)) request.flags.cache=enabled;
             else if (key=="reuse" && kv) request.flags.reuse=enabled;
             else if (key=="reset" && kv) request.flags.reset=enabled;
             else if (key=="restore_only" && snapshots) request.flags.restore_only=enabled;
@@ -177,7 +189,7 @@ Request decode(View line,Grammar grammar) {
     }
     input.blanks();
     expect(input.empty());
-    if (grammar==Grammar::compact && request.op=="audit_snapshots") {
+    if ((grammar==Grammar::compact || grammar==Grammar::answers_delta) && request.op=="audit_snapshots") {
         for (std::size_t k=0;k<keys.size();++k) {
             if (seen[k]) expect(keys[k]=="op" || keys[k]=="id" || keys[k]=="timeout_ms",invalid);
         }
@@ -204,6 +216,10 @@ Result<Request> parse_live(View line) noexcept { return checked(line,Grammar::li
 Result<Request> parse_prefix(View line) noexcept { return checked(line,Grammar::prefix); }
 Result<Request> parse_checkpoints(View line) noexcept { return checked(line,Grammar::snapshots); }
 Result<Request> parse_delta(View line) noexcept { return checked(line,Grammar::compact); }
+Result<Request> parse_answers(View line,bool snapshots,bool delta) noexcept {
+    if (delta && !snapshots) return std::unexpected(E::internal_error);
+    return checked(line,delta ? Grammar::answers_delta : snapshots ? Grammar::answers_raw : Grammar::answers);
+}
 
 Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexcept {
     if (!find) return std::unexpected(E::internal_error);

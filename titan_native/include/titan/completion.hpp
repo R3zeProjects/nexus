@@ -33,6 +33,7 @@ struct Options final {
     cpu::num::ReductionV1 reduce=cpu::num::ordered;
     tok::nx::TextBuffer policy=tok::nx::TextBuffer::estimate;
 };
+enum class Disposition : std::uint8_t { bypassed, hit, stored, empty, no_space, no_memory };
 struct Reply final {
     std::string output;
     std::vector<Token> ids;
@@ -40,6 +41,7 @@ struct Reply final {
     bool stopped{};
     Count reused_tokens{},forwarded_tokens{};
     cpu::CheckpointWork checkpoints{};
+    Disposition answer_state=Disposition::bypassed;
 };
 using Result=std::expected<Reply,Failure>;
 [[nodiscard]] std::expected<void,tok::Error> validate_input(View prompt) noexcept;

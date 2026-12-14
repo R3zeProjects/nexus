@@ -74,7 +74,7 @@ add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp)
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
-add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp)
+add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answers.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
 
@@ -298,5 +298,27 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/delta/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S9.process.${part} PROPERTIES LABELS S9 TIMEOUT 90)
+    endforeach()
+    add_executable(test_answers_table tests/answers/table.cpp)
+    target_link_libraries(test_answers_table PRIVATE titan_completion)
+    next_target(test_answers_table)
+    add_executable(test_answers_owner tests/answers/owner.cpp)
+    target_link_libraries(test_answers_owner PRIVATE titan_completion Threads::Threads)
+    next_target(test_answers_owner)
+    foreach(id RANGE 1 5)
+        add_test(NAME S10.A0${id} COMMAND test_answers_table ${id})
+        set_tests_properties(S10.A0${id} PROPERTIES LABELS S10 TIMEOUT 90)
+    endforeach()
+    foreach(id RANGE 1 3)
+        add_test(NAME S10.B0${id}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+                    "$<TARGET_FILE:test_answers_owner>" ${id})
+        set_tests_properties(S10.B0${id} PROPERTIES LABELS S10 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS behavior quotas rejection active)
+        add_test(NAME S10.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/answers/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S10.process.${part} PROPERTIES LABELS S10 TIMEOUT 90)
     endforeach()
 endif()

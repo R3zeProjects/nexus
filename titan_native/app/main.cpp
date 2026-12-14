@@ -37,7 +37,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S9-dev");
+        api::wire::publish(out, "nexus-titan S10-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
@@ -45,15 +45,18 @@ int dispatch(int argc, char** argv) {
         return 0;
     }
     const bool delta=operation=="--serve-v5";
-    if (operation=="--serve-v2" || operation=="--serve-v3" || operation=="--serve-v4" || delta) {
+    const bool answers=operation=="--serve-v6";
+    if (operation=="--serve-v2" || operation=="--serve-v3" || operation=="--serve-v4" || delta || answers) {
         namespace cpu=titan::decoder::v1;
-        const bool snapshots=operation=="--serve-v4" || delta;
+        const bool snapshots=operation=="--serve-v4" || delta || answers;
         const bool prefix=snapshots || operation=="--serve-v3";
-        if (argc<3 || argc%2==0 || argc>(snapshots ? 17 : (prefix ? 9 : 7))) return invalid(out);
+        if (argc<3 || argc%2==0 || argc>(answers ? 23 : snapshots ? 17 : (prefix ? 9 : 7))) return invalid(out);
         std::optional<api::Profile> profile;
         std::optional<View> marker;
         std::optional<std::uint64_t> bytes,budget,slots,stride;
         std::optional<bool> decode;
+        std::optional<std::uint64_t> answer_bytes,ttl;
+        std::optional<bool> compact;
         for (int i=3;i<argc;i+=2) {
             const View name{argv[i]},value{argv[i+1]};
             if (name=="--profile" && !profile) {
@@ -63,6 +66,13 @@ int dispatch(int argc, char** argv) {
             } else if (name=="--cancel-file" && !marker && !value.empty()) marker=value;
             else if (prefix && name=="--session-bytes") {
                 if (!positive(value,cpu::max_budget,bytes)) return invalid(out);
+            } else if (answers && name=="--answer-bytes") {
+                if (!positive(value,cpu::max_budget,answer_bytes)) return invalid(out);
+            } else if (answers && name=="--answer-ttl-ms") {
+                if (!positive(value,86400000,ttl)) return invalid(out);
+            } else if (answers && name=="--snapshot-codec" && !compact.has_value()) {
+                if (value!="raw" && value!="delta") return invalid(out);
+                compact=value=="delta";
             } else if (snapshots && name=="--snapshot-bytes") {
                 if (!positive(value,cpu::max_budget,budget)) return invalid(out);
             } else if (snapshots && name=="--slots") {
@@ -78,10 +88,16 @@ int dispatch(int argc, char** argv) {
             profile.value_or(api::Profile::direct),marker,bytes.value_or(cpu::Options{}.bytes)};
         if (snapshots) {
             constexpr cpu::Checkpoints defaults;
+            const cpu::Checkpoints journal{budget.value_or(defaults.bytes),slots.value_or(defaults.slots),
+                stride.value_or(defaults.stride),decode.value_or(defaults.decode)};
+            if (answers) {
+                if (!answer_bytes || (!compact && (budget || slots || stride || decode))) return invalid(out);
+                titan::completion::v1::AnswerOptions config{*answer_bytes,ttl.value_or(0)};
+                if (compact.has_value()) {config.journal=journal;config.delta=*compact;}
+                return titan::service::v1::serve_answers(*std::cin.rdbuf(),out,argv[2],settings,config);
+            }
             const auto serve=delta ? titan::service::v1::serve_delta : titan::service::v1::serve_checkpoints;
-            return serve(*std::cin.rdbuf(),out,argv[2],settings,
-                {budget.value_or(defaults.bytes),slots.value_or(defaults.slots),
-                 stride.value_or(defaults.stride),decode.value_or(defaults.decode)});
+            return serve(*std::cin.rdbuf(),out,argv[2],settings,journal);
         }
         if (prefix) return titan::service::v1::serve_prefix(*std::cin.rdbuf(),out,argv[2],settings);
         return titan::service::v1::serve_live(*std::cin.rdbuf(),out,argv[2],

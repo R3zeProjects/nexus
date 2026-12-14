@@ -1,6 +1,17 @@
-# Nexus AI · Titan (`0.8.21`)
+# Nexus AI · Titan (`0.8.22`)
 
-> **Working branch, not a full release.** S9 adds compact private K/V checkpoints
+> **Working branch, not a full release.** S10 adds explicit, bounded, private
+> answer reuse in the standalone Linux CPU process, separate from K/V.
+> **INSTALLED_CPU_ANSWERS_PLAIN_TEXT**: use `nexus-titan --serve-v6 PATH --answer-bytes 8388608`
+> or `TitanSession(..., prefix_reuse=True, answers=AnswerOptions(bytes=8 << 20))`
+> from `nexus_simple.standalone`. Optional creation TTL: `--answer-ttl-ms`.
+> One trusted session, one immutable model. Only a full token and output-limit
+> match in the same namespace can replay. A namespace change clears all state;
+> the name is not authentication. An exact hit returns saved text and IDs,
+> with zero generator calls and no streamed token frames. No disk answer store.
+> Close and reopen without answer settings to revert. Versions 1–5 have no answer cache.
+>
+> S9 adds compact private K/V checkpoints
 > and a read-only integrity check on successful audit. See the
 > [native guide](titan_native/README.md) and [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md).
 > **INSTALLED_CPU_DELTA_PLAIN_TEXT**: choose `nexus-titan --serve-v5 PATH`
@@ -132,7 +143,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.21-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.22-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

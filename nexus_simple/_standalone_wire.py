@@ -1,4 +1,4 @@
-"""Strict, I/O-free v2 and opt-in v3–v5 codecs. No protocol negotiation."""
+"""Strict, I/O-free v2 and opt-in v3–v6 codecs. No protocol negotiation."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import ClassVar, NoReturn
 
+from . import _standalone_answers as saved
 from . import _standalone_checkpoints as raw
 
 MAX_LINE = 1 << 20
@@ -86,6 +87,7 @@ class Snapshot:
     retained_tokens: int = 0
     retained_kv_bytes: int = 0
     checkpoints: raw.CheckpointState | None = None
+    answers: saved.AnswerState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +120,27 @@ class DeltaReady(CheckpointReady):
 
 
 @dataclass(frozen=True, slots=True)
+class AnswerReady(PrefixReady):
+    protocol: ClassVar[str] = saved.PROTOCOL
+    answers: saved.AnswerOptions
+    answer_index_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class RawAnswerReady(CheckpointReady):
+    protocol: ClassVar[str] = saved.PROTOCOL
+    answers: saved.AnswerOptions
+    answer_index_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeltaAnswerReady(DeltaReady):
+    protocol: ClassVar[str] = saved.PROTOCOL
+    answers: saved.AnswerOptions
+    answer_index_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotAudit:
     """A successful v5 integrity check; verified_bytes counts logical state."""
 
@@ -132,7 +155,7 @@ class SnapshotAudit:
 
 @dataclass(frozen=True, slots=True)
 class PrefixPolicy:
-    """Reset or disable retention. Only v4 and v5 can force a snapshot lookup."""
+    """Reset or disable retention. Only a checkpoint owner can force a snapshot lookup."""
 
     reuse: bool = True
     reset: bool = False
@@ -167,10 +190,15 @@ class Generation:
     workspace_bound_bytes: int
     snapshot: Snapshot
     prefix: PrefixUsage | None = None
+    answer_state: str | None = None
+
+    @property
+    def generator_calls(self) -> int:
+        return int(self.answer_state != "hit")
 
     @property
     def generated_tokens(self) -> int:
-        return len(self.token_ids)
+        return 0 if self.answer_state == "hit" else len(self.token_ids)
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +210,7 @@ class Command:
     timeout_ms: int = 0
     stream: bool = False
     prefix: PrefixPolicy | None = None
+    answers: saved.AnswerPolicy | None = None
 
 
 def bounded(value, maximum: int, minimum: int = 1) -> bool:
@@ -210,7 +239,13 @@ def audit(number: int, timeout_ms: int) -> Command:
 
 
 def generation(
-    number: int, prompt: str, steps: int, timeout_ms: int, stream: bool, prefix: PrefixPolicy | None = None
+    number: int,
+    prompt: str,
+    steps: int,
+    timeout_ms: int,
+    stream: bool,
+    prefix: PrefixPolicy | None = None,
+    answers: saved.AnswerPolicy | None = None,
 ) -> Command:
     if not bounded(number, MAX_ID) or not bounded(steps, 256) or not bounded(timeout_ms, MAX_TIME):
         raise ValueError("invalid generation limits")
@@ -218,6 +253,8 @@ def generation(
         raise ValueError("invalid stream flag")
     if prefix is not None and type(prefix) is not PrefixPolicy:
         raise ValueError("invalid prefix policy")
+    if answers is not None and type(answers) is not saved.AnswerPolicy:
+        raise ValueError("invalid answer policy")
     if type(prompt) is not str or not 1 <= len(prompt) <= 65536 or "\0" in prompt:
         raise ValueError("invalid prompt")
     try:
@@ -235,11 +272,12 @@ def generation(
             "stream": stream,
             **({"reuse": prefix.reuse, "reset": prefix.reset} if prefix is not None else {}),
             **({"restore_only": True} if prefix is not None and prefix.restore_only else {}),
+            **({"namespace": answers.namespace, "cache": answers.cache} if answers is not None else {}),
         }
     )
     if len(body) > MAX_LINE + 1:
         raise ValueError("request too large")
-    return Command(number, "generate", body, steps, timeout_ms, stream, prefix)
+    return Command(number, "generate", body, steps, timeout_ms, stream, prefix, answers)
 
 
 def _invalid(*_args) -> NoReturn:
@@ -299,18 +337,23 @@ def _snapshot(r: dict, epoch: int, completed: int, peak: int, protocol: str = PR
         and bounded(r["live_payload_bytes"], 0, 0)
     ):
         raise TitanProtocolError("invalid_snapshot")
-    saved = count = 0
+    retained = count = 0
     journal = None
-    if protocol in (PREFIX_PROTOCOL, raw.PROTOCOL, raw.DELTA):
+    answers = None
+    if protocol in (PREFIX_PROTOCOL, raw.PROTOCOL, raw.DELTA, saved.PROTOCOL):
         count = r["retained_tokens"]
-        saved = r["retained_kv_bytes"]
-        if not bounded(count, 4095, 0) or not bounded(saved, 1 << 30, 0):
+        retained = r["retained_kv_bytes"]
+        if not bounded(count, 4095, 0) or not bounded(retained, 1 << 30, 0):
             raise TitanProtocolError("invalid_retention")
-    if protocol in (raw.PROTOCOL, raw.DELTA):
+    if protocol == saved.PROTOCOL:
+        answers = saved.AnswerState.read(r)
+        if answers is None:
+            raise TitanProtocolError("invalid_answer_state")
+    if protocol in (raw.PROTOCOL, raw.DELTA) or (protocol == saved.PROTOCOL and "snapshots" in r):
         journal = raw.CheckpointState.read(r)
         if journal is None:
             raise TitanProtocolError("invalid_checkpoint_state")
-    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0, count, saved, journal)
+    return Snapshot(epoch, completed, r["peak_payload_bytes"], 0, count, retained, journal, answers)
 
 
 def read_ready(
@@ -318,6 +361,7 @@ def read_ready(
     profile: str,
     session_bytes: int | None = None,
     checkpoints: raw.CheckpointOptions | None = None,
+    answers: saved.AnswerOptions | None = None,
 ) -> Ready:
     r = _read(line)
     if r["event"] == "fatal" and r.keys() == {"event", "reason"}:
@@ -328,6 +372,10 @@ def read_ready(
         if type(checkpoints) is not raw.CheckpointOptions or not active:
             raise TitanProtocolError("invalid_checkpoint_settings")
         keys = keys | raw.READY
+    if answers is not None:
+        if type(answers) is not saved.AnswerOptions or not active:
+            raise TitanProtocolError("invalid_answer_settings")
+        keys = keys | saved.READY
     if not (
         r.keys() == keys
         and r["event"] == "ready"
@@ -346,7 +394,8 @@ def read_ready(
     if session_bytes is None:
         return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
     choice = DeltaReady if checkpoints is not None and checkpoints.codec == "delta" else CheckpointReady
-    initial = _snapshot(r, 0, 0, 1, choice.protocol if checkpoints is not None else PREFIX_PROTOCOL)
+    protocol = choice.protocol if checkpoints is not None else PREFIX_PROTOCOL
+    initial = _snapshot(r, 0, 0, 1, saved.PROTOCOL if answers is not None else protocol)
     if not (
         bounded(session_bytes, 1 << 30)
         and bounded(r["session_bytes"], 1 << 30)
@@ -356,6 +405,17 @@ def read_ready(
         and not initial.retained_kv_bytes
     ):
         raise TitanProtocolError("invalid_prefix_ready")
+    if answers is not None:
+        codec = checkpoints.codec if checkpoints is not None else "none"
+        if not answers.confirmed(r, codec) or initial.answers != saved.AnswerState():
+            raise TitanProtocolError("invalid_answer_ready")
+        base = (profile, r["context"], r["vocabulary"], initial, session_bytes, r["prefix_index_bytes"])
+        if checkpoints is None:
+            return AnswerReady(*base, answers, r["answer_index_bytes"])
+        if not checkpoints.confirmed(r) or initial.checkpoints != raw.CheckpointState():
+            raise TitanProtocolError("invalid_checkpoint_ready")
+        kind = DeltaAnswerReady if codec == "delta" else RawAnswerReady
+        return kind(*base, checkpoints, r["snapshot_index_bytes"], answers, r["answer_index_bytes"])
     if checkpoints is not None:
         if not checkpoints.confirmed(r) or initial.checkpoints != raw.CheckpointState():
             raise TitanProtocolError("invalid_checkpoint_ready")
@@ -405,12 +465,16 @@ class Exchange:
         archived = isinstance(self._ready, CheckpointReady)
         if archived:
             fields = fields | raw.STATE | raw.WORK
+        if protocol == saved.PROTOCOL:
+            fields = fields | saved.STATE | saved.WORK
         if self._cmd.op == "generate" and event == "result" and row.keys() == fields:
             counters = _snapshot(row, state.epoch, state.completed + 1, state.peak_payload_bytes, protocol)
             return self._result(row, counters)
         controls = _BASE | {"id"} | (_COUNTS if active else set())
         if archived:
             controls = controls | raw.STATE
+        if protocol == saved.PROTOCOL:
+            controls = controls | saved.STATE
         if (
             isinstance(self._ready, DeltaReady)
             and event == "audit"
@@ -449,6 +513,10 @@ class Exchange:
                 raise TitanProtocolError("unconfirmed_retention")
             if archived and counters.checkpoints != (raw.CheckpointState() if reset else state.checkpoints):
                 raise TitanProtocolError("unconfirmed_checkpoint_state")
+            if protocol == saved.PROTOCOL and counters.answers != (
+                saved.AnswerState() if reset else state.answers
+            ):
+                raise TitanProtocolError("unconfirmed_answer_state")
             return counters
         raise TitanProtocolError("unexpected_event")
 
@@ -469,23 +537,26 @@ class Exchange:
 
     def _result(self, row: dict, snapshot: Snapshot) -> Generation:
         ids = row["token_ids"]
-        count = row["generated_tokens"]
+        cache = self._ready.protocol == saved.PROTOCOL
+        hit = cache and row["answer_state"] == "hit"
+        generated = row["generated_tokens"]
+        count = len(ids) if type(ids) is list else -1
         n = self._cmd.steps
         budget = 1 << 27
         if isinstance(self._ready, PrefixReady):
             budget = self._ready.session_bytes - self._ready.prefix_index_bytes
         if not (
-            row["generation"] is True
+            row["generation"] is (not hit)
             and bounded(row["input_tokens"], self._ready.context - n)
-            and bounded(count, n, 0)
-            and type(ids) is list
-            and len(ids) == count
+            and bounded(count, n, int(hit))
+            and bounded(generated, n, 0)
+            and generated == (0 if hit else count)
             and all(bounded(token, self._ready.vocabulary - 1, 0) for token in ids)
             and row["finish_reason"] == ("length" if count == n else "stop")
             and type(row["output"]) is str
             and len(row["output"]) <= 256 * count
-            and bounded(row["kv_bytes"], budget)
-            and bounded(row["workspace_bound_bytes"], budget - row["kv_bytes"])
+            and bounded(row["kv_bytes"], 0 if hit else budget, 0 if hit else 1)
+            and bounded(row["workspace_bound_bytes"], 0 if hit else budget - row["kv_bytes"], 0 if hit else 1)
         ):
             raise TitanProtocolError("invalid_result")
         try:
@@ -495,9 +566,25 @@ class Exchange:
         if (
             len(raw) > 256 * count
             or len(self._parts) > count
-            or (self._cmd.stream and b"".join(self._parts) != raw)
+            or (hit and self._parts)
+            or (self._cmd.stream and not hit and b"".join(self._parts) != raw)
         ):
             raise TitanProtocolError("output_mismatch")
+        if cache:
+            previous, current = self._state.answers, snapshot.answers
+            policy = self._cmd.answers
+            if policy is None or previous is None or current is None:
+                raise TitanProtocolError("missing_answer_policy")
+            reuse = self._cmd.prefix is None or self._cmd.prefix.reuse
+            settings = self._ready.answers
+            change = saved.Change(
+                settings.bytes - self._ready.answer_index_bytes,
+                settings.ttl_ms is not None,
+                previous,
+                current,
+            )
+            if not change.valid(row, len(raw), policy.cache and reuse):
+                raise TitanProtocolError("invalid_answer_work")
         return Generation(
             row["output"],
             tuple(ids),
@@ -507,9 +594,28 @@ class Exchange:
             row["workspace_bound_bytes"],
             snapshot,
             self._work(row, snapshot) if isinstance(self._ready, PrefixReady) else None,
+            row.get("answer_state"),
         )
 
     def _work(self, row: dict, snapshot: Snapshot) -> PrefixUsage:
+        if row.get("answer_state") == "hit":
+            prior = self._state
+            journal = isinstance(self._ready, CheckpointReady)
+            numbers = ["reused_tokens", "prompt_tokens_evaluated", "forwarded_tokens"]
+            if journal:
+                numbers.extend(["captured", "skipped"])
+            if not (
+                row["path"] == "answer_cache"
+                and all(bounded(row[k], 0, 0) for k in numbers)
+                and prior.retained_tokens == snapshot.retained_tokens
+                and prior.retained_kv_bytes == snapshot.retained_kv_bytes
+                and prior.checkpoints == snapshot.checkpoints
+                and prior.peak_payload_bytes == snapshot.peak_payload_bytes
+            ):
+                raise TitanProtocolError("invalid_replay")
+            if journal:
+                return CheckpointUsage("answer_cache", 0, 0, 0, 0, 0)
+            return PrefixUsage("answer_cache", 0, 0, 0)
         policy = self._cmd.prefix or PrefixPolicy()
         inputs = row["input_tokens"]
         width, remainder = divmod(row["kv_bytes"], inputs + self._cmd.steps - 1)

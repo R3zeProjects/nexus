@@ -26,6 +26,8 @@ struct Flags final {
     bool reuse=true,reset=false; // v3 and v4
     bool restore_only=false; // v4/v5
     bool audit=false; // strict v5 audit grammar only
+    bool cache=true; // consumed only by an explicit v6 owner
+    std::string space{};
 };
 struct Request final {
     std::string op="generate";
@@ -50,6 +52,8 @@ struct Counters final {
 [[nodiscard]] Result<Request> parse_checkpoints(View line) noexcept;
 /// Explicit v5 only. Allows audit_snapshots with just id and timeout_ms.
 [[nodiscard]] Result<Request> parse_delta(View line) noexcept;
+/// v6 admits a namespace and exact answer reuse. Snapshot options are negotiated at startup.
+[[nodiscard]] Result<Request> parse_answers(View line,bool snapshots,bool delta) noexcept;
 namespace detail {
 [[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
 }
