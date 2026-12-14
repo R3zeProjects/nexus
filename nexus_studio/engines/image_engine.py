@@ -7,11 +7,16 @@ import hashlib
 import io
 import math
 import time
+from threading import RLock
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..config import StudioConfig
 from .asset_store import AssetStore
+
+
+# Heavy sessions are process-wide. Keep selection, eviction and use together.
+_IMAGE_LEASE = RLock()
 
 
 class ImageStudioEngine:
@@ -32,7 +37,7 @@ class ImageStudioEngine:
         self.cfg = cfg
         self.assets = assets
         self.registry = registry
-        self._nexus_instances: Dict[Tuple[str, str, float, float], Any] = {}
+        self._nexus_instances: Dict[Tuple[Path, str, str, Optional[float], Optional[float]], Any] = {}
 
     def _model_dir(self, tool: str) -> str:
         if self.registry is not None:
@@ -63,22 +68,16 @@ class ImageStudioEngine:
         model_dir = model_dir or self.cfg.image_model_dir
         if not model_dir or not Path(model_dir).is_dir():
             return None
+        model_dir = Path(model_dir).expanduser().resolve()
         eff_spec = self._resolve_auto_spec(spec)
-        key = (eff_spec, mode, max_vram_gb, max_ram_gb)
+        key = (model_dir, eff_spec, mode, max_vram_gb, max_ram_gb)
         if key in self._nexus_instances:
             return self._nexus_instances[key]
-        # Single-resident VRAM eviction BEFORE constructing the new pipeline (saves 3.2-6.2 GB VRAM on spec switch)
-        if len(self._nexus_instances) >= 1:
+        if self._nexus_instances:
+            from nexus_image.z_image_backend import release_heavy_zimage_session
+
+            release_heavy_zimage_session()
             self._nexus_instances.clear()
-            try:
-                import gc, torch
-                from nexus_image import z_image_backend as _zib
-                _zib._SESSION_CACHE.clear()
-                gc.collect()
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except Exception:
-                pass
         from nexus_image import NexusImage
 
         kwargs: Dict[str, Any] = {"spec": eff_spec, "mode": mode, "model_dir": model_dir}
@@ -133,7 +132,7 @@ class ImageStudioEngine:
         engine_used = "procedural"
         extra_meta: Dict[str, Any] = {}
 
-        nx = None
+        model_dir = None
         if not use_procedural:
             req_model = self.registry.require("image.generate") if self.registry else None
             if req_model is not None and req_model.backend == "cloud-openai-api":
@@ -141,22 +140,23 @@ class ImageStudioEngine:
                 engine_used = f"cloud:{self.cfg.cloud_image_model}"
             else:
                 model_dir = req_model.path if req_model else self.cfg.image_model_dir
+        if model_dir is not None:
+            with _IMAGE_LEASE:
                 nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
                 if nx is None:
                     raise RuntimeError(f"nexus-image could not open Z-Image-Turbo at {model_dir}")
-        if nx is not None:
-            kwargs: Dict[str, Any] = {
-                "size": (width, height),
-                "seed": seed,
-                "detail_enhance": detail_enhance,
-            }
-            if steps:
-                kwargs["steps"] = int(steps)
-            if grade and grade != "none":
-                kwargs["grade"] = grade
-            if ref_paths:
-                kwargs["refs"] = ref_paths
-            res = nx.draw(prompt, str(out_path), **kwargs)
+                kwargs: Dict[str, Any] = {
+                    "size": (width, height),
+                    "seed": seed,
+                    "detail_enhance": detail_enhance,
+                }
+                if steps:
+                    kwargs["steps"] = int(steps)
+                if grade and grade != "none":
+                    kwargs["grade"] = grade
+                if ref_paths:
+                    kwargs["refs"] = ref_paths
+                res = nx.draw(prompt, str(out_path), **kwargs)
             engine_used = f"nexus-image:{spec}"
             if isinstance(res, dict):
                 extra_meta = {
@@ -216,11 +216,8 @@ class ImageStudioEngine:
         mask_leakage = 0.0
 
         # A text prompt means a neural edit -> requires Z-Image-Turbo via nexus-image
-        nx = None
         if prompt:
             model_dir = self._model_dir("image.inpaint")
-            nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
-        if nx is not None and prompt:
             kwargs: Dict[str, Any] = {"mode": mode}
             if area and len(area) == 4:
                 kwargs["area"] = tuple(float(x) for x in area)
@@ -231,7 +228,11 @@ class ImageStudioEngine:
                 painted = Image.open(io.BytesIO(base64.b64decode(mask_b64.split(",", 1)[1]))).convert("RGBA")
                 painted.getchannel("A").point(lambda a: 255 if a > 20 else 0).save(mask_path)  # white = edit
                 kwargs["mask"] = str(mask_path)
-            nx.edit(str(src_path), prompt, str(out_path), **kwargs)
+            with _IMAGE_LEASE:
+                nx = self._get_nexus_image(spec, mode, max_vram, max_ram, model_dir)
+                if nx is None:
+                    raise RuntimeError(f"nexus-image could not open Z-Image-Turbo at {model_dir}")
+                nx.edit(str(src_path), prompt, str(out_path), **kwargs)
             engine_used = f"nexus-image-edit:{spec}"
             if filters and out_path.exists():
                 self._apply_pil_edits(out_path, out_path, filters, "", "")

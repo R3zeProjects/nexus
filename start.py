@@ -11,6 +11,7 @@ from pathlib import Path
 
 from nexus_simple import EngineError, NativeConfig, NexusSession
 from nexus_simple.cpu_isa import SUPPORTED_BUILD_ISAS, cmake_flags_for_isa
+from nexus_simple.native_engine import check_strict_ready, strict_cpu_plan
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_BUILD = ROOT / "build-flow"
@@ -149,12 +150,7 @@ def make_config(args):
 
 
 def inspect(cfg):
-    plan = cfg.diagnose()
-    if not (plan.get("backend") == "CPU" and plan.get("weight_only") == "fused"
-            and plan.get("activation_policy") == "f32_weight_dot"
-            and plan.get("k_cache") == plan.get("v_cache") == "f32" and plan.get("repack") is False):
-        raise EngineError("unexpected_precision_or_device")
-    return plan
+    return strict_cpu_plan(cfg)
 
 
 def run_prompt(session, args, prompt, flow, report=True):
@@ -311,13 +307,9 @@ def main():
             raise EngineError("wrong_decode_policy")
         if h.get("dense_policy", "legacy") != cfg.dense_policy:
             raise EngineError("wrong_dense_policy")
-        if h.get("dense_window_mib", 0) != cfg.dense_window_mib:
-            raise EngineError("wrong_dense_view_limit")
         if h.get("residual_mode", "baseline") != cfg.residual:
             raise EngineError("wrong_residual_mode")
-        if not (h.get("flow_protocol") == 2 and h["weight_only"] == "fused" and not h["repack"]
-                and h["backend"] == "CPU" and h["requested_k_cache"] == h["requested_v_cache"] == "f32"):
-            raise EngineError("wrong_worker_or_precision")
+        check_strict_ready(h, cfg, plan)
         if args.cmd == "verify":
             verify(session, args)
         elif args.cmd == "chat":

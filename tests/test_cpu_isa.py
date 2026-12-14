@@ -116,11 +116,13 @@ def test_cmake_flags_for_isa():
     favx = cmake_flags_for_isa("avx")
     assert "-DGGML_AVX=ON" in favx
     assert "-DGGML_AVX2=OFF" in favx
+    assert "-DGGML_BMI2=OFF" in favx
 
     fsse = cmake_flags_for_isa("sse42")
     assert "-DGGML_SSE42=ON" in fsse
     assert "-DGGML_AVX=OFF" in fsse
     assert "-DGGML_AVX2=OFF" in fsse
+    assert "-DGGML_BMI2=OFF" in fsse
 
 
 def test_detect_cpu_capabilities_override_and_live():
@@ -255,3 +257,78 @@ def test_download_engine_linux_selects_elf_asset(tmp_path: Path, monkeypatch):
     assert meta["selected_tier"] == "avx2"
     assert meta["sha256_verified"] is True
     assert dest.read_bytes() == payload
+
+
+@pytest.mark.parametrize("problem", ["missing", "empty", "wrong_name", "malformed", "conflict", "mismatch"])
+def test_failed_checksum_never_probes_or_replaces(tmp_path, monkeypatch, problem):
+    binary = b"unit test data"
+    sha = hashlib.sha256(binary).hexdigest()
+    filename = "nexus-engine-linux-x86_64-sse42"
+    dest = tmp_path / "nexus-engine"
+    dest.write_bytes(b"previous")
+    sidecar = dest.with_suffix(".isa.json")
+    sidecar.write_bytes(b"previous metadata")
+    monkeypatch.setattr(
+        "nexus_simple.cpu_isa.detect_cpu_capabilities", lambda: CpuCapabilities("x86_64", "linux")
+    )
+
+    def fixture(url, timeout):
+        if not url.endswith("SHA256SUMS.txt"):
+            assert problem == "mismatch"
+            return io.BytesIO(binary)
+        if problem == "missing":
+            raise urllib.error.URLError("fixture unavailable")
+        sums = {
+            "empty": "",
+            "wrong_name": f"{sha}  other",
+            "malformed": f"short  {filename}",
+            "conflict": f"{sha}  {filename}\n{'0' * 64}  {filename}",
+            "mismatch": f"{'0' * 64}  {filename}",
+        }
+        return io.BytesIO(sums[problem].encode())
+
+    with pytest.raises(RuntimeError, match="SHA256"):
+        download_engine_for_host(dest, opener=fixture, smoke_runner=lambda _: pytest.fail("unexpected probe"))
+    assert dest.read_bytes() == b"previous" and sidecar.read_bytes() == b"previous metadata"
+    assert set(tmp_path.iterdir()) == {dest, sidecar}
+
+
+@pytest.mark.parametrize("failure", ["probe", "metadata", "executable"])
+def test_install_failure_keeps_previous_pair(tmp_path, monkeypatch, failure):
+    dest = tmp_path / "nexus-engine"
+    dest.write_bytes(b"old")
+    sidecar = dest.with_suffix(".isa.json")
+    sidecar.write_bytes(b"metadata")
+    data = b"test fixture"
+    manifest = f"{hashlib.sha256(data).hexdigest()}  nexus-engine-linux-x86_64-sse42\n"
+    monkeypatch.setattr(
+        "nexus_simple.cpu_isa.detect_cpu_capabilities", lambda: CpuCapabilities("x86_64", "linux")
+    )
+    real_replace = Path.replace
+
+    def replace(src, target):
+        if (failure == "executable" and target == dest) or (
+            failure == "metadata" and src.name == "new.isa.json"
+        ):
+            raise OSError("test I/O failure")
+        return real_replace(src, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    with pytest.raises((OSError, RuntimeError)):
+        download_engine_for_host(
+            dest,
+            opener=lambda url, timeout: io.BytesIO(manifest.encode() if url.endswith(".txt") else data),
+            smoke_runner=lambda _: (failure != "probe", "test"),
+        )
+    assert dest.read_bytes() == b"old" and sidecar.read_bytes() == b"metadata"
+    assert set(tmp_path.iterdir()) == {dest, sidecar}
+
+
+def test_no_probe_when_verification_disabled(tmp_path):
+    with pytest.raises(RuntimeError, match="without checksum"):
+        download_engine_for_host(
+            tmp_path / "example",
+            verify_sha256=False,
+            opener=lambda *a, **k: pytest.fail("not needed"),
+            smoke_runner=lambda _: pytest.fail("unexpected probe"),
+        )

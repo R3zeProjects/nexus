@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (e.g. v0.7.3)"
+        description: "Release tag to build & publish (e.g. v0.7.4)"
         required: true
         type: string
 
@@ -15,6 +15,24 @@ permissions:
   contents: write
 
 jobs:
+  cli-contracts:
+    name: installed-cli-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install non-editable package and test dependencies
+        run: python -m pip install ".[native,image,studio]" pytest
+      - name: Installed entry points and offline API contracts
+        run: python -I scripts/release_smoke.py --contracts
+
   build-linux:
     name: build-linux-${{ matrix.isa }}
     runs-on: ubuntu-22.04
@@ -24,6 +42,8 @@ jobs:
         isa: [avx512, avx2, avx, sse42]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -33,25 +53,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake ninja-build build-essential
       - name: build nexus-engine (${{ matrix.isa }})
         run: |
-          EXTRA=""
-          if [[ "${{ matrix.isa }}" == "avx512" ]]; then
-            EXTRA="--skip-tests"
-          fi
-          PYTHONPATH=. python3 start.py build \
-            --isa "${{ matrix.isa }}" \
-            --build-dir "build-${{ matrix.isa }}" \
-            --jobs "$(nproc)" \
-            ${EXTRA}
+          python3 start.py build --isa "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --jobs "$(nproc)" --skip-tests
           mkdir -p release-assets
           cp "build-${{ matrix.isa }}/bin/nexus-engine" "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}"
           chmod +x "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}"
-          if [[ "${{ matrix.isa }}" != "avx512" ]]; then
-            "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}" --list-devices
-          fi
+      - name: Install wheel and check the artifact on compatible CPUs
+        run: |
+          python3 -m pip install .
+          python3 -I scripts/release_smoke.py --tier "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --engine "release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}"
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.isa }}
-          path: release-assets/nexus-engine-linux-x86_64-${{ matrix.isa }}
+          path: release-assets/*
+          if-no-files-found: error
 
   build-windows:
     name: build-windows-${{ matrix.isa }}
@@ -62,6 +76,8 @@ jobs:
         isa: [avx512, avx2, avx, sse42]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -71,26 +87,30 @@ jobs:
       - name: build nexus-engine (${{ matrix.isa }})
         shell: pwsh
         run: |
-          $env:PYTHONPATH = "."
-          $extra = @()
-          if ("${{ matrix.isa }}" -eq "avx512") { $extra = @("--skip-tests") }
-          python start.py build --isa "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --jobs 4 @extra
+          python start.py build --isa "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --jobs 4 --skip-tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Copy-Item "build-${{ matrix.isa }}\bin\nexus-engine.exe" "release-assets\nexus-engine-win64-${{ matrix.isa }}.exe" -Force
-          if ("${{ matrix.isa }}" -ne "avx512") {
-            & "release-assets\nexus-engine-win64-${{ matrix.isa }}.exe" --list-devices
-          }
+          Copy-Item "build-${{ matrix.isa }}/bin/nexus-engine.exe" "release-assets/nexus-engine-win64-${{ matrix.isa }}.exe" -Force
+      - name: Install wheel and check the artifact on compatible CPUs
+        shell: pwsh
+        run: |
+          python -m pip install .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I scripts/release_smoke.py --tier "${{ matrix.isa }}" --build-dir "build-${{ matrix.isa }}" --engine "release-assets/nexus-engine-win64-${{ matrix.isa }}.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.isa }}
-          path: release-assets/nexus-engine-win64-${{ matrix.isa }}.exe
+          path: release-assets/*
+          if-no-files-found: error
 
   publish-release:
     name: publish-release
     runs-on: ubuntu-22.04
-    needs: [build-linux, build-windows]
+    needs: [cli-contracts, build-linux, build-windows]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/download-artifact@v8
         with:
           path: downloaded-assets
@@ -107,6 +127,7 @@ jobs:
           root = Path("downloaded-assets")
           tiers = ["avx512", "avx2", "avx", "sse42"]
           sum_lines = []
+          gate_lines = []
           manifest = {"version": tag, "priority_order": tiers, "windows": {}, "linux": {}}
 
           for os_key, pattern in (
@@ -119,12 +140,22 @@ jobs:
                   if not fpath.is_file():
                       raise SystemExit(f"Missing expected release asset: {fname}")
                   sha = hashlib.sha256(fpath.read_bytes()).hexdigest()
+                  report_path = root / (fname + ".gate.json")
+                  report = json.loads(report_path.read_text(encoding="utf-8"))
+                  if (report.get("sha256"), report.get("tier"), report.get("asset")) != (sha, tier, fname):
+                      raise SystemExit(f"Gate/asset mismatch: {fname}")
+                  runtime = report.get("runtime")
+                  if runtime != "ctest+devices+synthetic-decode" and not (tier == "avx512" and runtime == "build-only"):
+                      raise SystemExit(f"Missing runtime checks: {fname}")
+                  gate_lines.append(f"- {fname}: {runtime}")
+                  report_path.unlink()  # merged below into isa-manifest.json
                   sum_lines.append(f"{sha}  {fname}")
                   manifest[os_key][tier] = {
                       "asset": fname,
                       "size_bytes": fpath.stat().st_size,
                       "sha256": sha,
                       "arch": "x86_64",
+                      "runtime": runtime,
                   }
 
           (root / "SHA256SUMS.txt").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
@@ -137,18 +168,21 @@ jobs:
               "(**4 Linux x86_64 + 4 Windows x64**: `AVX-512`, `AVX2`, `AVX`, `SSE4.2`) with "
               "automatic host CPU ISA detection, SHA256 verification, and hardware `--list-devices` fallback.",
               "",
+              "## CPU validation (synthetic decode is a functional check, not a speed test)",
+              *gate_lines,
+              "",
               "## Quick Install",
               "",
-              "**Windows (PowerShell):**",
+              "**Windows (Double-click `Install-Nexus.bat` or PowerShell):**",
               "```powershell",
-              "git clone https://github.com/R3zeProjects/nexus.git",
+              f"git clone --branch {tag} --single-branch https://github.com/R3zeProjects/nexus.git",
               "cd nexus",
-              ".\\install.ps1",
+              ".\\Install-Nexus.bat   # or: .\\install.ps1",
               "```",
               "",
               "**Linux (Ubuntu / Debian / Fedora / Arch):**",
               "```bash",
-              "git clone https://github.com/R3zeProjects/nexus.git",
+              f"git clone --branch {tag} --single-branch https://github.com/R3zeProjects/nexus.git",
               "cd nexus",
               "chmod +x install.sh",
               "./install.sh",

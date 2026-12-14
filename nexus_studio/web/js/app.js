@@ -231,6 +231,7 @@ window.NexusApp = (() => {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let acc = "";
+    let terminal = false;
     let buf = "";
     targetEl.textContent = "";
     while (true) {
@@ -243,12 +244,21 @@ window.NexusApp = (() => {
         if (!p.startsWith("data:")) continue;
         try {
           const ev = JSON.parse(p.slice(5).trim());
+          if (ev.type === "interrupted" || ev.type === "error") {
+            targetEl.textContent = (acc ? acc + "\n\n" : "") + ev.content;
+            return null;
+          }
+          if (ev.type === "done") terminal = true;
           if (ev.type === "delta" || ev.type === "model_required") {
             acc += ev.content;
             targetEl.textContent = acc;
           }
         } catch {}
       }
+    }
+    if (!terminal) {
+      targetEl.textContent = (acc ? acc + "\n\n" : "") + "Stream closed. Check the thread before retrying.";
+      return null;
     }
     return acc;
   }

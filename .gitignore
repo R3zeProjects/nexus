@@ -7,6 +7,10 @@ build/
 build-flow/
 bin/
 .venv*/
+Start-Nexus-Studio.bat
+Nexus-Doctor.bat
+start-nexus-studio.sh
+nexus-doctor.sh
 *.db-wal
 *.db-shm
 .nexus_memory*/

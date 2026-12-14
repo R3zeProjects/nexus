@@ -181,7 +181,7 @@ def _cmd_download_engine(args: argparse.Namespace) -> int:
             verify_sha256=not args.no_verify,
             smoke_test=not args.no_smoke,
         )
-    except RuntimeError as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     if args.json:
@@ -194,7 +194,17 @@ def _cmd_download_engine(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_draw(args: argparse.Namespace) -> int:
+def _parse_region(value: str) -> tuple[float, float, float, float]:
+    try:
+        left, top, right, bottom = map(float, value.split(","))
+        if 0 <= left < right <= 1 and 0 <= top < bottom <= 1:
+            return left, top, right, bottom
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected left,top,right,bottom in [0,1] with positive area")
+
+
+def _cmd_image(args: argparse.Namespace) -> int:
     try:
         nexus_image = importlib.import_module("nexus_image")
     except ImportError as exc:
@@ -202,77 +212,77 @@ def _cmd_draw(args: argparse.Namespace) -> int:
             f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr
         )
         return 1
-
-    kwargs: dict[str, Any] = {
-        "width": args.width,
-        "height": args.height,
-        "profile": args.profile,
-    }
+    out = Path(args.out).expanduser()
+    kwargs = {"profile": args.profile, "output": out}
     if args.seed is not None:
         kwargs["seed"] = args.seed
     if args.model_dir:
         kwargs["model_dir"] = args.model_dir
-    if args.steps is not None:
-        kwargs["steps"] = args.steps
 
-    res = nexus_image.draw(args.prompt, **kwargs)
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    res.image.save(out)
-    print(f"Saved {out} ({res.image.width}x{res.image.height}, profile={args.profile})")
-    return 0
-
-
-def _cmd_edit(args: argparse.Namespace) -> int:
-    try:
-        nexus_image = importlib.import_module("nexus_image")
-    except ImportError as exc:
-        print(
-            f"nexus_image is not available: {exc}\nInstall extras: pip install -e '.[image]'", file=sys.stderr
-        )
-        return 1
-
-    kwargs: dict[str, Any] = {
-        "profile": args.profile,
-        "strength": args.strength,
-    }
-    if args.seed is not None:
-        kwargs["seed"] = args.seed
-    if args.model_dir:
-        kwargs["model_dir"] = args.model_dir
-    if args.region:
-        kwargs["region"] = args.region
-
-    res = nexus_image.edit(args.image, args.prompt, **kwargs)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    res.image.save(out)
-    print(f"Saved edited image to {out} ({res.image.width}x{res.image.height})")
+    if args.command == "draw":
+        if min(args.width, args.height) <= 0 or (args.steps is not None and args.steps < 1):
+            raise ValueError("width, height and steps must be positive")
+        result = nexus_image.draw(args.prompt, size=(args.width, args.height), steps=args.steps, **kwargs)
+    else:
+        if not 0 <= args.strength <= 1:
+            raise ValueError("--strength must be between 0 and 1")
+        result = nexus_image.edit(args.image, args.prompt, area=args.region, strength=args.strength, **kwargs)
+    if not isinstance(result, dict) or not out.is_file() or not out.stat().st_size:
+        raise RuntimeError(f"no image written to {out}")
+    print(f"Saved {out} (profile={result.get('profile', args.profile)})")
     return 0
 
 
 def _cmd_native_chat(args: argparse.Namespace) -> int:
-    from .native_engine import NativeConfig, NexusSession
+    from dataclasses import replace
 
-    eng = Path(args.engine) if args.engine else _find_engine_binary()
+    from .native_engine import NativeConfig, NexusSession, check_strict_ready, strict_cpu_plan
+
+    eng = Path(args.engine).expanduser() if args.engine else _find_engine_binary()
     if eng is None or not eng.is_file():
-        print(
-            "nexus-engine binary not found. Run .\\install.ps1 to download v0.7.1 prebuilt binary "
-            "or `python start.py build` to compile from source.",
-            file=sys.stderr,
-        )
-        return 1
+        raise ValueError("nexus-engine not found. Use nexus download-engine or python start.py build")
+    model = Path(args.model).expanduser()
+    if not model.is_file():
+        raise ValueError(f"GGUF file not found: {model}")
+    if not 0 <= args.window_mib <= 1048576 or args.max_tokens < 1:
+        raise ValueError("need --window-mib 0..1048576 and a positive --max-tokens")
 
+    # Probe without a window: a dense GGUF would reject an expert window
+    # before it could report its architecture. Do not infer this from filenames.
     cfg = NativeConfig.for_model(
-        str(eng),
-        args.model,
-        expert_window_mib=args.window_mib,
+        eng,
+        model,
+        weight_only="fused",
+        map_policy="demand",
+        kv_pages="demand",
         batch=16,
         ubatch=16,
+        answers_mib=0,
+        reuse=False,
+        telemetry=False,
+    )
+    plan = strict_cpu_plan(cfg)
+    metadata = plan.get("metadata") or {}
+    if metadata.get("payload_complete") is not True:
+        raise ValueError("incomplete_gguf_payload")
+    if args.max_tokens >= plan.get("context", cfg.context):
+        raise ValueError("--max-tokens must be below the selected context size")
+    experts = metadata.get("expert_count")
+    if type(experts) is not int or experts < 0:
+        raise ValueError("invalid or missing GGUF expert count")
+    cfg = replace(
+        cfg,
+        weight_only=plan["weight_only"],
+        expert_window_mib=args.window_mib if experts else 0,
+        dense_window_mib=0 if experts else args.window_mib,
     )
     with NexusSession(cfg) as sess:
-        row = sess.generate(args.prompt, chat=True, max_tokens=args.max_tokens)
-        print(row.get("text", ""))
+        check_strict_ready(sess.start(), cfg, plan)
+        row = sess.generate(args.prompt, chat=True, max_tokens=args.max_tokens, cache=False, reuse=False)
+    if not isinstance(row.get("output"), str) or not row["output"].strip():
+        raise RuntimeError("no text returned by the native worker")
+    print(row["output"])
     return 0
 
 
@@ -302,7 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--dest", default=None, help="Destination executable path (default: ./bin/nexus-engine.exe)"
     )
     p_dl.add_argument("--repo", default=DEFAULT_RELEASE_REPO, help="GitHub repo slug")
-    p_dl.add_argument("--no-verify", action="store_true", help="Skip SHA256 verification")
+    p_dl.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Download only with explicit --no-smoke; never probe unverified binaries",
+    )
     p_dl.add_argument("--no-smoke", action="store_true", help="Skip --list-devices hardware smoke test")
     p_dl.add_argument("--json", action="store_true", help="Print installation metadata as JSON")
 
@@ -324,7 +338,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument("image", help="Source image path")
     p_edit.add_argument("prompt", help="Edit instruction prompt")
     p_edit.add_argument("-o", "--out", default="nexus_edited.png", help="Output PNG path")
-    p_edit.add_argument("--region", default=None, help="Optional region box or target hint")
+    p_edit.add_argument("--region", type=_parse_region, help="Normalized left,top,right,bottom (0..1)")
     p_edit.add_argument("--strength", type=float, default=0.65, help="Denoising edit strength (0..1)")
     p_edit.add_argument("--profile", default="eco", help="Resource profile")
     p_edit.add_argument("--seed", type=int, default=None, help="Deterministic seed")
@@ -334,7 +348,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_nchat.add_argument("--model", required=True, help="Path to local .gguf model")
     p_nchat.add_argument("prompt", help="Prompt text")
     p_nchat.add_argument("--engine", default=None, help="Explicit path to nexus-engine executable")
-    p_nchat.add_argument("--window-mib", type=int, default=1536, help="Expert/dense window size in MiB")
+    p_nchat.add_argument(
+        "--window-mib",
+        type=int,
+        default=1536,
+        help="Mapped expert (MoE) or dense window, MiB. 0 disables it. Not total RAM.",
+    )
     p_nchat.add_argument("--max-tokens", type=int, default=256, help="Maximum tokens to generate")
 
     sub.add_parser("chat", add_help=False, help="Memory-augmented chat via nexus-simple CLI")
@@ -380,12 +399,14 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_doctor(args)
     if args.command == "download-engine":
         return _cmd_download_engine(args)
-    if args.command == "draw":
-        return _cmd_draw(args)
-    if args.command == "edit":
-        return _cmd_edit(args)
-    if args.command == "native":
-        return _cmd_native_chat(args)
+    try:
+        if args.command in ("draw", "edit"):
+            return _cmd_image(args)
+        if args.command == "native":
+            return _cmd_native_chat(args)
+    except (OSError, RuntimeError, ValueError, ImportError) as exc:
+        print(f"nexus {args.command}: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

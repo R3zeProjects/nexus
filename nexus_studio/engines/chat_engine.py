@@ -59,6 +59,8 @@ class ChatEngine:
                     on_token=lambda d: q.put({"type": "delta", "content": d}),
                     on_think=lambda d: q.put({"type": "think", "content": d}),
                 )
+                if reply.finish_reason in ("interrupted", "error", "cancelled", "canceled", "length"):
+                    raise RuntimeError("incomplete local generation")
                 result["stats"] = {
                     "prompt_tokens": reply.prompt_tokens,
                     "completion_tokens": reply.completion_tokens,
@@ -71,14 +73,12 @@ class ChatEngine:
                 q.put(None)
 
         threading.Thread(target=run, daemon=True).start()
-        got_any = False
         while True:
             ev = q.get()
             if ev is None:
                 break
-            got_any = got_any or ev["type"] == "delta"
             yield ev
-        if "error" in result and not got_any:
+        if "error" in result:
             raise result["error"]
         if "stats" in result:
             yield {"type": "stats", **result["stats"]}
@@ -230,12 +230,13 @@ class ChatEngine:
             try:
                 ctx = mem.ask_context_dynamic(user_message)
                 if isinstance(ctx, dict):
-                    mem_ctx = str(ctx.get("context", "") or "")
-                elif isinstance(ctx, str):
+                    ctx = ctx.get("context")
+                if isinstance(ctx, str):
                     mem_ctx = ctx
                 else:
                     mem_ctx = str(
-                        getattr(ctx, "context_text", None)
+                        getattr(ctx, "prompt_context", None)
+                        or getattr(ctx, "context_text", None)
                         or getattr(ctx, "rendered_context", None)
                         or getattr(ctx, "context", None)
                         or ""
@@ -271,37 +272,34 @@ class ChatEngine:
             and not self.registry.llm_server_status().get("online")
             and self.registry.cloud_ready("llm")
         )
-        if use_cloud:
-            backend_used = "cloud-openai"
+        status = {"online": True} if use_cloud or not self.registry else self.registry.llm_server_status()
+        if not status.get("online"):
+            used_fallback = True
+            backend_used = "none"
+            msg = self._offline_helper(user_message, mem_ctx, status.get("error", "offline"))
+            full_reply.append(msg)
+            yield {"type": "model_required", "kind": "llm", "content": msg}
+        else:
+            backend_used = "cloud-openai" if use_cloud else "nexus-simple"
+            stream = self._stream_cloud if use_cloud else self._stream_nexus_simple
             try:
-                for ev in self._stream_cloud(sys_text, history, user_message, temperature, max_tokens):
+                for ev in stream(sys_text, history, user_message, temperature, max_tokens):
                     if ev["type"] == "delta":
                         full_reply.append(ev["content"])
                     yield ev
-            except Exception as exc:
-                used_fallback = True
-                fallback_msg = self._offline_helper(user_message, mem_ctx, f"Cloud error: {exc}")
-                full_reply.append(fallback_msg)
-                yield {"type": "delta", "content": fallback_msg}
-        else:
-            status = self.registry.llm_server_status() if self.registry else {"online": True}
-            if not status.get("online"):
-                used_fallback = True
-                backend_used = "none"
-                msg = self._offline_helper(user_message, mem_ctx, status.get("error", "offline"))
-                full_reply.append(msg)
-                yield {"type": "model_required", "kind": "llm", "content": msg}
-            else:
-                try:
-                    for ev in self._stream_nexus_simple(sys_text, history, user_message, temperature, max_tokens):
-                        if ev["type"] == "delta":
-                            full_reply.append(ev["content"])
-                        yield ev
-                except Exception as exc:
-                    used_fallback = True
-                    fallback_msg = self._offline_helper(user_message, mem_ctx, str(exc))
-                    full_reply.append(fallback_msg)
-                    yield {"type": "delta", "content": fallback_msg}
+                if not "".join(full_reply).strip():
+                    raise RuntimeError("empty response")
+            except Exception:
+                # The UI may show a partial answer, but neither a saved turn
+                # nor the retrieval store should ever treat it as complete.
+                yield {
+                    "type": "interrupted" if full_reply else "error",
+                    "content": "Response interrupted. Please retry." if full_reply else "No response. Check the model and retry.",
+                    "backend": backend_used,
+                    "thread_id": thread["id"],
+                    "saved": False,
+                }
+                return
 
         assistant_text = "".join(full_reply)
         thread["messages"].append(
@@ -355,6 +353,7 @@ class ChatEngine:
                 "Authorization": f"Bearer {self.cfg.cloud_api_key}",
             },
         )
+        finished = False
         with urllib.request.urlopen(req, timeout=120) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="ignore").strip()
@@ -362,14 +361,23 @@ class ChatEngine:
                     continue
                 chunk_str = line[5:].strip()
                 if chunk_str == "[DONE]":
+                    finished = True
                     break
-                try:
-                    chunk = json.loads(chunk_str)
-                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
-                    if delta:
-                        yield {"type": "delta", "content": delta}
-                except Exception:
+                chunk = json.loads(chunk_str)
+                if chunk.get("error"):
+                    raise RuntimeError("cloud stream error")
+                choices = chunk.get("choices") or []
+                if not choices:  # provider usage record
                     continue
+                reason = choices[0].get("finish_reason")
+                if reason in ("interrupted", "error", "cancelled", "canceled", "length"):
+                    raise RuntimeError("incomplete cloud generation")
+                finished = finished or bool(reason)
+                delta = (choices[0].get("delta") or {}).get("content")
+                if delta:
+                    yield {"type": "delta", "content": delta}
+        if not finished:
+            raise RuntimeError("cloud stream closed without a terminal event")
 
     def _offline_helper(self, prompt: str, mem_ctx: str, err: str) -> str:
         lines = [

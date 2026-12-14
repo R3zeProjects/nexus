@@ -12,7 +12,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -118,9 +120,9 @@ def _probe_windows_flags() -> dict[str, bool]:
     flags["fma"] = flags["avx2"]
     flags["f16c"] = flags["avx2"]
     flags["avx512f"] = bool(check(_WIN_PF_AVX512F))
-    # Note: MSVC /arch:AVX512 emits F+CD+BW+DQ+VL; smoke-testing the downloaded binary
-    # guarantees automatic fallback to avx2 on older AVX-512F-only silicon.
-    flags["avx512_full"] = flags["avx512f"] and flags["avx2"]
+    # IsProcessorFeaturePresent exposes AVX-512F, not every MSVC subset.
+    # Stay conservative in auto mode: enumeration is not a SIMD kernel test.
+    flags["avx512_full"] = False
     return flags
 
 
@@ -276,6 +278,7 @@ def cmake_flags_for_isa(isa: str = "auto") -> list[str]:
 
     base_off = [
         "-DGGML_NATIVE=OFF",
+        "-DGGML_BMI2=OFF",
         "-DGGML_AVX512=OFF",
         "-DGGML_AVX512_VBMI=OFF",
         "-DGGML_AVX512_VNNI=OFF",
@@ -289,6 +292,7 @@ def cmake_flags_for_isa(isa: str = "auto") -> list[str]:
     if target == "avx512":
         return [
             "-DGGML_NATIVE=OFF",
+            "-DGGML_BMI2=ON",
             "-DGGML_SSE42=ON",
             "-DGGML_AVX=ON",
             "-DGGML_FMA=ON",
@@ -302,6 +306,7 @@ def cmake_flags_for_isa(isa: str = "auto") -> list[str]:
     if target == "avx2":
         return [
             "-DGGML_NATIVE=OFF",
+            "-DGGML_BMI2=ON",
             "-DGGML_SSE42=ON",
             "-DGGML_AVX=ON",
             "-DGGML_FMA=ON",
@@ -312,6 +317,7 @@ def cmake_flags_for_isa(isa: str = "auto") -> list[str]:
     if target == "avx":
         return [
             "-DGGML_NATIVE=OFF",
+            "-DGGML_BMI2=OFF",
             "-DGGML_SSE42=ON",
             "-DGGML_AVX=ON",
             "-DGGML_FMA=OFF",
@@ -384,6 +390,8 @@ def parse_sha256sums(text: str) -> dict[str, str]:
         if len(parts) >= 2:
             digest = parts[0].lower()
             fname = parts[-1].lstrip("*")
+            if fname in mapping and mapping[fname] != digest:
+                raise ValueError(f"Conflicting checksums for {fname}")
             mapping[fname] = digest
     return mapping
 
@@ -397,7 +405,7 @@ def sha256_file(path: Path) -> str:
 
 
 def smoke_test_engine(binary: Path, timeout_s: float = 15.0) -> tuple[bool, str]:
-    """Run `nexus-engine --list-devices` to verify the CPU executes every instruction cleanly."""
+    """Probe startup and device discovery only; this does not execute inference kernels."""
     try:
         proc = subprocess.run(
             [str(binary), "--list-devices"],
@@ -416,10 +424,40 @@ def smoke_test_engine(binary: Path, timeout_s: float = 15.0) -> tuple[bool, str]
     return True, out
 
 
+def _install_verified_pair(candidate: Path, dest: Path, metadata: dict[str, Any]) -> None:
+    """Stage both files on the destination filesystem. Replace the executable last.
+
+    A failed write or rename must leave the installed executable untouched. This
+    restores the old sidecar on normal I/O errors; it is not a two-file crash
+    transaction, nor a lock for simultaneous installers.
+    """
+    sidecar = dest.with_suffix(".isa.json")
+    if sidecar == dest:
+        raise ValueError("destination must be an executable, not the ISA metadata file")
+    staged = candidate.parent / "new.isa.json"
+    backup = candidate.parent / "previous.isa.json"
+    staged.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+    previous = sidecar.is_file()
+    if previous:
+        sidecar.replace(backup)
+    try:
+        staged.replace(sidecar)
+        try:
+            candidate.replace(dest)
+        except OSError:
+            if not previous:
+                sidecar.unlink(missing_ok=True)
+            raise
+    except OSError:
+        if previous:
+            backup.replace(sidecar)
+        raise
+
+
 def download_engine_for_host(
     dest: Path,
     *,
-    version: str = "v0.7.3",
+    version: str = "v0.7.4",
     isa: str = "auto",
     repo: str = DEFAULT_RELEASE_REPO,
     verify_sha256: bool = True,
@@ -443,17 +481,20 @@ def download_engine_for_host(
     run_smoke = smoke_runner or smoke_test_engine
     base_url = f"https://github.com/{repo}/releases/download/{version}"
 
+    if smoke_test and not verify_sha256:
+        raise RuntimeError("Cannot run a smoke test without checksum verification")
     sums: dict[str, str] = {}
     if verify_sha256:
         try:
             with fetch(f"{base_url}/SHA256SUMS.txt", timeout=30) as resp:
-                sums = parse_sha256sums(resp.read().decode("utf-8", errors="replace"))
-        except (urllib.error.URLError, OSError, TimeoutError):
-            sums = {}
+                sums = parse_sha256sums(resp.read().decode("utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("Cannot read SHA256SUMS.txt; installation cancelled") from exc
+        if not sums:
+            raise RuntimeError("Empty SHA256SUMS.txt; installation cancelled")
 
-    dest = Path(dest)
+    dest = Path(dest).expanduser().absolute()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = dest.with_suffix(dest.suffix + ".download")
     attempts: list[dict[str, Any]] = []
 
     for tier in candidates:
@@ -461,56 +502,50 @@ def download_engine_for_host(
         if not asset:
             attempts.append({"tier": tier, "status": "no_prebuilt_asset_for_os"})
             continue
-        url = f"{base_url}/{asset}"
-        try:
-            with fetch(url, timeout=120) as resp:
-                data = resp.read()
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            attempts.append({"tier": tier, "asset": asset, "status": "download_failed", "error": str(exc)})
-            continue
-
-        tmp_path.write_bytes(data)
-        if os.name != "nt":
-            tmp_path.chmod(0o755)
-        actual_sha = sha256_file(tmp_path)
-        expected_sha = sums.get(asset)
-        if verify_sha256 and expected_sha and actual_sha != expected_sha:
-            tmp_path.unlink(missing_ok=True)
-            attempts.append(
-                {
-                    "tier": tier,
-                    "asset": asset,
-                    "status": "sha256_mismatch",
-                    "expected": expected_sha,
-                    "actual": actual_sha,
-                }
-            )
-            continue
-
-        if smoke_test:
-            ok, detail = run_smoke(tmp_path)
-            if not ok:
-                tmp_path.unlink(missing_ok=True)
-                attempts.append({"tier": tier, "asset": asset, "status": "smoke_failed", "detail": detail})
+        expected_sha = sums.get(asset, "")
+        if verify_sha256 and not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
+            raise RuntimeError(f"Missing or malformed SHA256 for {asset}; installation cancelled")
+        with tempfile.TemporaryDirectory(prefix=".nexus-stage-", dir=dest.parent) as temp:
+            # Keep the platform's executable suffix for the Windows probe.
+            tmp_path = Path(temp) / asset
+            try:
+                with fetch(f"{base_url}/{asset}", timeout=120) as resp, tmp_path.open("wb") as stream:
+                    for chunk in iter(lambda: resp.read(1 << 20), b""):
+                        stream.write(chunk)
+            except urllib.error.URLError as exc:
+                attempts.append(
+                    {"tier": tier, "asset": asset, "status": "download_failed", "error": str(exc)}
+                )
                 continue
 
-        tmp_path.replace(dest)
-        meta = {
-            "version": version,
-            "repo": repo,
-            "selected_tier": tier,
-            "requested_isa": isa,
-            "detected_tier": caps.tier,
-            "asset": asset,
-            "sha256": actual_sha,
-            "sha256_verified": bool(expected_sha and actual_sha == expected_sha),
-            "smoke_tested": bool(smoke_test),
-            "path": str(dest),
-            "attempts": attempts,
-        }
-        meta_path = dest.with_suffix(".isa.json")
-        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-        return meta
+            actual_sha = sha256_file(tmp_path)
+            if verify_sha256 and actual_sha != expected_sha:
+                raise RuntimeError(f"SHA256 mismatch for {asset}; installation cancelled")
+            if os.name != "nt":
+                tmp_path.chmod(0o755)
+            if smoke_test:
+                ok, detail = run_smoke(tmp_path)
+                if not ok:
+                    attempts.append(
+                        {"tier": tier, "asset": asset, "status": "smoke_failed", "detail": detail}
+                    )
+                    continue
+
+            meta = {
+                "version": version,
+                "repo": repo,
+                "selected_tier": tier,
+                "requested_isa": isa,
+                "detected_tier": caps.tier,
+                "asset": asset,
+                "sha256": actual_sha,
+                "sha256_verified": bool(verify_sha256),
+                "smoke_tested": bool(smoke_test),
+                "path": str(dest),
+                "attempts": attempts,
+            }
+            _install_verified_pair(tmp_path, dest, meta)
+            return meta
 
     raise RuntimeError(
         f"Failed to install a compatible nexus-engine binary for {caps.os_name}/{caps.arch} "

@@ -43,6 +43,36 @@ class EngineError(RuntimeError):
         self.exit_code = exit_code
 
 
+def strict_cpu_plan(config):
+    """Allow the native scalar fallback, never backend-default activation rounding."""
+    plan = config.diagnose()
+    if not (
+        plan.get("backend") == "CPU"
+        and plan.get("weight_only") in ("fused", "reference")
+        and plan.get("activation_policy") == "f32_weight_dot"
+        and plan.get("k_cache") == plan.get("v_cache") == "f32"
+        and plan.get("repack") is False
+    ):
+        raise EngineError("unexpected_precision_or_device", stage="diagnosis")
+    return plan
+
+
+def check_strict_ready(ready, config, plan):
+    """Confirm the worker actually accepted the diagnosed precision and requested windows."""
+    if not (
+        ready.get("flow_protocol") == 2
+        and ready.get("weight_only") in ("fused", "reference")
+        and ready["weight_only"] == plan["weight_only"]
+        and ready.get("repack") is False
+        and ready.get("backend") == "CPU"
+        and ready.get("requested_k_cache") == ready.get("requested_v_cache") == "f32"
+    ):
+        raise EngineError("wrong_worker_or_precision", stage="startup")
+    for option in ("expert_window_mib", "dense_window_mib"):
+        if ready.get(option, 0) != getattr(config, option):
+            raise EngineError(f"wrong_{option}", stage="startup")
+
+
 @dataclass(frozen=True)
 class NativeConfig:
     executable: Path

@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.7.4] - 2026-12-14
+
+### Fixed & Hardened (v0.7.3 4-Part Patchset)
+- **CLI & Strict Precision (`01-cli-and-precision`):** `nexus native` now probes GGUF
+  metadata before selecting expert vs dense weight windows, reads `output` cleanly with
+  empty-output detection, supports strict `reference` mode keeping F32 dot inputs & KV,
+  forwards `output` properly to `nexus_image.draw`/`edit`, validates `--region` as four
+  normalized coordinates (`left,top,right,bottom`), and updates README & usage guides.
+- **Fail-Closed Verified Install (`02-verified-install`):** `download_engine_for_host`
+  now refuses missing, duplicate, corrupted, or mismatched `SHA256SUMS.txt` entries, never
+  executes an unverified binary for smoke testing, and stages metadata before replacing the
+  target executable.
+- **Studio Lifecycle & Cache Keys (`03-studio-lifecycle`):** Studio marks interrupted
+  streams cleanly without persisting partial replies into memory, keys image caches by model
+  path, and synchronizes session selection/release across Studio operations.
+- **Installed Release Gates & Safe ISA Defaults (`04-installed-release-gates`):** added
+  `scripts/release_smoke.py` (`--contracts` + per-ISA `*.gate.json` with CTest,
+  `--list-devices`, and synthetic GGUF decode verification), explicit `build-only` labeling
+  for unverified AVX-512 artifacts, safe Windows auto-ISA cap at `avx2` until full AVX-512
+  extensions are verified, and explicit `-DGGML_BMI2=OFF` for `avx`/`sse42`.
+
+### Added (User-Friendly Installers)
+- **Windows Double-Click Installer (`Install-Nexus.bat`) + Guided `install.ps1`:** checks
+  Python 3.10+ (offering automatic `winget` install if missing), bypasses PowerShell policy
+  safely, creates an isolated `.venv`, offers a simple 3-option preset menu (`Standard`,
+  `Light`, `Full NVIDIA GPU`), downloads the verified engine, and creates double-click
+  shortcuts (`Start-Nexus-Studio.bat` & `Nexus-Doctor.bat`).
+- **Guided Linux Installer (`install.sh`):** plain-language `[1/5]..[5/5]` setup with
+  isolated `.venv`, helpful `python3-venv` distro hints, interactive preset menu (`--preset`,
+  `--yes`), and quick-start scripts (`start-nexus-studio.sh` & `nexus-doctor.sh`).
+
 ## [0.7.3] - 2026-12-13
 
 ### Added

@@ -1,4 +1,4 @@
-# Nexus AI v0.7.3 — Подробное руководство пользователя (Linux и Windows)
+# Nexus AI v0.7.4 — Подробное руководство пользователя (Linux и Windows)
 
 > **English version:** [docs/USAGE-GUIDE.md](USAGE-GUIDE.md)
 
@@ -42,22 +42,18 @@ nexus doctor
 
 ## 2. Установка на Windows и Linux
 
-### Windows 10 / 11 (PowerShell)
+### Windows 10 / 11 (двойной клик или PowerShell)
+
+**Самый простой способ (без терминала):** дважды кликните по файлу **`Install-Nexus.bat`** в папке проекта. Установщик сам проверит Python 3.10+ (предложит поставить автоматически через `winget`, если его нет), создаст чистое окружение `.venv`, даст выбрать режим (**1 — Стандартный / 2 — Лёгкий / 3 — Полный NVIDIA GPU**), скачает и проверит `nexus-engine.exe` по SHA-256 и создаст ярлыки **`Start-Nexus-Studio.bat`** и **`Nexus-Doctor.bat`**.
+
+Или через PowerShell:
 
 ```powershell
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
-
-# 1. Создайте и активируйте виртуальное окружение
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# 2. Установка в 1 команду (пакет + автоподбор и скачивание nexus-engine.exe)
-.\install.ps1
-
-# 3. Для генерации фото на NVIDIA CUDA (<5 ГБ VRAM) с ускорением Triton NF4->FP8:
-pip install torch --index-url https://download.pytorch.org/whl/cu124
-pip install diffusers transformers accelerate triton-windows
+.\install.ps1                    # пошаговый интерактивный установщик
+# Автоматическая установка с NVIDIA CUDA + Triton:
+.\install.ps1 -Preset gpu -NonInteractive
 ```
 
 ### Linux (Ubuntu 22.04+, Debian 12+, Fedora, Arch)
@@ -65,18 +61,10 @@ pip install diffusers transformers accelerate triton-windows
 ```bash
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
-
-# 1. Создайте и активируйте виртуальное окружение
-python3 -m venv .venv
-source .venv/bin/activate
-
-# 2. Установка в 1 команду (пакет + автоподбор и скачивание Linux nexus-engine)
 chmod +x install.sh
-./install.sh
-
-# 3. Для генерации фото на NVIDIA CUDA (<5 ГБ VRAM) с ускорением Triton NF4->FP8:
-pip install torch --index-url https://download.pytorch.org/whl/cu124
-pip install diffusers transformers accelerate triton
+./install.sh                     # пошаговый установщик (сам создаст .venv и ./start-nexus-studio.sh)
+# Автоматическая установка с NVIDIA CUDA + Triton:
+./install.sh --preset gpu --yes
 ```
 
 ### Минимальная установка (только память, 0 зависимостей)
@@ -115,7 +103,7 @@ nexus doctor
 | `avx` | `nexus-engine-win64-avx.exe` | `nexus-engine-linux-x86_64-avx` | `avx → sse42` |
 | `sse42` | `nexus-engine-win64-sse42.exe` | `nexus-engine-linux-x86_64-sse42` | `sse42` |
 
-**Аппаратная защита от падения (`SIGILL` / `0xC000001D`):** после скачивания и проверки `SHA256SUMS.txt` установщик запускает живую проверку `nexus-engine --list-devices`. Если процессор не поддерживает часть инструкций (например, урезанный AVX-512), бинарник автоматически удаляется и скачивается следующая ступень вниз по цепочке.
+**Что именно проверяется:** при включённой проверке установка останавливается, если отсутствует или не совпадает SHA-256. После сверки `--list-devices` проверяет только запуск и список устройств. Это не тест всех инструкций. В Windows автоматический выбор ограничен AVX2, пока не подтверждены все нужные расширения AVX-512. В манифесте `build-only` означает, что вариант скомпилирован без проверки генерации на этом исполнителе.
 
 ```bash
 # Посмотреть флаги процессора и выбранный уровень ISA
@@ -163,7 +151,7 @@ with NexusMemory(
     print(ans["answer"])  # -> amber-cyan
 
     ctx = mem.ask_context("Где стоит маяк?", top_k=3)
-    print(ctx.mode, ctx.cold_hits)
+    print(ctx.mode, ctx.prompt_context)
 ```
 
 ---
@@ -177,6 +165,8 @@ with NexusMemory(
 ```bash
 nexus native --model ./Qwen3-8B-Q4_K_M.gguf --window-mib 1536 "Объясни MRU-кэширование в 3 пунктах."
 ```
+
+Параметр `--window-mib` ограничивает только отображённые участки весов, не всю RAM. По метаданным GGUF выбирается окно экспертов для MoE или плотное окно для dense; 0 отключает окно. Если SIMD-ядро `fused` недоступно, стандартный строгий режим допускает более медленный `reference` с теми же F32-входами и KV. GPU здесь не используется.
 
 ### Интерактивный чат и тонкая настройка (`start.py`)
 
@@ -260,11 +250,10 @@ res = nexus_image.draw(
     "obsidian basalt lighthouse on stormy cliffs, molten amber and electric cyan beacon, 8k",
     model_dir="/path/to/Z-Image-Turbo",  # по умолчанию на Windows: G:\mdels\Z-Image-Turbo
     profile="eco",                        # nano | ultra | eco | max_speed
-    width=768,
-    height=768,
+    output="lighthouse.png",
+    size=(768, 768),
     seed=42,
 )
-res.image.save("lighthouse.png")
 
 # Освободить VRAM перед сменой профиля или запуском другой нейросети
 clear_heavy_zimage_sessions()
@@ -278,7 +267,7 @@ clear_heavy_zimage_sessions()
 
 ```bash
 nexus edit lighthouse.png "сделай двойной луч маяка в два раза ярче в штормовом небе" \
-  --profile eco --strength 0.65 -o lighthouse_edited.png
+  --profile eco --strength 0.65 --region 0.3,0.2,0.7,0.6 -o lighthouse_edited.png
 ```
 
 ```python
@@ -287,10 +276,12 @@ import nexus_image
 edited = nexus_image.edit(
     "lighthouse.png",
     "intensify the amber-cyan beacon beam cutting through storm clouds",
+    output="lighthouse_edited.png",
+    model_dir="/path/to/Z-Image-Turbo",
+    area=(0.3, 0.2, 0.7, 0.6),
     profile="eco",
     strength=0.65,
 )
-edited.image.save("lighthouse_edited.png")
 ```
 
 ---

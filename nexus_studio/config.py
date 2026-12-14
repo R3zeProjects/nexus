@@ -13,12 +13,15 @@ from typing import Any, Dict, List
 
 
 def _default_sibling_paths() -> None:
-    """Automatically expose sibling nexus-simple and nexus-image repos if present."""
-    here = Path(__file__).resolve().parents[2]
-    for sibling in ("nexus-simple", "nexus-image"):
-        cand = here / sibling
+    """Expose sibling nexus-simple / nexus-image repos only when not co-located in a unified repo."""
+    repo_root = Path(__file__).resolve().parents[1]
+    parent = repo_root.parent
+    for sibling, pkg_dir in (("nexus-simple", "nexus_simple"), ("nexus-image", "nexus_image")):
+        if (repo_root / pkg_dir).is_dir():
+            continue
+        cand = parent / sibling
         if cand.is_dir() and str(cand) not in sys.path:
-            sys.path.insert(0, str(cand))
+            sys.path.append(str(cand))
 
 
 _default_sibling_paths()

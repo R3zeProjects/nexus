@@ -1,8 +1,8 @@
-# Nexus AI (`v0.7.3`)
+# Nexus AI (`v0.7.4`)
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/version-0.7.3-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.4-blue.svg)](CHANGELOG.md)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
@@ -57,32 +57,33 @@ Generated 100% locally on an **RTX 4060 Ti 16 GB + Ryzen 7 PRO 1700X (32 GiB RAM
 
 ---
 
-## Quick Installation (Linux & Windows)
+## Quick Installation (Linux & Windows — Friendly Guided Setup)
 
-### Windows 10 / 11 (PowerShell — 1 command)
+### Windows 10 / 11 (Double-Click or 1 Command)
+
+1. Download or clone the repo, then **double-click `Install-Nexus.bat`** (no terminal knowledge required — it checks Python, creates a clean `.venv`, lets you pick **Standard / Light / NVIDIA GPU**, verifies the engine via SHA-256, and creates double-click **`Start-Nexus-Studio.bat`** & **`Nexus-Doctor.bat`** shortcuts!).
+2. Or via PowerShell:
 
 ```powershell
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
-.\install.ps1
-# Optional: override ISA tier or install Triton NF4->FP8 GPU kernels:
-.\install.ps1 -Isa avx2 -InstallTriton
+.\install.ps1                    # interactive guided setup (Standard / Light / NVIDIA GPU)
+.\install.ps1 -Preset standard -NonInteractive
 ```
 
-### Linux — Ubuntu / Debian / Fedora / Arch (Bash — 1 command)
+### Linux — Ubuntu / Debian / Fedora / Arch (1 Command)
 
 ```bash
 git clone https://github.com/R3zeProjects/nexus.git
 cd nexus
 chmod +x install.sh
-./install.sh
-# Optional: override ISA tier or install Triton NF4->FP8 GPU kernels:
-./install.sh --isa avx2 --install-triton
+./install.sh                     # interactive guided setup (Standard / Light / NVIDIA GPU)
+./install.sh --preset standard --yes
 ```
 
-#### Automatic CPU Instruction Set Selection (`v0.7.3` — Linux & Windows)
+#### Automatic CPU Instruction Set Selection (`v0.7.4` — Linux & Windows)
 
-`install.sh`, `install.ps1`, and `nexus download-engine` probe your CPU via `/proc/cpuinfo` (Linux) or Win32 `IsProcessorFeaturePresent` (Windows), select the fastest prebuilt binary, verify `SHA256SUMS.txt`, and run a live `nexus-engine --list-devices` hardware check with automatic fallback down the ladder:
+`install.sh`, `install.ps1`, and `nexus download-engine` probe your CPU via `/proc/cpuinfo` (Linux) or Win32 `IsProcessorFeaturePresent` (Windows), select a compatible prebuilt binary, verify `SHA256SUMS.txt`, and run a live `nexus-engine --list-devices` hardware check with automatic fallback down the ladder:
 
 | Tier | Windows Asset | Linux x86_64 Asset | Fallback |
 |---|---|---|---|
@@ -111,10 +112,12 @@ python start.py build --isa auto --jobs 8  # compile native nexus-engine for you
 ```bash
 nexus doctor                                                     # check GPU/VRAM, Triton, nexus-engine & optimal profile
 nexus draw "obsidian lighthouse in a cyan storm" -o out.png      # <5 GB VRAM local photo generation
-nexus edit out.png "make the amber beacon twice as bright" -o edited.png
-nexus native --model Qwen4-35B-A3B.gguf "Explain MRU caching"    # run 35B MoE in ~5 GB RAM
+nexus edit out.png "make the amber beacon twice as bright" --region 0.3,0.2,0.7,0.6 -o edited.png
+nexus native --model Qwen4-35B-A3B.gguf --window-mib 3072 "Explain MRU caching"  # strict CPU
 nexus studio                                                     # launch multimodal IDE & studio UI
 ```
+
+The native CPU command reads the GGUF metadata first. The window limits mapped views of expert weights for MoE or dense weights otherwise; it is **not** an RSS cap. Use 0 to disable the window. Scalar reference execution is allowed on CPUs without the fused kernel; both modes keep F32 dot inputs and KV. Image generation needs the [diffusion dependencies and local model](docs/USAGE-GUIDE.md).
 
 ### Python API
 
@@ -122,15 +125,19 @@ nexus studio                                                     # launch multim
 from nexus_simple import NexusMemory, NativeConfig, NexusSession
 import nexus_image
 
-with NexusMemory(save_dir="./mem", embed_provider="hash_offline") as mem:
+with NexusMemory(save_dir="./mem", embed_provider="hash_offline", literal_fact_reply=True) as mem:
     mem.ingest("remember Lighthouse|color|amber-cyan")
     print(mem.ask("lookup Lighthouse|color")["answer"])  # -> amber-cyan
 
-img = nexus_image.draw("obsidian lighthouse at midnight", profile="eco", width=768, height=768)
-img.image.save("lighthouse.png")
+info = nexus_image.draw("obsidian lighthouse at midnight", output="lighthouse.png",
+                        profile="eco", size=(768, 768), model_dir="/path/to/Z-Image-Turbo")
 ```
 
 ---
+
+## Installed release checks
+
+The release workflow runs the installed CLI outside the checkout. It checks memory persistence, image API contracts (simulated backend), and native decoding with a synthetic one-layer GGUF. The manifest reports **build-only** for AVX-512 when the runner cannot confirm all required features, including Windows. Windows auto selection uses at most AVX2 until the required AVX-512 subsets can be established. Build-only is not an inference result.
 
 ## Verification & Quality Gates
 
