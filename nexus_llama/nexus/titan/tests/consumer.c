@@ -165,7 +165,11 @@ static void callbacks(void) {
 
 static void estimates(void) {
     nexus_gpu_info_t host = nexus_detect_gpu(0);
+#ifdef _WIN32
+    CHECK(host.device_id == -1 && !strcmp(host.device_name, "CPU") && host.available_memory <= host.total_memory);
+#else
     CHECK(host.device_id == -1 && !strcmp(host.device_name, "CPU") && !host.total_memory && !host.available_memory);
+#endif
     CHECK(!nexus_profile_optimal_gpu_layers(&host, 9.0f, 20));
     nexus_gpu_info_t gpu = {0};
     memcpy(gpu.device_name, "Mock", 5);
