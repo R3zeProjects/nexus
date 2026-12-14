@@ -3,7 +3,11 @@
 
 // Only the convenience path owns a thread-local context. Independent bindings
 // borrow their caller's context and must not extend or shorten its lifetime.
+#ifdef _MSC_VER
+static __declspec(thread) nexus_context_t *local_owner;
+#else
 static _Thread_local nexus_context_t *local_owner;
+#endif
 
 static int submit(int32_t id, uint64_t bytes, void *owner) {
     if (!owner || !bytes) return -1;

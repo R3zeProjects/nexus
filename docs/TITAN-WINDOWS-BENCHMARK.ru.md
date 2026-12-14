@@ -2,9 +2,22 @@
 
 ## Текущий статус и следующий шаг
 
-- **Базовая линия готова.** В [отчёте N09d](benchmarks/windows-x64.md) зафиксирован `STOCK_BASELINE_ONLY`: штатный Nexus **0.7.4** прошёл 20/20 CTest на Windows 10 x64/MSVC в режиме SSE4.2. Из ветки Titan использовались тесты, но не новый исполняемый движок.
-- **Новое ядро Titan: `NOT RUN`.** Команда `stock` всегда собирает 0.7.4. Менять в ней путь, чтобы попробовать запустить Titan, не нужно. Текущий режим сборки нового CPU-ядра `--titan-cpu` поддержан на Linux, готовой команды для Windows пока нет.
-- **Следующий этап (W02–W04):** собрать вариант Titan под MSVC, проверить статический C API, запустить новый `nexus-engine-titan.exe` с той же синтетической GGUF и подтвердить, что установленный клиент выбрал именно его. Сохранить SHA бинарников и проверить переключение штатный → Titan → штатный. Результаты Windows и физического GPU учитывать отдельно. Инструкцию запуска добавить, когда Windows-сборка будет подготовлена. **Не нужно повторять `stock` сейчас**, если стенд и окружение не менялись.
+- **Базовая линия готова.** В [отчёте N09d](benchmarks/windows-x64.md) зафиксирован `STOCK_BASELINE_ONLY`: штатный Nexus **0.7.4** прошёл 20/20 CTest на Windows 10 x64/MSVC в режиме SSE4.2.
+- **Нативная сборка Titan на Windows x64 / MSVC (W02–W04): пройдена для CPU (`sse42`).** Единый код ядра Titan (`--titan-cpu`) теперь собирается под Windows x64 / MSVC >= 19.38 + Ninja за счёт платформенных стражей (`_WIN32`/`_MSC_VER`/`MSVC`) без изменения Linux-веток. Пройдено **378/378 CTest** (включая статический C API `nexus-titan.lib`), подтверждена карта статической линковки `nexus-engine-titan.map`, переключение `штатный → Titan → штатный` на кириллической синтетической GGUF и **141/142 pytest** (`test_titan_*.py`; 1 CUDA-only пропуск).
+- **Физический GPU и замер скорости:** `NOT RUN` (результаты Windows CPU и физического GPU учитываются отдельно).
+
+## Как собрать и проверить ядро Titan на Windows x64 (MSVC)
+
+Открой **x64 Native Tools Command Prompt for VS 2022** (MSVC >= 19.38, CMake >= 3.20, Ninja, dumpbin, lib, Python 3.12 x64):
+
+```cmd
+py -3.12 -B start.py build --build-dir C:\titan-win-sse42 --titan-cpu --isa sse42 --jobs 8
+set "TITAN_CPU_BUILD=C:\titan-win-sse42"
+set "TITAN_SESSION_ENGINE=C:\titan-win-sse42\bin\nexus-engine-titan.exe"
+py -3.12 -m pytest tests/test_titan_cpu.py tests/test_titan_isa.py tests/test_titan_session.py -v
+```
+
+Поддерживаются явные профили `--isa sse42`, `avx`, `avx2`, `avx512` (допуск хоста проверяется через Win32 `IsProcessorFeaturePresent`; при кросс-сборке можно указать `--skip-tests`). **Не нужно повторять `stock` сейчас**, если стенд и окружение не менялись.
 
 ## Как повторить базовую линию (не запуск Titan)
 

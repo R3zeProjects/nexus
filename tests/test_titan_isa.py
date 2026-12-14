@@ -114,10 +114,36 @@ def test_explicit_canonical_isa_only(tier):
         policy.plan(tier, system="Linux", machine="x86_64", run_tests=False, read_cpuinfo=missing)
 
 
-@pytest.mark.parametrize("system,machine", [("Windows", "AMD64"), ("Linux", "aarch64"), ("Darwin", "x86_64")])
-def test_not_a_linux_x64_build(system, machine):
-    with pytest.raises(ValueError, match="Linux"):
+@pytest.mark.parametrize("system,machine", [("Windows", "ARM64"), ("Linux", "aarch64"), ("Darwin", "x86_64")])
+def test_unsupported_platform(system, machine):
+    with pytest.raises(ValueError, match="x86_64"):
         policy.plan("sse42", system=system, machine=machine, run_tests=False, read_cpuinfo=missing)
+
+
+@pytest.mark.parametrize("tier", HOSTS)
+def test_windows_x64_profile_and_admission(tier):
+    flags = policy.plan(
+        tier,
+        system="Windows",
+        machine="AMD64",
+        run_tests=True,
+        read_cpuinfo=missing,
+        read_windows=lambda: set(HOSTS[tier]),
+    )
+    assert flags == plan(tier, snapshot(HOSTS[tier]))
+    with pytest.raises(ValueError, match="CPU"):
+        policy.plan(
+            tier,
+            system="Windows",
+            machine="AMD64",
+            run_tests=True,
+            read_cpuinfo=missing,
+            read_windows=set,
+        )
+    flags_only = policy.plan(
+        tier, system="Windows", machine="AMD64", run_tests=False, read_cpuinfo=missing, read_windows=set
+    )
+    assert flags_only == flags
 
 
 @pytest.mark.parametrize("tier", HOSTS)

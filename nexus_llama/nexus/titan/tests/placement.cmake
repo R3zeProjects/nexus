@@ -2,6 +2,10 @@
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 add_library(titan-c-load-caller OBJECT "${CMAKE_CURRENT_LIST_DIR}/placement.cpp")
 target_compile_features(titan-c-load-caller PRIVATE cxx_std_23)
+if(MSVC)
+    target_compile_options(titan-c-load-caller PRIVATE /utf-8 /fp:precise)
+    target_compile_definitions(titan-c-load-caller PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 target_include_directories(titan-c-load-caller PRIVATE "${titan_root}/nexus/include" "${titan_root}/src")
 target_link_libraries(titan-c-load-caller PRIVATE llama ggml)
 
@@ -18,7 +22,11 @@ foreach(pair IN ITEMS stock mixed integrated)
         target_link_libraries(${probe} PRIVATE next_layers)
     endif()
     target_link_libraries(${probe} PRIVATE llama ggml)
-    target_link_options(${probe} PRIVATE "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${probe}.map")
+    if(MSVC)
+        target_link_options(${probe} PRIVATE "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${probe}.map")
+    else()
+        target_link_options(${probe} PRIVATE "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/${probe}.map")
+    endif()
 endforeach()
 add_test(NAME titan-c-load-paths
     COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_LIST_DIR}/placement.py"

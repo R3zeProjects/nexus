@@ -32,12 +32,21 @@ def main():
             f"cap={cap} tier={tier} rows=0:115200,1:33536 actual=CPU" for cap in (0, 1) for tier in (0, 1, 2)
         ]
         for exe in (stock, mixed, titan, stock):
-            mapping = (directory / (exe.name + ".map")).read_text(encoding="utf-8")
-            check(("libnexus-titan.a(" in mapping) == (exe != stock), exe.name)
-            check(("titan-model.dir/" in mapping) == (exe == titan), exe.name)
-            if exe != stock:
-                for unit in ("nexus-offload.c.o", "nexus.c.o", "nexus-integration.c.o"):
-                    check(f"({unit})" not in mapping, f"{exe.name}: extracted stock member {unit}")
+            map_name = exe.stem + ".map" if exe.suffix.lower() == ".exe" else exe.name + ".map"
+            mapping = (directory / map_name).read_text(encoding="utf-8", errors="replace")
+            if exe.suffix.lower() == ".exe":
+                check(("nexus-titan:" in mapping) == (exe != stock), exe.name)
+                check(("llama:llama-model.cpp.obj" in mapping) == (exe != titan), exe.name)
+                check(("next_layers:" in mapping) == (exe == titan), exe.name)
+                if exe != stock:
+                    for unit in ("nexus-offload.c.obj", "nexus.c.obj", "nexus-integration.c.obj"):
+                        check(f":{unit}" not in mapping, f"{exe.name}: extracted stock member {unit}")
+            else:
+                check(("libnexus-titan.a(" in mapping) == (exe != stock), exe.name)
+                check(("titan-model.dir/" in mapping) == (exe == titan), exe.name)
+                if exe != stock:
+                    for unit in ("nexus-offload.c.o", "nexus.c.o", "nexus-integration.c.o"):
+                        check(f"({unit})" not in mapping, f"{exe.name}: extracted stock member {unit}")
             proc = subprocess.run(
                 [exe, path], cwd=tmp, capture_output=True, timeout=30, check=False, encoding="utf-8"
             )

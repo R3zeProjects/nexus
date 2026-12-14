@@ -35,9 +35,10 @@ struct Stub:ProbeV1 {
 struct Pause final:Stub {
     std::latch entered{1}, release{1};
     Marker marker() override {
-        ++markers;
-        entered.count_down();
-        release.wait();
+        if (++markers == 1) {
+            entered.count_down();
+            release.wait();
+        }
         return flag;
     }
 };

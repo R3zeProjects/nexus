@@ -131,8 +131,13 @@ inline Config parse(int argc, char ** argv) {
         else if (flag == "--stride") c.stride = number(value, 1, 262144);
         else throw std::invalid_argument("unknown_option:" + flag);
     }
-    // On the Linux CPU target native path characters already carry the model's UTF-8 bytes.
-    if (c.model.empty() || !std::filesystem::is_regular_file(std::filesystem::path(c.model))) {
+#ifdef _WIN32
+    const std::filesystem::path model_path{std::u8string{c.model.begin(), c.model.end()}};
+#else
+    // On Linux native path characters already carry the model's UTF-8 bytes.
+    const std::filesystem::path model_path{c.model};
+#endif
+    if (c.model.empty() || !std::filesystem::is_regular_file(model_path)) {
         throw std::invalid_argument("model_not_found");
     }
     if (c.kv_pages!="auto" && c.kv_pages!="demand" && c.kv_pages!="eager")

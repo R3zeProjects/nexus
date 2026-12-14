@@ -1,4 +1,4 @@
-"""Admission for the opt-in Linux x86-64 build. Not a binary auto-selector."""
+"""Admission for the opt-in x86-64 CPU build (Linux GCC and Windows MSVC). Not a binary auto-selector."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import platform
 import re
 from collections.abc import Callable
 from pathlib import Path
+
+from .cpu_isa import _probe_windows_flags
 
 _BASE = frozenset({"sse2", "pni", "ssse3", "sse4_1", "sse4_2", "popcnt"})
 _AVX = _BASE | {"xsave", "avx"}
@@ -38,6 +40,35 @@ def read_host() -> str:
     return Path("/proc/cpuinfo").read_text(encoding="utf-8")
 
 
+def read_windows_host() -> set[str]:
+    """Query Win32 IsProcessorFeaturePresent and map to canonical ISA tokens."""
+    raw = _probe_windows_flags()
+    flags: set[str] = set()
+    if raw.get("sse2"):
+        flags.add("sse2")
+    if raw.get("sse3"):
+        flags.add("pni")
+    if raw.get("ssse3"):
+        flags.add("ssse3")
+    if raw.get("sse41"):
+        flags.add("sse4_1")
+    if raw.get("sse42"):
+        flags.update({"sse4_2", "popcnt"})
+    if raw.get("avx"):
+        flags.update({"avx", "xsave"})
+    if raw.get("avx2"):
+        flags.update({"avx2", "bmi2"})
+    if raw.get("fma"):
+        flags.add("fma")
+    if raw.get("f16c"):
+        flags.add("f16c")
+    if raw.get("avx512_full"):
+        flags.update({"avx512f", "avx512cd", "avx512dq", "avx512bw", "avx512vl"})
+    elif raw.get("avx512f"):
+        flags.add("avx512f")
+    return flags
+
+
 def _common_flags(text: str) -> set[str]:
     """Reject an incomplete or ambiguous snapshot, not just a missing ISA bit."""
     seen: set[int] = set()
@@ -66,20 +97,36 @@ def _common_flags(text: str) -> set[str]:
 
 
 def plan(
-    tier: str, *, system: str, machine: str, run_tests: bool, read_cpuinfo: Callable[[], str]
+    tier: str,
+    *,
+    system: str,
+    machine: str,
+    run_tests: bool,
+    read_cpuinfo: Callable[[], str],
+    read_windows: Callable[[], set[str]] | None = None,
 ) -> tuple[str, ...]:
     """Select a complete profile or refuse before any target code runs."""
     if tier not in _NEEDS:
         raise ValueError("--titan-cpu requires --isa sse42, avx, avx2 or avx512")
-    if system != "Linux" or machine.lower() not in {"x86_64", "amd64"}:
-        raise ValueError("--titan-cpu requires Linux x86_64 and GCC")
+    if system not in {"Linux", "Windows"} or machine.lower() not in {"x86_64", "amd64"}:
+        raise ValueError("--titan-cpu requires x86_64 Linux (GCC) or Windows (MSVC)")
     required = _NEEDS[tier]
     if run_tests:
-        try:
-            snapshot = read_cpuinfo()
-        except (OSError, UnicodeError) as exc:
-            raise ValueError("Cannot verify Titan CPU capabilities") from exc
-        missing = required - _common_flags(snapshot)
+        if system == "Windows":
+            probe = read_windows or read_windows_host
+            try:
+                host_flags = set(probe())
+            except (OSError, ValueError) as exc:
+                raise ValueError("Cannot verify Titan CPU capabilities") from exc
+            if not host_flags:
+                raise ValueError("Cannot verify Titan CPU capabilities")
+            missing = required - host_flags
+        else:
+            try:
+                snapshot = read_cpuinfo()
+            except (OSError, UnicodeError) as exc:
+                raise ValueError("Cannot verify Titan CPU capabilities") from exc
+            missing = required - _common_flags(snapshot)
         if missing:
             raise ValueError(f"Titan CPU cannot run {tier}: missing {', '.join(sorted(missing))}")
     return (
@@ -96,4 +143,5 @@ def build_flags(tier: str, *, skip_tests: bool) -> tuple[str, ...]:
         machine=platform.machine(),
         run_tests=not skip_tests,
         read_cpuinfo=read_host,
+        read_windows=read_windows_host,
     )

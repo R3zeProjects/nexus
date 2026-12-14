@@ -9,11 +9,19 @@
 #include <string_view>
 #include <type_traits>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#if !defined(GGML_SSE42) && !defined(__AVX__) && !defined(__AVX2__) && !defined(__AVX512F__)
+#error "The Windows x64 CPU baseline requires SSE4.2 or higher"
+#endif
+#define TITAN_NOINLINE __declspec(noinline)
+#else
 #if !defined(__SSE4_2__) || !defined(__POPCNT__)
 #error "The Linux CPU baseline requires SSE4.2 and POPCNT"
 #endif
+#define TITAN_NOINLINE [[gnu::noinline]]
+#endif
 #if defined(__AVX512F__)
-#if !defined(__AVX512DQ__) || !defined(__AVX512CD__) || !defined(__AVX512BW__) || !defined(__AVX512VL__)
+#if !defined(_MSC_VER) && (!defined(__AVX512DQ__) || !defined(__AVX512CD__) || !defined(__AVX512BW__) || !defined(__AVX512VL__))
 #error "Incomplete AVX512 profile"
 #endif
 constexpr int rank = 3;
@@ -33,17 +41,17 @@ static bool probe_crc(unsigned seed) {
 }
 
 #if defined(__AVX512F__)
-[[gnu::noinline]] static void calculate(int *out, const int *a, const int *b) {
+TITAN_NOINLINE static void calculate(int *out, const int *a, const int *b) {
     _mm512_storeu_si512(out, _mm512_add_epi32(_mm512_loadu_si512(a), _mm512_loadu_si512(b)));
 }
 #elif defined(__AVX2__)
-[[gnu::noinline]] static void calculate(int *out, const int *a, const int *b) {
+TITAN_NOINLINE static void calculate(int *out, const int *a, const int *b) {
     auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a));
     auto y = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b));
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(out), _mm256_add_epi32(x, y));
 }
 #elif defined(__AVX__)
-[[gnu::noinline]] static void calculate(float *out, const float *a, const float *b) {
+TITAN_NOINLINE static void calculate(float *out, const float *a, const float *b) {
     _mm256_storeu_ps(out, _mm256_add_ps(_mm256_loadu_ps(a), _mm256_loadu_ps(b)));
 }
 #endif
@@ -51,7 +59,13 @@ static bool probe_crc(unsigned seed) {
 int main(int argc, char **argv) {
     constexpr std::array names{"sse42", "avx", "avx2", "avx512"};
     if (argc != 2 || std::string_view(argv[1]) != names[rank]) return 1;
-    if (!ggml_cpu_has_sse3() || !ggml_cpu_has_ssse3() ||
+#if defined(_MSC_VER) && !defined(__clang__)
+    // ggml-cpu-impl.h defines __SSE3__/__SSSE3__ for MSVC only when AVX+ is enabled.
+    const bool expect_sse3 = rank >= 1;
+#else
+    const bool expect_sse3 = true;
+#endif
+    if ((ggml_cpu_has_sse3() != 0) != expect_sse3 || (ggml_cpu_has_ssse3() != 0) != expect_sse3 ||
         ggml_cpu_has_avx() != (rank >= 1) || ggml_cpu_has_avx2() != (rank >= 2) ||
         ggml_cpu_has_fma() != (rank >= 2) || ggml_cpu_has_f16c() != (rank >= 2) ||
         ggml_cpu_has_bmi2() != (rank >= 2) || ggml_cpu_has_avx512() != (rank == 3) ||
