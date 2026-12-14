@@ -39,7 +39,7 @@ def quantize(block):
     return half + pack("32b", *codes), pack("32f", *(stored * x for x in codes))
 
 
-def transform(data):
+def transform(data, *, code=8, encode=quantize):
     if not __debug__ or hashlib.sha256(data).hexdigest() != TRAINED:
         raise ValueError("requires the pinned trained F32 test fixture")
     offset = 11347
@@ -63,7 +63,7 @@ def transform(data):
         length = 4 * math.prod(dims)
         packed += b"\0" * (-len(packed) % 32)
         convert = rank == 2 and dims[0] % 32 == 0
-        struct.pack_into("<IQ", index, offset, 8 if convert else 0, len(packed))
+        struct.pack_into("<IQ", index, offset, code if convert else 0, len(packed))
         offset += 12
         if not convert:
             if rank == 1:
@@ -77,7 +77,7 @@ def transform(data):
         counts["packed"] += 1
         for pos in range(origin, origin + length, 128):
             block = data[pos : pos + 128]
-            payload, expanded = quantize(block)
+            payload, expanded = encode(block)
             packed += payload
             dense[pos : pos + 128] = expanded
             counts["blocks"] += 1
@@ -108,11 +108,11 @@ def identity(session, worker, pin):
     return pid
 
 
-def verify(worker, pin, profile, model, packed):
+def verify(worker, pin, profile, model, packed, *, cases=CASES):
     outputs = []
     with TitanSession(worker=worker, model=model, sha256=pin, profile=profile) as client:
         pid = identity(client, worker, pin)
-        for prompt, ids in CASES.items():
+        for prompt, ids in cases.items():
             for n in (1, 2, 4, 8):
                 parts = []
                 answer = client.generate(prompt, max_tokens=n, on_bytes=parts.append)
@@ -142,7 +142,7 @@ def verify(worker, pin, profile, model, packed):
             else:
                 raise AssertionError("expected cancellation after a real token")
             assert client.status().completed == 16 and not client.cancel()
-            assert client.generate("Once", max_tokens=8).token_ids == CASES["Once"] and pid == client.pid
+            assert client.generate("Once", max_tokens=8).token_ids == cases["Once"] and pid == client.pid
         assert client.reset().completed == 0
     assert client.pid is None
     return outputs
@@ -152,7 +152,7 @@ def previous(worker, pin, source, packed):
     assert worker.is_absolute() and digest(worker) == pin
     try:
         with TitanSession(worker=worker, sha256=pin, model=packed):
-            raise AssertionError("the previous S11 worker must reject Q8_0")
+            raise AssertionError("a previous worker must reject the unsupported layout")
     except TitanProcessError as error:
         assert error.code == "unsupported_layout"
     with TitanSession(worker=worker, sha256=pin, model=source) as client:
@@ -161,7 +161,8 @@ def previous(worker, pin, source, packed):
     assert client.pid is None and digest(worker) == pin
 
 
-def main():
+def main(*, code=8, encode=quantize, packed_sha=PACKED, dense_sha=EXPANDED, cases=CASES):
+    label, rollback = {8: ("Q8_0", "rollback_s11"), 2: ("Q4_0", "rollback_s12")}[code]
     if not (__debug__ and sys.flags.isolated and sys.platform == "linux" and "PYTHONPATH" not in os.environ):
         raise RuntimeError("requires an isolated Linux python -I outside the checkout without PYTHONPATH")
     root = Path(__file__).resolve().parents[1]
@@ -179,21 +180,21 @@ def main():
     assert args.model.stat().st_size == 1185376 and digest(args.worker) == args.sha256
     assert version("nexus_simple") == nexus_simple.__version__
     with tempfile.TemporaryDirectory() as folder:
-        packed = Path(folder) / "Q8_0.gguf"
-        dense = Path(folder) / "Q8_0 expanded.gguf"
-        a, b = transform(args.model.read_bytes())
+        packed = Path(folder) / f"{label}.gguf"
+        dense = Path(folder) / f"{label} expanded.gguf"
+        a, b = transform(args.model.read_bytes(), code=code, encode=encode)
         packed.write_bytes(a)
         dense.write_bytes(b)
-        assert digest(packed) == PACKED and digest(dense) == EXPANDED
+        assert digest(packed) == packed_sha and digest(dense) == dense_sha
         if args.previous_worker:
             previous(args.previous_worker, args.previous_sha256, args.model, packed)
         for mode in ("direct", "staged"):
-            candidate = verify(args.worker, args.sha256, mode, packed, True)
-            assert candidate == verify(args.worker, args.sha256, mode, dense, False)
+            candidate = verify(args.worker, args.sha256, mode, packed, True, cases=cases)
+            assert candidate == verify(args.worker, args.sha256, mode, dense, False, cases=cases)
             print(json.dumps({"profile": mode, "matched": len(candidate), "cancel_next": "PASS"}))
         if args.previous_worker:
             previous(args.previous_worker, args.previous_sha256, args.model, packed)
-        assert digest(packed) == PACKED and digest(dense) == EXPANDED
+        assert digest(packed) == packed_sha and digest(dense) == dense_sha
     assert "nexus_simple.native_engine" not in sys.modules
     assert digest(args.model) == TRAINED and digest(args.worker) == args.sha256
     print(
@@ -201,8 +202,8 @@ def main():
             {
                 "version": nexus_simple.__version__,
                 "worker": args.sha256,
-                "q8_0": PACKED,
-                "rollback_s11": "PASS" if args.previous_worker else "NOT RUN",
+                label.lower(): packed_sha,
+                rollback: "PASS" if args.previous_worker else "NOT RUN",
             }
         )
     )

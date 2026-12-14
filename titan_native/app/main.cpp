@@ -37,7 +37,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S12-dev");
+        api::wire::publish(out, "nexus-titan S13-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {

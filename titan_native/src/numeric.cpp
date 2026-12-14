@@ -1,5 +1,5 @@
 #include "titan/numeric.hpp"
-#include "titan/q8.hpp"
+#include "packed_layout.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -80,16 +80,15 @@ Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) no
     const Count k=tensor->extent[0];
     const Count m=tensor->rank==2 ? tensor->extent[1] : 1;
     if (req.row>=m) return reject(E::invalid_row);
-    const bool quant=tensor->code==8;
+    const auto* quant=packed::find(tensor->code);
     if (quant && tensor->rank!=2) return reject(E::unsupported_layout);
-    if (quant && opts.blocks!=q8::Method::signed_bits && opts.blocks!=q8::Method::arithmetic)
-        return reject(E::invalid_limits);
-    const Count size=quant ? q8::bytes : width(tensor->code);
+    if (quant && !quant->valid(opts)) return reject(E::invalid_limits);
+    const Count size=quant ? quant->bytes : width(tensor->code);
     if (!size) return reject(E::unsupported_layout);
     const Count chunk=store.capacity()/size;
     if (!chunk) return reject(E::window_too_small);
     if (!k || !m || k>opts.limit || m>opts.limit) return reject(E::dimension_limit);
-    const Count per_unit=quant ? q8::values : 1U;
+    const Count per_unit=quant ? packed::values : 1U;
     // Check axis bounds before products. Keep logical columns separate from storage units.
     if ((req.multiply && k!=req.input.size()) || k%per_unit || (k/per_unit)*m*size!=tensor->bytes)
         return reject(E::invalid_shape);
@@ -104,7 +103,8 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
     const auto spec=plan_for(store,req,opts);
     if (!spec) return std::unexpected(spec.error());
     const auto [code,size,chunk,cols,rows]=*spec;
-    const Count units=code==8 ? cols/q8::values : cols;
+    const auto* quant=packed::find(code);
+    const Count units=quant ? cols/packed::values : cols;
     const Count length=req.multiply ? rows*units : units;
     const Count base=req.row*units;
     try {
@@ -136,8 +136,8 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
             const auto payload=window->bytes();
             for (Count i=0;i<n;++i) {
                 if (!(i%1024) && stop.stop_requested()) return reject(E::cancelled);
-                if (code==8) {
-                    const auto block=q8::decode(payload.subspan(i*size,size),opts.blocks,stop);
+                if (quant) {
+                    const auto block=quant->unpack(payload.subspan(i*size,size),opts,stop);
                     if (!block) return std::unexpected(block.error());
                     for (float value:*block)
                         if (const auto r=consume(value); !r) return std::unexpected(r.error());

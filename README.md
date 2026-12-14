@@ -1,6 +1,14 @@
-# Nexus AI · Titan (`0.8.24`)
+# Nexus AI · Titan (`0.8.25`)
 
-> **Working branch, not a full release.** S12 adds Q8_0 matrix weights to the
+> **Working branch, not a full release.** S13 adds Q4_0 matrix weights to the
+> standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q8_0_MATRICES**:
+> keep the same supported dense llama/SPM profile, explicit worker, float
+> activations and KV. Q4_0 rows must be multiples of 32. Norms stay dense.
+> Quantized outputs may differ from original F32. No Q4_1, Q4_K, GPU or
+> fallback. Rollback: use S12 with its supported weights in a new session.
+> The worker installs separately. See [S13](titan_native/docs/S13-contract.ru.md).
+>
+> S12 adds Q8_0 matrix weights to the
 > standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q8_0_MATRICES**:
 > use the new `nexus-titan` binary and the same `--complete PATH --steps N`
 > or `TitanSession` interfaces. Only the supported dense llama/SPM profile;
@@ -161,7 +169,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.24-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.25-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

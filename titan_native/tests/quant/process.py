@@ -1,4 +1,4 @@
-"""S12: installed CLI, dense control, malformed matrices and a live cancellation."""
+"""S12/S13: installed CLI, dense control, malformed matrices and a live cancellation."""
 
 import fcntl
 import runpy
@@ -15,38 +15,39 @@ fixture = runpy.run_path(str(root / "models.py"))["fixture"]
 ask = runpy.run_path(str(root.parent / "completion/process.py"))["ask"]
 
 
-def behavior(exe, path):
-    path.write_bytes(fixture("dense"))
+def behavior(exe, path, *, storage=8):
+    path.write_bytes(fixture("dense", storage=storage))
     ref = ask(exe, path)
     check(ref["output"] == "AAA" and ref["token_ids"] == [260] * 3, ref)
     check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == 5968, ref)
+    peak = 261 * (18 if storage == 2 else 34)
     for kind in ("quant", "mixed"):
-        path.write_bytes(fixture(kind))
+        path.write_bytes(fixture(kind, storage=storage))
         actual = ask(exe, path)
-        check(actual == dict(ref, workspace_bound_bytes=6096, peak_payload_bytes=8874), actual)
+        check(actual == dict(ref, workspace_bound_bytes=6096, peak_payload_bytes=peak), actual)
         flags = ["--decode-ids", path, "--ids", "1,259,91", "--steps", "3"]
         ids = ask(exe, path, prompt=b"", args=flags)
         check(ids["ids"] == ref["token_ids"] and ids["workspace_bound_bytes"] == 6096, ids)
-        check(ids["live_payload_bytes"] == 0 and ids["peak_payload_bytes"] == 8874, ids)
+        check(ids["live_payload_bytes"] == 0 and ids["peak_payload_bytes"] == peak, ids)
 
 
-def rejection(exe, path):
+def rejection(exe, path, *, storage=8):
     for case, reason in (
         ("shape", "invalid_tensor"),
         ("norm", "unsupported_layout"),
         ("other", "unsupported_layout"),
         ("bad", "nonfinite_weight"),
     ):
-        path.write_bytes(fixture(case))
+        path.write_bytes(fixture(case, storage=storage))
         check(ask(exe, path, code=6) == {"event": "error", "reason": reason}, case)
-    path.write_bytes(fixture()[:-1])
+    path.write_bytes(fixture(storage=storage)[:-1])
     check(ask(exe, path, code=6)["reason"] == "truncated_gguf_weights", "truncated")
-    path.write_bytes(fixture())
+    path.write_bytes(fixture(storage=storage))
     check(ask(exe, path)["output"] == "AAA", "reopen")
 
 
-def active(exe, path):
-    path.write_bytes(fixture())
+def active(exe, path, *, storage=8):
+    path.write_bytes(fixture(storage=storage))
     marker = path.parent / "stop"
     for mode in ("direct", "staged"):
         flags = args(path, mode, prefix=True, answers=True, codec="delta")

@@ -1,4 +1,4 @@
-"""S0–S12 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S13 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -226,6 +226,11 @@ def tree(root):
         "src/numeric.cpp",
         "include/titan/q8.hpp",
         "src/q8.cpp",
+        "include/titan/q4.hpp",
+        "src/q4.cpp",
+        "src/packed_layout.hpp",
+        "tests/q4/block.cpp",
+        "tests/q4/matrix.cpp",
         "tests/quant/block.cpp",
         "tests/quant/matrix.cpp",
         "tests/quant/decoder.cpp",
@@ -425,6 +430,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "layers",
                 "manifest",
                 "numeric",
+                "q4_block",
+                "q4_matrix",
                 "quant_block",
                 "quant_matrix",
                 "quant_decoder",
@@ -473,6 +480,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::weights::v1::scan(",
         "titan::numeric::v1::read_row(",
         "titan::numeric::v1::matvec(",
+        "titan::numeric::v1::q4::decode(",
         "titan::numeric::v1::q8::decode(",
         "titan::decoder::v1::detail::admit(",
         "titan::decoder::v1::run(",
@@ -575,9 +583,10 @@ def executions(root, xml):
     names |= {f"S10.A0{n}" for n in range(1, 6)}
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
-    names |= {f"S12.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
-    names |= {f"S12.C0{n}" for n in range(1, 5)}
-    names |= {"S12.process." + name for name in ("behavior", "rejection", "active")}
+    for stage in ("S12", "S13"):
+        names |= {f"{stage}.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
+        names |= {f"{stage}.C0{n}" for n in range(1, 5)}
+        names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

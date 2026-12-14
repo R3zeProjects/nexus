@@ -13,6 +13,8 @@ using IDs=std::vector<std::uint32_t>;
 const IDs prompt{1,259,91};
 const IDs expected{260,260,260};
 std::string root;
+bool four=false;
+unsigned unit(d::View name) { return four && name!="mixed" ? 18U : 34U; }
 
 w::Store model(const char* variant,std::uint64_t cap=1048576) {
     w::Options opts{};
@@ -37,8 +39,17 @@ void content() {
     CHECK(ref && ref->ids==expected && ref->logits.size()==261);
     CHECK(ref->workspace_bound_bytes==4*(16*32+6*32+2*261+256)+8*5 && ref->kv_bytes==8*32*5);
     for (auto variant:{"quant","mixed"}) {
-        for (auto cap:{34U,69U,1048576U}) {
+        for (auto cap:{unit(variant),2*unit(variant)+1,1048576U}) {
             auto owner=model(variant,cap);
+            const auto count=[&](unsigned code) {
+                unsigned total=0;
+                for (const auto& entry:owner.catalog()->entries()) total+=entry.code==code;
+                return total;
+            };
+            const bool mix=d::View(variant)=="mixed";
+            CHECK(count(2)==(four ? (mix ? 2U : 9U) : 0U));
+            CHECK(count(8)==(four ? (mix ? 2U : 0U) : (mix ? 2U : 9U)));
+            CHECK(count(0)+count(2)+count(8)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -62,7 +73,7 @@ void limits() {
         const auto r=d::run(owner,prompt,3,opts);
         CHECK(r && r->ids==expected && r->kv_bytes+r->workspace_bound_bytes==opts.bytes);
         clear(owner);
-        auto narrow=model(variant,33);
+        auto narrow=model(variant,unit(variant)-1);
         fails(d::run(narrow,prompt,3),E::numeric,"window_too_small");
         clear(narrow);
     }
@@ -74,7 +85,7 @@ void invalid() {
         CHECK(!owner.stats().peak);
     }
     fails(d::run(model("shape"),prompt,3),E::invalid_tensor,"invalid_tensor");
-    auto broken=model("bad",34);
+    auto broken=model("bad",unit("bad"));
     fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
     clear(broken);
 }
@@ -89,7 +100,7 @@ public:
     }
 };
 void recovery() {
-    auto s=model("quant",35);
+    auto s=model("quant",unit("quant")+1);
     Stop stop;
     d::Options opts{};
     opts.sink=&stop;
@@ -112,5 +123,7 @@ void group(int id) {
 int main(int argc,char** argv) {
     if (argc<2) return 2;
     root=argv[1];
-    return test::run(argc-1,argv+1,4,group);
+    four=argc>=3 && d::View(argv[2])=="q4";
+    const int skip=four ? 2 : 1;
+    return test::run(argc-skip,argv+skip,4,group);
 }

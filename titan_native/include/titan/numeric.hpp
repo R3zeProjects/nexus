@@ -36,11 +36,13 @@ inline constexpr Count max_values=Count{1}<<20;
 using ReductionV1 = double (*)(double,float,float) noexcept;
 [[nodiscard]] double ordered(double sum,float weight,float x) noexcept;
 [[nodiscard]] double fused(double sum,float weight,float x) noexcept;
+namespace q4 { enum class Method : std::uint8_t { paired, linear }; }
 namespace q8 { enum class Method : std::uint8_t { signed_bits, arithmetic }; }
 struct Options final {
     Count limit=max_values; // maximum length of either axis, not a byte count
     ReductionV1 reduce=ordered;
     q8::Method blocks=q8::Method::signed_bits;
+    q4::Method nibbles=q4::Method::paired;
 };
 
 /// One finite GGUF scalar in little-endian byte order.
