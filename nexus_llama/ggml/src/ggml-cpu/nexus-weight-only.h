@@ -461,7 +461,7 @@ static void nx_weight_product(const struct ggml_compute_params * p, struct ggml_
     // worker on large matrices and retain the original grain on small ones.
     // Products with varying row costs (experts, gates) remain untouched.
     const bool bands=tp->nexus_bands && !routed && !gate && cols==1 && slices==1 &&
-        (w->type==GGML_TYPE_Q5_1 || w->type==GGML_TYPE_Q8_0 ||
+        (w->type==GGML_TYPE_Q4_K || w->type==GGML_TYPE_Q5_1 || w->type==GGML_TYPE_Q8_0 ||
          w->type==GGML_TYPE_Q5_K || w->type==GGML_TYPE_Q6_K);
     const int64_t tile=bands ? 16*MIN(8, MAX(1,w->ne[1]/(128*p->nth))) : 16;
     const int64_t tiles=(w->ne[1]+tile-1)/tile;

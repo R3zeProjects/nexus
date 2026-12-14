@@ -130,3 +130,63 @@ def test_titan_start_select_and_roll_back(cpu_build, tmp_path):
 
     stdout, stderr = run("doctor", "--worker", tmp_path / "not-installed", code=2)
     assert not stdout and "Worker not found" in stderr
+
+
+def test_start_fast_preset_and_thread_topology(tmp_path):
+    ns = runpy.run_path(str(ROOT / "start.py"))
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    stock = binary_dir / ("nexus-engine.exe" if os.name == "nt" else "nexus-engine")
+    stock.touch()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    base = SimpleNamespace(
+        cmd="ask",
+        build_dir=tmp_path,
+        worker=stock,
+        model=model,
+        profile="balanced",
+        context=256,
+        batch=64,
+        ubatch=32,
+        events=32,
+        threads=None,
+        threads_batch=None,
+        timeout=60,
+        max_tokens=16,
+        working_mib=0,
+        reserve_mib=0,
+        expert_window_mib=0,
+        dense_window_mib=0,
+        dense_policy="legacy",
+        decode_policy="legacy",
+        residual="baseline",
+        flow="auto",
+        fast=True,
+        weight_only=None,
+        repack=None,
+        verify_window=None,
+        draft_min=None,
+        reuse=False,
+    )
+    cfg = ns["make_config"](base)
+    assert cfg.weight_only == "off"
+    assert cfg.repack is False
+    assert cfg.verify_window == 4
+    assert cfg.draft_min == 4
+    assert cfg.decode_policy == "legacy"
+    assert cfg.prefill_ring == 0
+    assert cfg.kv_pages == "auto"
+    assert cfg.threads_batch >= cfg.threads >= 1
+    base.weight_only = "fused"
+    fused_fast = ns["make_config"](base)
+    assert fused_fast.decode_policy == "bands"
+    base.weight_only = None
+    base.cmd = "chat"
+    assert ns["make_config"](base).reuse is True
+    base.fast = False
+    base.threads = 2
+    strict_cfg = ns["make_config"](base)
+    assert strict_cfg.weight_only == "fused"
+    assert strict_cfg.threads == 2 and strict_cfg.threads_batch == 2
+    assert strict_cfg.verify_window == 0 and strict_cfg.reuse is False

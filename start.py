@@ -135,6 +135,36 @@ def mode(value):
     return value if value == "auto" else int(value)
 
 
+def _default_threads() -> tuple[int, int]:
+    """Return (decode_threads, prefill_threads): physical cores for decode, logical CPUs for prefill."""
+    logical = max(1, os.cpu_count() or 1)
+    physical = logical // 2 if logical >= 8 else logical
+    if os.name == "nt" and logical >= 4:
+        try:
+            import ctypes
+
+            k32 = ctypes.windll.kernel32
+            relation_core = 0
+            size = ctypes.c_ulong(0)
+            k32.GetLogicalProcessorInformationEx(relation_core, None, ctypes.byref(size))
+            if size.value > 0:
+                buf = (ctypes.c_byte * size.value)()
+                if k32.GetLogicalProcessorInformationEx(relation_core, buf, ctypes.byref(size)):
+                    count = 0
+                    offset = 0
+                    while offset + 8 <= size.value:
+                        rec_size = int.from_bytes(bytes(buf[offset + 4 : offset + 8]), "little")
+                        if rec_size <= 0:
+                            break
+                        count += 1
+                        offset += rec_size
+                    if 1 <= count <= logical:
+                        physical = count
+        except (AttributeError, OSError):
+            pass
+    return max(1, min(physical, 512)), max(1, min(logical, 512))
+
+
 def make_config(args):
     ctx, batch, micro, events = PROFILES[args.profile]
     ctx = args.context if args.context is not None else ctx
@@ -145,28 +175,57 @@ def make_config(args):
         raise ValueError("Need 64..1048576 context and 1 <= ubatch <= batch <= min(65536, context)")
     if any(not 0 <= v <= 1048576 for v in (args.working_mib, args.reserve_mib, args.expert_window_mib, args.dense_window_mib)):
         raise ValueError("Memory limits must be 0..1048576 MiB")
-    if not 1 <= args.threads <= 512 or not 1 <= args.timeout <= 86400:
+    default_decode, default_prefill = _default_threads()
+    if args.threads is None:
+        threads = default_decode
+        threads_batch = args.threads_batch if args.threads_batch is not None else default_prefill
+    else:
+        threads = args.threads
+        threads_batch = args.threads_batch if args.threads_batch is not None else args.threads
+    if not 1 <= threads <= 512 or not 1 <= threads_batch <= 512 or not 1 <= args.timeout <= 86400:
         raise ValueError("Need 1..512 threads and 1..86400 seconds timeout")
     if hasattr(args, "max_tokens") and not 1 <= args.max_tokens < ctx:
         raise ValueError("--max-tokens must be positive and below --context")
+    fast = bool(getattr(args, "fast", False))
+    weight_only = args.weight_only if args.weight_only is not None else ("off" if fast else "fused")
+    if args.repack is not None:
+        repack = args.repack
+    else:
+        repack = False
+    verify_window = args.verify_window if args.verify_window is not None else (4 if fast and weight_only == "off" else 0)
+    draft_min = args.draft_min if args.draft_min is not None else 4
+    decode_policy = args.decode_policy
+    if fast and weight_only == "fused" and decode_policy == "legacy":
+        decode_policy = "bands"
+    reuse = bool(args.reuse or (fast and getattr(args, "cmd", "") == "chat"))
+    prefill_ring = 0 if weight_only == "off" else mode(args.flow)
+    kv_pages = "auto" if weight_only == "off" else "demand"
+    map_policy = "auto" if weight_only == "off" else "demand"
     model = args.model.expanduser().resolve()
     if not model.is_file():
         raise ValueError(f"GGUF file not found: {model}")
     return NativeConfig.for_model(
-        worker_path(args.build_dir, args.worker), model, weight_only="fused",
-        context=ctx, batch=batch, ubatch=micro, threads=args.threads, threads_batch=args.threads,
+        worker_path(args.build_dir, args.worker), model, weight_only=weight_only,
+        repack=repack, verify_window=verify_window, draft_min=draft_min,
+        context=ctx, batch=batch, ubatch=micro, threads=threads, threads_batch=threads_batch,
         dense_window_mib=args.dense_window_mib, dense_policy=args.dense_policy,
-        decode_policy=args.decode_policy, residual=args.residual, prefill_ring=mode(args.flow), stream_queue=events, reuse=False, snapshots_mib=0, answers_mib=0,
-        map_policy="demand", kv_pages="demand", telemetry=False, request_timeout=args.timeout,
+        decode_policy=decode_policy, residual=args.residual, prefill_ring=prefill_ring, stream_queue=events,
+        reuse=reuse, snapshots_mib=0, answers_mib=0,
+        map_policy=map_policy, kv_pages=kv_pages, telemetry=False, request_timeout=args.timeout,
         working_mib=args.working_mib, ram_reserve_mib=args.reserve_mib, expert_window_mib=args.expert_window_mib,
     )
 
 
 def inspect(cfg):
+    if cfg.weight_only == "off":
+        plan = cfg.diagnose()
+        if plan.get("backend") != "CPU":
+            raise EngineError("unexpected_precision_or_device", stage="diagnosis")
+        return plan
     return strict_cpu_plan(cfg)
 
 
-def run_prompt(session, args, prompt, flow, report=True):
+def run_prompt(session, args, prompt, flow, report=True, *, allow_reuse=False):
     chunks = []
 
     def stream(txt):
@@ -175,13 +234,16 @@ def run_prompt(session, args, prompt, flow, report=True):
         else:
             chunks.append(txt)
 
-    result = session.generate(prompt, chat=not args.raw, prefill_ring=flow, max_tokens=args.max_tokens,
-                              reasoning_effort=args.effort, cache=False, reset=True, reuse=False, on_token=stream)
+    use_reuse = bool(allow_reuse and session.config.reuse)
+    req_flow = None if session.config.weight_only == "off" else flow
+    result = session.generate(prompt, chat=not args.raw, prefill_ring=req_flow, max_tokens=args.max_tokens,
+                              reasoning_effort=args.effort, cache=False, reset=not use_reuse, reuse=use_reuse,
+                              on_token=stream)
     if report:
         print()
     elif "".join(chunks) != result["output"]:
         raise EngineError("stream_mismatch")
-    if result["generator_calls"] != 1 or result["reused_tokens"]:
+    if result["generator_calls"] != 1 or (not use_reuse and result["reused_tokens"]):
         raise EngineError("unexpected_cache_reuse")
     return result
 
@@ -208,7 +270,8 @@ def verify(s, args):
         status = s.status()
         if status["weight_usage"]["completed_graph_discrepancies"]:
             raise EngineError("unexpected_graph")
-        if any(set(status["observed_cache"][k]) != {"f32"} for k in ("k", "v")):
+        expected_kv = {"f32"} if s.config.weight_only != "off" else {s.config.k_cache}
+        if any(set(status["observed_cache"][k]) != expected_kv for k in ("k", "v")):
             raise EngineError("unexpected_kv_type")
         rows.append(summary(s, r, depth))
     emit(dict(equal_ids_and_text=True, one_worker=True, cached=False, runs=rows))
@@ -243,7 +306,7 @@ def serve(s, args, flow):
             print(":flow auto|0..4, :reset, :status, :quit")
         else:
             try:
-                reply = run_prompt(s, args, q, flow)
+                reply = run_prompt(s, args, q, flow, allow_reuse=True)
                 if args.stats:
                     emit(summary(s, reply, flow), info=True)
             except EngineError as e:
@@ -279,7 +342,22 @@ def main():
         p.add_argument("--flow", choices=MODES, default="auto")
         for field in ("context", "batch", "ubatch", "events"):
             p.add_argument("--" + field, type=int)
-        p.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
+        p.add_argument("--threads", type=int, default=None,
+                       help="Decode threads (default: physical CPU cores)")
+        p.add_argument("--threads-batch", type=int, default=None,
+                       help="Prefill batch threads (default: logical CPUs, or --threads when explicitly set)")
+        p.add_argument("--fast", action="store_true",
+                       help="High-speed CPU preset: integer Q4_K*Q8_K without repack bloat, bands, lossless n-gram verify=4/4")
+        p.add_argument("--weight-only", choices=("fused", "off", "reference"), default=None,
+                       help="Weight-only F32 path (fused/reference) or fast quantized integer dot path (off)")
+        p.add_argument("--repack", action=argparse.BooleanOptionalAction, default=None,
+                       help="Enable or disable CPU weight repacking (faster prefill, higher RAM)")
+        p.add_argument("--verify-window", type=int, default=None,
+                       help="Lossless n-gram target verification window (0..31)")
+        p.add_argument("--draft-min", type=int, default=None,
+                       help="Minimum n-gram prefix match for lossless verification (2..16)")
+        p.add_argument("--reuse", action="store_true",
+                       help="Reuse matching KV prefix across prompts in a session")
         p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")
         for field in ("working-mib", "reserve-mib", "expert-window-mib", "dense-window-mib"):
             p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")
@@ -324,13 +402,16 @@ def main():
             raise EngineError("wrong_dense_policy")
         if h.get("residual_mode", "baseline") != cfg.residual:
             raise EngineError("wrong_residual_mode")
-        check_strict_ready(h, cfg, plan)
+        if cfg.weight_only != "off":
+            check_strict_ready(h, cfg, plan)
+        elif h.get("backend") != "CPU":
+            raise EngineError("wrong_worker_or_precision", stage="startup")
         if args.cmd == "verify":
             verify(session, args)
         elif args.cmd == "chat":
             serve(session, args, cfg.prefill_ring)
         else:
-            r = run_prompt(session, args, args.prompt, cfg.prefill_ring)
+            r = run_prompt(session, args, args.prompt, cfg.prefill_ring, allow_reuse=cfg.reuse)
             if args.stats:
                 emit(summary(session, r, cfg.prefill_ring), info=True)
 
