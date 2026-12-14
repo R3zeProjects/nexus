@@ -1,0 +1,19 @@
+{"id":"empty","vec":[],"lex":[],"want":[]}
+{"id":"one","vec":[3],"lex":[],"want":[3]}
+{"id":"one_lexical","vec":[],"lex":["turn_8"],"want":[8]}
+{"id":"chronological_three","vec":[8,3,6],"lex":[],"want":[3,6,8]}
+{"id":"chronological_four","vec":[9,4,8,1],"lex":[],"want":[1,4,8,9]}
+{"id":"five_survive","vec":[6,9,2,5,3],"lex":[],"want":[2,3,5,6,9]}
+{"id":"seven_survive","vec":[33,12,100,54,5,7,2],"lex":[],"want":[2,5,7,12,33,54,100]}
+{"id":"select_before_sort","vec":[],"lex":["turn_8","turn_6","turn_5","turn_4","turn_1"],"want":[4,5,6,8]}
+{"id":"cut_tie","vec":[9,8,7,6,5],"lex":["turn_4","turn_3","turn_2"],"want":[3,4,7,8,9]}
+{"id":"overlap","vec":[10,20,30,40],"lex":["turn_40","turn_30","turn_20","turn_10"],"want":[10,20,30,40]}
+{"id":"repeat_vector","vec":[9,9,9,9,9],"lex":["turn_1","turn_2","turn_3","turn_4","turn_5"],"want":[1,2,3,4,9]}
+{"id":"repeat_lex","vec":[],"lex":["turn_7","turn_9","turn_7","turn_8","turn_4","turn_5"],"want":[4,7,8,9]}
+{"id":"multiple_votes","vec":[5,4,3,2],"lex":["turn_1","turn_1","turn_2"],"want":[1,2,4,5]}
+{"id":"prefix_alias","vec":[42],"lex":["homonym_42","doc_9","other__3"],"want":[3,9,42]}
+{"id":"numeric_suffix","vec":[],"lex":["turn_٠٢","turn_0001","формат_３","turn_0","turn_-1","x","turn_5 "],"want":[1,2,3]}
+{"id":"missing_rank","vec":[8,6,5,4],"lex":["other","turn_1","turn_2"],"want":[1,5,6,8]}
+{"id":"unrepresentable","vec":[],"lex":["turn_²"],"want":"ValueError"}
+{"id":"upper_sqlite","vec":[9223372036854775807],"lex":["turn_9223372036854775807"],"want":[9223372036854775807]}
+{"id":"mixed_scripts","vec":[],"lex":["turn_10","А_𝟠","turn_2.0","turn_+3","turn_4\t","turn_١٠"],"want":[8,10]}

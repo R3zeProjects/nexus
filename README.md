@@ -1,6 +1,11 @@
-# Nexus AI · Titan (`0.8.0`)
+# Nexus AI · Titan (`0.8.1`)
 
-> **Working branch, not a full release.** This first increment (F04 S01) connects the bounded
+> **Working branch, not a full release.** F05 S01 adds optional reciprocal rank fusion (RRF).
+> To combine vector and lexical results, pass `ComponentFactories(fusion=nexus_f05.Fusion())`
+> as `components` to `NexusMemory` or `NexusEngine`. The default fusion policy is unchanged.
+> The opt-in adapter expects canonical `turn_N` IDs unless you select `binding="compat"`.
+>
+> F04 S01 connects the bounded
 > text splitter to `nexus_simple.chunk_text` and the default memory chunker. For exact source
 > offsets and whitespace, use `nexus_f04.split_source`. Oversized calls raise
 > `nexus_f04.QuotaError` rather than returning truncated text.
@@ -9,7 +14,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.0-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.1-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

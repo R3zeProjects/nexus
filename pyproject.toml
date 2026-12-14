@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus_simple"
-version = "0.8.0"
+version = "0.8.1"
 description = "Local-first AI suite: O(1)-VRAM infinite memory, native MoE/dense C++ engine, <5 GB VRAM Triton NF4->FP8 image generation, and multimodal studio"
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial" }
@@ -43,7 +43,7 @@ Security = "https://github.com/R3zeProjects/nexus/security/advisories/new"
 Author = "https://github.com/R3zeProjects"
 
 [tool.setuptools.packages.find]
-include = ["nexus_simple*", "nexus_f04*", "nexus_image*", "nexus_studio*"]
+include = ["nexus_simple*", "nexus_f04*", "nexus_f05*", "nexus_image*", "nexus_studio*"]
 
 [tool.setuptools.package-data]
 "nexus_simple.bpcn" = ["weights/*.zip"]
