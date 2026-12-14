@@ -190,3 +190,79 @@ def test_start_fast_preset_and_thread_topology(tmp_path):
     assert strict_cfg.weight_only == "fused"
     assert strict_cfg.threads == 2 and strict_cfg.threads_batch == 2
     assert strict_cfg.verify_window == 0 and strict_cfg.reuse is False
+
+
+def test_start_gpu_config_and_auto_detection(tmp_path, monkeypatch):
+    ns = runpy.run_path(str(ROOT / "start.py"))
+    binary_dir = tmp_path / "bin"
+    binary_dir.mkdir()
+    worker = binary_dir / ("nexus-engine-titan.exe" if os.name == "nt" else "nexus-engine-titan")
+    worker.touch()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+
+    fake_devices = json.dumps({
+        "event": "devices",
+        "devices": [
+            {"backend": "Vulkan", "name": "Vulkan0", "free": 16 * 1024 * 1024 * 1024, "total": 16 * 1024 * 1024 * 1024},
+            {"backend": "CPU", "name": "CPU", "free": 32 * 1024 * 1024 * 1024, "total": 32 * 1024 * 1024 * 1024},
+        ],
+    })
+
+    def fake_run(cmd, **kwargs):
+        assert cmd == [str(worker), "--list-devices"]
+        return SimpleNamespace(returncode=0, stdout="ggml_vulkan: Found 1 Vulkan devices:\n" + fake_devices + "\n", stderr="")
+
+    monkeypatch.setattr(ns["subprocess"], "run", fake_run)
+    dev, budget = ns["detect_gpu_budget"](worker)
+    assert dev == "Vulkan0" and budget == 14336
+
+    args = SimpleNamespace(
+        cmd="ask", build_dir=tmp_path, worker=worker, model=model,
+        profile="balanced", context=2048, batch=None, ubatch=None, events=32,
+        threads=None, threads_batch=None, timeout=60, max_tokens=16,
+        working_mib=0, reserve_mib=0, expert_window_mib=0, dense_window_mib=0,
+        dense_policy="legacy", decode_policy="legacy", residual="baseline",
+        flow="auto", fast=True, weight_only=None, repack=None,
+        verify_window=None, draft_min=None, reuse=False,
+        gpu_mib=0, gpu_auto=True, device=None, vk_tile_head=True,
+    )
+    ask_cfg = ns["make_config"](args)
+    assert ask_cfg.device == "Vulkan0" and ask_cfg.gpu_mib == 14336
+    assert ask_cfg.graph_top1 is True and ask_cfg.vk_tile_head is True
+    assert ask_cfg.weight_only == "off" and ask_cfg.repack is False
+    assert ask_cfg.verify_window == 0 and ask_cfg.batch == 64 and ask_cfg.ubatch == 32
+
+    args.cmd = "chat"
+    chat_cfg = ns["make_config"](args)
+    assert chat_cfg.batch == 512 and chat_cfg.ubatch == 512 and chat_cfg.reuse is True
+
+
+def test_start_build_gpu_vulkan_flags(tmp_path, monkeypatch):
+    ns = runpy.run_path(str(ROOT / "start.py"))
+    commands = []
+    build_dir = tmp_path / "build-vk"
+    bin_dir = build_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("nexus-engine", "nexus-engine-titan"):
+        (bin_dir / (name + (".exe" if os.name == "nt" else ""))).touch()
+
+    def fake_run(cmd, **kwargs):
+        commands.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(ns["subprocess"], "run", fake_run)
+    monkeypatch.setitem(ns["build"].__globals__, "_windows_msvc_env", lambda: None)
+    args = SimpleNamespace(
+        build_dir=build_dir, jobs=4, isa="avx2", titan_cpu=True, gpu="vulkan", skip_tests=True,
+    )
+    ns["build"](args)
+    cfg_cmd = commands[0]
+    assert "-DGGML_VULKAN=ON" in cfg_cmd and "-DGGML_CUDA=OFF" in cfg_cmd
+    assert "-DNEXUS_TITAN_CPU=ON" in cfg_cmd and "-DNEXUS_TITAN_GPU=ON" in cfg_cmd
+
+    commands.clear()
+    args.gpu = "off"
+    ns["build"](args)
+    cpu_cmd = commands[0]
+    assert "-DGGML_VULKAN=OFF" in cpu_cmd and "-DNEXUS_TITAN_GPU=ON" not in cpu_cmd

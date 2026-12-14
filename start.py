@@ -93,6 +93,9 @@ def build(args):
                      "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     else:
         isa_flags = cmake_flags_for_isa(isa)
+    gpu = getattr(args, "gpu", "off")
+    if gpu not in ("off", "vulkan", "cuda"):
+        raise ValueError("--gpu must be off, vulkan or cuda")
     configure = [
         "cmake",
         "-S",
@@ -102,17 +105,30 @@ def build(args):
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBUILD_SHARED_LIBS=OFF",
         *isa_flags,
-        "-DGGML_VULKAN=OFF",
+        "-DGGML_VULKAN=" + ("ON" if gpu == "vulkan" else "OFF"),
+        "-DGGML_CUDA=" + ("ON" if gpu == "cuda" else "OFF"),
         "-DLLAMA_NEXUS=ON",
         "-DLLAMA_NEXUS_CORE=ON",
         "-DNEXUS_BUILD_TESTS=ON",
         "-DNEXUS_TITAN_CPU=" + ("ON" if titan_cpu else "OFF"),
     ]
+    if titan_cpu and gpu != "off":
+        configure.append("-DNEXUS_TITAN_GPU=ON")
     build_env = None
     if os.name == "nt":
         build_env = _windows_msvc_env()
         if build_env is not None:
             configure += ["-G", "Ninja"]
+            if gpu == "vulkan" and not build_env.get("VULKAN_SDK"):
+                vk_root = Path(r"C:\VulkanSDK")
+                if vk_root.is_dir():
+                    versions = sorted((p for p in vk_root.iterdir() if p.is_dir()), reverse=True)
+                    if versions:
+                        sdk = versions[0]
+                        build_env["VULKAN_SDK"] = str(sdk)
+                        vk_bin = str(sdk / "Bin")
+                        path_key = "PATH" if "PATH" in build_env else "Path"
+                        build_env[path_key] = vk_bin + os.pathsep + build_env.get(path_key, "")
     elif shutil.which("ninja"):
         configure += ["-G", "Ninja"]
     subprocess.run(configure, check=True, env=build_env)
@@ -126,7 +142,8 @@ def build(args):
     if titan_cpu:
         titan_name = "nexus-engine-titan.exe" if os.name == "nt" else "nexus-engine-titan"
         candidate = worker_path(build_dir, build_dir / "bin" / titan_name)
-        print("Titan CPU (opt in with --worker):", candidate)
+        tag = f"Titan ({gpu.upper()}, opt in with --worker):" if gpu != "off" else "Titan CPU (opt in with --worker):"
+        print(tag, candidate)
 
 
 def mode(value):
@@ -165,11 +182,54 @@ def _default_threads() -> tuple[int, int]:
     return max(1, min(physical, 512)), max(1, min(logical, 512))
 
 
+def detect_gpu_budget(worker: Path, explicit_device: str | None = None, reserve_mib: int = 2048) -> tuple[str, int]:
+    """Query worker --list-devices and pick a GPU device + safe VRAM budget in MiB."""
+    proc = subprocess.run([str(worker), "--list-devices"], capture_output=True, text=True, timeout=30, check=True)
+    devices = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if payload.get("event") == "devices" and isinstance(payload.get("devices"), list):
+            devices = payload["devices"]
+            break
+    gpus = [d for d in devices if d.get("backend") in ("Vulkan", "CUDA") and int(d.get("free") or 0) > 0]
+    if explicit_device:
+        gpus = [d for d in gpus if d.get("name") == explicit_device]
+    if not gpus:
+        raise ValueError(f"No GPU device available in {worker.name}" + (f" matching {explicit_device}" if explicit_device else ""))
+    best = max(gpus, key=lambda d: int(d.get("free") or 0))
+    free_mib = int(best["free"]) // (1024 * 1024)
+    if free_mib <= 512:
+        raise ValueError(f"GPU {best['name']} has too little free VRAM ({free_mib} MiB)")
+    budget = max(512, free_mib - reserve_mib)
+    return str(best["name"]), budget
+
+
 def make_config(args):
     ctx, batch, micro, events = PROFILES[args.profile]
     ctx = args.context if args.context is not None else ctx
-    batch = args.batch if args.batch is not None else min(ctx, batch)
-    micro = args.ubatch if args.ubatch is not None else min(batch, micro)
+    fast = bool(getattr(args, "fast", False))
+    gpu_mib = int(getattr(args, "gpu_mib", 0) or 0)
+    gpu_auto = bool(getattr(args, "gpu_auto", False))
+    device = getattr(args, "device", None)
+    gpu_requested = gpu_mib > 0 or gpu_auto
+    if args.batch is not None:
+        batch = args.batch
+    elif fast and gpu_requested and getattr(args, "cmd", "") == "chat":
+        batch = min(ctx, 512)
+    else:
+        batch = min(ctx, batch)
+    if args.ubatch is not None:
+        micro = args.ubatch
+    elif fast and gpu_requested and getattr(args, "cmd", "") == "chat":
+        micro = min(batch, 512)
+    else:
+        micro = min(batch, micro)
     events = args.events if args.events is not None else events
     if not 64 <= ctx <= 1048576 or not 1 <= micro <= batch <= min(ctx, 65536):
         raise ValueError("Need 64..1048576 context and 1 <= ubatch <= batch <= min(65536, context)")
@@ -186,13 +246,25 @@ def make_config(args):
         raise ValueError("Need 1..512 threads and 1..86400 seconds timeout")
     if hasattr(args, "max_tokens") and not 1 <= args.max_tokens < ctx:
         raise ValueError("--max-tokens must be positive and below --context")
-    fast = bool(getattr(args, "fast", False))
-    weight_only = args.weight_only if args.weight_only is not None else ("off" if fast else "fused")
+    vk_tile_head = bool(getattr(args, "vk_tile_head", False))
+    if not 0 <= gpu_mib <= 1048576:
+        raise ValueError("--gpu-mib must be 0..1048576")
+    model = args.model.expanduser().resolve()
+    if not model.is_file():
+        raise ValueError(f"GGUF file not found: {model}")
+    worker = worker_path(args.build_dir, args.worker)
+    if gpu_auto and gpu_mib == 0:
+        device, gpu_mib = detect_gpu_budget(worker, explicit_device=device)
+    weight_only = args.weight_only if args.weight_only is not None else ("off" if (fast or gpu_mib > 0) else "fused")
     if args.repack is not None:
         repack = args.repack
     else:
         repack = False
-    verify_window = args.verify_window if args.verify_window is not None else (4 if fast and weight_only == "off" else 0)
+    verify_window = (
+        args.verify_window
+        if args.verify_window is not None
+        else (4 if fast and weight_only == "off" and gpu_mib == 0 else 0)
+    )
     draft_min = args.draft_min if args.draft_min is not None else 4
     decode_policy = args.decode_policy
     if fast and weight_only == "fused" and decode_policy == "legacy":
@@ -201,12 +273,11 @@ def make_config(args):
     prefill_ring = 0 if weight_only == "off" else mode(args.flow)
     kv_pages = "auto" if weight_only == "off" else "demand"
     map_policy = "auto" if weight_only == "off" else "demand"
-    model = args.model.expanduser().resolve()
-    if not model.is_file():
-        raise ValueError(f"GGUF file not found: {model}")
+    graph_top1 = gpu_mib > 0
     return NativeConfig.for_model(
-        worker_path(args.build_dir, args.worker), model, weight_only=weight_only,
+        worker, model, weight_only=weight_only,
         repack=repack, verify_window=verify_window, draft_min=draft_min,
+        gpu_mib=gpu_mib, device=device, vk_tile_head=vk_tile_head, graph_top1=graph_top1,
         context=ctx, batch=batch, ubatch=micro, threads=threads, threads_batch=threads_batch,
         dense_window_mib=args.dense_window_mib, dense_policy=args.dense_policy,
         decode_policy=decode_policy, residual=args.residual, prefill_ring=prefill_ring, stream_queue=events,
@@ -219,7 +290,7 @@ def make_config(args):
 def inspect(cfg):
     if cfg.weight_only == "off":
         plan = cfg.diagnose()
-        if plan.get("backend") != "CPU":
+        if plan.get("backend") not in ("CPU", "Vulkan", "CUDA"):
             raise EngineError("unexpected_precision_or_device", stage="diagnosis")
         return plan
     return strict_cpu_plan(cfg)
@@ -268,10 +339,13 @@ def verify(s, args):
             raise EngineError("empty_output_or_different_tokens_text_length_or_worker")
         expected = actual
         status = s.status()
-        if status["weight_usage"]["completed_graph_discrepancies"]:
+        if status.get("weight_usage") and status["weight_usage"]["completed_graph_discrepancies"]:
             raise EngineError("unexpected_graph")
         expected_kv = {"f32"} if s.config.weight_only != "off" else {s.config.k_cache}
-        if any(set(status["observed_cache"][k]) != expected_kv for k in ("k", "v")):
+        observed = status.get("observed_cache")
+        if s.config.weight_only != "off" and observed is None:
+            raise EngineError("unexpected_kv_type")
+        if observed is not None and any(set(observed[k]) != expected_kv for k in ("k", "v")):
             raise EngineError("unexpected_kv_type")
         rows.append(summary(s, r, depth))
     emit(dict(equal_ids_and_text=True, one_worker=True, cached=False, runs=rows))
@@ -327,6 +401,8 @@ def main():
                            help="Target CPU instruction set (auto detects host CPU capabilities)")
             p.add_argument("--titan-cpu", action="store_true",
                            help="Also build nexus-engine-titan (Linux x86_64 GCC or Windows x64 MSVC; explicit sse42, avx, avx2 or avx512)")
+            p.add_argument("--gpu", choices=("off", "vulkan", "cuda"), default="off",
+                           help="Optional GPU backend to build into nexus-engine / nexus-engine-titan (off, vulkan, cuda)")
             p.add_argument("--skip-tests", action="store_true",
                            help="Skip running ctest after build (useful for cross-ISA builds like avx512)")
             continue
@@ -358,6 +434,14 @@ def main():
                        help="Minimum n-gram prefix match for lossless verification (2..16)")
         p.add_argument("--reuse", action="store_true",
                        help="Reuse matching KV prefix across prompts in a session")
+        p.add_argument("--gpu-mib", type=int, default=0,
+                       help="GPU VRAM weight budget in MiB (0 disables GPU offload; e.g. 14000 for 16 GB GPU)")
+        p.add_argument("--gpu-auto", action="store_true",
+                       help="Automatically detect GPU via --list-devices and set safe VRAM budget")
+        p.add_argument("--device", default=None,
+                       help="Explicit GPU device name (e.g. Vulkan0, CUDA0; requires --gpu-mib or --gpu-auto)")
+        p.add_argument("--vk-tile-head", action="store_true",
+                       help="Enable tiled Vulkan output head projection (requires --gpu-mib)")
         p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")
         for field in ("working-mib", "reserve-mib", "expert-window-mib", "dense-window-mib"):
             p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")
@@ -384,8 +468,12 @@ def main():
     if plan.get("dense_policy", "legacy") != cfg.dense_policy:
         raise EngineError("wrong_dense_policy")
     if args.cmd == "doctor":
-        emit(dict(selection=plan, precision="original weights / F32 dot inputs and attention KV",
-                  gpu_admission="BLOCKED", gpu_metrics="NOT_MEASURED", reason="strict_gpu_kernel_unavailable",
+        gpu_active = cfg.gpu_mib > 0 and plan.get("backend") in ("Vulkan", "CUDA")
+        emit(dict(selection=plan,
+                  precision="original weights / F32 dot inputs and attention KV" if cfg.weight_only != "off" else "backend quantized dot / F16 KV",
+                  gpu_admission="ADMITTED" if gpu_active else "BLOCKED",
+                  gpu_metrics="ACTIVE" if gpu_active else "NOT_MEASURED",
+                  reason=None if gpu_active else "strict_gpu_kernel_unavailable",
                   peak_vram_baseline_bytes=None, peak_vram_candidate_bytes=None, vram_ratio=None, combined_pass=False,
                   flow=cfg.prefill_ring, events=cfg.stream_queue,
                   note="Metadata check, not an inference test, checksum or RAM guarantee."))
@@ -404,7 +492,7 @@ def main():
             raise EngineError("wrong_residual_mode")
         if cfg.weight_only != "off":
             check_strict_ready(h, cfg, plan)
-        elif h.get("backend") != "CPU":
+        elif h.get("backend") not in ("CPU", "Vulkan", "CUDA"):
             raise EngineError("wrong_worker_or_precision", stage="startup")
         if args.cmd == "verify":
             verify(session, args)

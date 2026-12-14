@@ -3,8 +3,8 @@
 ## Текущий статус и следующий шаг
 
 - **Базовая линия готова.** В [отчёте N09d](benchmarks/windows-x64.md) зафиксирован `STOCK_BASELINE_ONLY`: штатный Nexus **0.7.4** прошёл 20/20 CTest на Windows 10 x64/MSVC в режиме SSE4.2.
-- **Нативная сборка Titan на Windows x64 / MSVC (W02–W04): пройдена для CPU (`sse42`).** Единый код ядра Titan (`--titan-cpu`) теперь собирается под Windows x64 / MSVC >= 19.38 + Ninja за счёт платформенных стражей (`_WIN32`/`_MSC_VER`/`MSVC`) без изменения Linux-веток. Пройдено **378/378 CTest** (включая статический C API `nexus-titan.lib`), подтверждена карта статической линковки `nexus-engine-titan.map`, переключение `штатный → Titan → штатный` на кириллической синтетической GGUF и **141/142 pytest** (`test_titan_*.py`; 1 CUDA-only пропуск).
-- **Физический GPU и замер скорости:** `NOT RUN` (результаты Windows CPU и физического GPU учитываются отдельно).
+- **Нативная сборка Titan на Windows x64 / MSVC (W02–W04): пройдена для CPU (`sse42`, `avx2`).** Единый код ядра Titan (`--titan-cpu`) собирается под Windows x64 / MSVC >= 19.38 + Ninja под `/W4 /WX` за счёт платформенных стражей (`_WIN32`/`_MSC_VER`/`MSVC`) без изменения Linux-веток. Пройдено **378/378 CTest** (включая статический C API `nexus-titan.lib`), подтверждена карта статической линковки `nexus-engine-titan.map`, переключение `штатный → Titan → штатный` на кириллической синтетической GGUF и `pytest` (`test_titan_*.py`).
+- **Физический GPU (Vulkan, отдельно от CPU-only):** пройдена сборка `--titan-cpu --isa avx2 --gpu vulkan` под MSVC `/W4 /WX` (684/684 целей, **360/360 CTest**), подтверждены `Vulkan0` (`NV_coopmat2v`, `vulkan_control_v1: true`, `--probe-vulkan Vulkan0`), `start.py verify --gpu-auto` (`equal_ids_and_text: true`) и замеры на 8B–9B GGUF моделях (**48.99 tok/s** decode, **2430 tok/s** prefill, **41.2 мс** multi-turn `--reuse` TTFT на RTX 4060 Ti 16 GB). Подробности в [сводке Windows x64](benchmarks/windows-x64.md).
 
 ## Как собрать и проверить ядро Titan на Windows x64 (MSVC)
 
@@ -15,6 +15,15 @@ py -3.12 -B start.py build --build-dir C:\titan-win-sse42 --titan-cpu --isa sse4
 set "TITAN_CPU_BUILD=C:\titan-win-sse42"
 set "TITAN_SESSION_ENGINE=C:\titan-win-sse42\bin\nexus-engine-titan.exe"
 py -3.12 -m pytest tests/test_titan_cpu.py tests/test_titan_isa.py tests/test_titan_session.py -v
+```
+
+### Сборка и запуск с Vulkan GPU (отдельный каталог, требуется Vulkan SDK)
+
+```cmd
+py -3.12 -B start.py build --build-dir C:\titan-win-vulkan --titan-cpu --isa avx2 --gpu vulkan --jobs 8
+py -3.12 -B start.py doctor --build-dir C:\titan-win-vulkan --worker C:\titan-win-vulkan\bin\nexus-engine-titan.exe --model <model.gguf> --gpu-auto
+py -3.12 -B start.py verify --build-dir C:\titan-win-vulkan --worker C:\titan-win-vulkan\bin\nexus-engine-titan.exe --model <model.gguf> --gpu-auto
+py -3.12 -B start.py ask --build-dir C:\titan-win-vulkan --worker C:\titan-win-vulkan\bin\nexus-engine-titan.exe --model <model.gguf> --gpu-auto --fast --stats --prompt "..."
 ```
 
 Поддерживаются явные профили `--isa sse42`, `avx`, `avx2`, `avx512` (допуск хоста проверяется через Win32 `IsProcessorFeaturePresent`; при кросс-сборке можно указать `--skip-tests`). **Не нужно повторять `stock` сейчас**, если стенд и окружение не менялись.

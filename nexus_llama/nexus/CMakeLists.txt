@@ -64,6 +64,6 @@ if (NEXUS_BUILD_TESTS)
 endif()
 
 option(NEXUS_TITAN_C "Build the optional static Titan CPU C API alongside nexus" OFF)
-if (NEXUS_TITAN_C OR NEXUS_TITAN_CPU)
+if (NEXUS_TITAN_C OR (NEXUS_TITAN_CPU AND NOT NEXUS_TITAN_GPU))
     add_subdirectory(titan)
 endif()

@@ -79,7 +79,42 @@
 
 ---
 
-## 2. Базовая линия эталона v0.7.4 (стенд N09d, `STOCK_BASELINE_ONLY`)
+## 2. Физический GPU: NVIDIA GeForce RTX 4060 Ti 16 GB (Vulkan, Windows x64 / MSVC)
+
+Результаты физического GPU собраны и замерены отдельно от строгих CPU-only проверок (`NEXUS_TITAN_GPU=ON` + `GGML_VULKAN=ON`; CPU-only путь `NEXUS_TITAN_GPU=OFF` и статический C API `nexus-titan.lib` не затронуты).
+
+| Поле | Значение |
+|---|---|
+| Дата / ОС | 2026-12-14 · Windows 10 Pro x64 (`10.0.19045`) |
+| GPU / драйвер | NVIDIA GeForce RTX 4060 Ti 16 GB (`16380 MiB`, driver `621.47`, Resizable BAR: `on`) |
+| Vulkan SDK / шейдеры | Vulkan SDK `1.4.363.0` (`glslc` с `GL_KHR_cooperative_matrix`, `GL_NV_cooperative_matrix2`, `GL_NV_cooperative_matrix_decode_vector`, `GL_EXT_integer_dot_product`, `GL_EXT_bfloat16`) |
+| Сборка (`--titan-cpu --isa avx2 --gpu vulkan`) | **684 / 684 целей** под MSVC `/W4 /WX`, 0 ошибок |
+| `CTest` (Release, Vulkan build) | **360 / 360 passed (100%, 30.34 с)** |
+| Устройство / контроль памяти | `Vulkan0` · `fp16: 1`, `bf16: 1`, `int dot: 1`, `matrix cores: NV_coopmat2v`, `vulkan_control_v1: true`, `--probe-vulkan Vulkan0` → `recovered: true` |
+| `start.py verify --gpu-auto` (`Qwen3-8B-Q4_K_M`) | **`equal_ids_and_text: true`**, `one_worker: true`, `cached: false` (4/4 прогона, до **48.85 tok/s**, TTFT **165.1 мс** на 156 входных токенов) |
+
+### SHA-256 GPU-артефактов (`avx2 + vulkan`, MSVC `/W4 /WX`, Windows x64)
+
+| Профиль | Файл | Размер (байт) | SHA-256 |
+|---|---|---:|---|
+| `avx2+vulkan` | `nexus-engine.exe` | 49 968 640 | `556ba593cf89b33f04b4d85e501847573e47240cd898bc2d0fa5997b73aaceec` |
+| `avx2+vulkan` | `nexus-engine-titan.exe` | 50 052 608 | `c702cb364816a756aec7ea4258c4c156eb1f45932648347f198fb8b0856a2dc8` |
+
+### Замеры на реальных 8B–9B GGUF моделях (RTX 4060 Ti 16 GB, Vulkan, `--graph-top1`)
+
+| Модель | Движок / режим | Слои GPU | Peak VRAM | TTFT (short, 21 tok) | Decode (short, 64 tok) | Code (88 in / 128 out) | Prefill (675 tok) | Multi-turn `--reuse` TTFT | Ускорение decode vs CPU default (`1.29 tok/s`) |
+|---|---|---|---:|---:|---:|---|---:|---:|---|
+| `Qwen3-8B-Q4_K_M` (4.68 GiB) | Titan Vulkan (`batch=64/32`, `--graph-top1`) | 37/38 | 4752.2 MiB | **41.6 мс** | **48.56 tok/s** | **46.64 tok/s** (TTFT 124.4 мс, 2.85 с) | **933.2 tok/s** (723.3 мс) | **43.7 мс** (654/671 reused) | **37.6×** (16.6× vs CPU `--fast`) |
+| `Qwen3-8B-Q4_K_M` (4.68 GiB) | Titan Vulkan (`batch=512/512`, `--graph-top1`) | 37/38 | 4862.7 MiB | **41.8 мс** | **48.99 tok/s** | **47.20 tok/s** (TTFT 104.2 мс, 2.80 с) | **2430.2 tok/s** (**277.8 мс**) | **41.2 мс** (654/671 reused) | **38.0×** (16.8× vs CPU `--fast`) |
+| `Qwen3-8B-Q4_K_M` (4.68 GiB) | `start.py ask --gpu-auto --fast` (холодный CLI) | 37/38 | 4855.5 MiB | **68.3 мс** | **48.13 tok/s** | — | — | — | **37.3×** (20.7× по полному времени) |
+| `Qwen3-8B-Q4_K_M` (4.68 GiB) | Stock `nexus-engine.exe` Vulkan (`batch=64/32`) | 37/38 | 4851.1 MiB | 41.3 мс | 49.08 tok/s | 48.60 tok/s (TTFT **3127.1 мс**, **5.74 с**) | — | — | Titan в **2.05× быстрее** по полному времени на кодовом промпте за счёт `--graph-top1` |
+| `Qwen3.5-9B-Q4_K_M` (5.29 GiB) | Titan Vulkan (`batch=64/32`, `--graph-top1`) | 33/34 | 4985.0 MiB | **46.8 мс** | **43.07 tok/s** | **39.88 tok/s** (TTFT 149.6 мс, 3.33 с) | **738.9 tok/s** (913.5 мс) | — (гибридная модель) | ~**33×** к CPU default 8B |
+
+> Паритет вывода: `graph_top1`, `direct_logits`, `vk_tile_head`, `vk_queue=transfer` и `verify_window=4` дали 100% побайтово идентичный вывод на `Qwen3-8B-Q4_K_M` (`PARITY: True`), совпадающий с детерминированным выводом CPU-сборки. При свободной видеокарте достигается ~234 GB/s эффективной пропускной способности из 288 GB/s GDDR6 RTX 4060 Ti (~81% аппаратного потолка).
+
+---
+
+## 3. Базовая линия эталона v0.7.4 (стенд N09d, `STOCK_BASELINE_ONLY`)
 
 | Поле | Значение |
 |---|---|

@@ -19,11 +19,20 @@ if(CMAKE_VERSION VERSION_LESS 3.20
    OR NOT CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_CONFIGURATION_TYPES)
   message(FATAL_ERROR "NEXUS_TITAN_CPU requires CMake >= 3.20, x86_64 Linux (GCC >= 13) or Windows (MSVC >= 19.38) and single-config Release")
 endif()
+option(NEXUS_TITAN_GPU "Allow optional GPU backend (Vulkan/CUDA) in nexus-engine-titan" OFF)
+set(titan_backends_ok FALSE)
+if(NEXUS_TITAN_GPU)
+  if(GGML_VULKAN OR GGML_CUDA)
+    set(titan_backends_ok TRUE)
+  endif()
+elseif(GGML_AVAILABLE_BACKENDS STREQUAL "ggml-cpu")
+  set(titan_backends_ok TRUE)
+endif()
 if(BUILD_SHARED_LIBS OR LLAMA_USE_SYSTEM_GGML OR GGML_BACKEND_DL OR GGML_CPU_ALL_VARIANTS
-   OR NOT TARGET ggml-cpu OR NOT TARGET ggml-base OR NOT GGML_AVAILABLE_BACKENDS STREQUAL "ggml-cpu"
+   OR NOT TARGET ggml-cpu OR NOT TARGET ggml-base OR NOT titan_backends_ok
    OR NOT GGML_OPENMP OR GGML_NATIVE OR GGML_LTO OR LLAMA_LTO
    OR CMAKE_INTERPROCEDURAL_OPTIMIZATION OR CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE)
-  message(FATAL_ERROR "NEXUS_TITAN_CPU requires a static in-tree CPU profile with OpenMP, no native flags or LTO")
+  message(FATAL_ERROR "NEXUS_TITAN_CPU requires a static in-tree CPU profile with OpenMP, no native flags or LTO (pass NEXUS_TITAN_GPU=ON for Vulkan/CUDA)")
 endif()
 include(isa.cmake)
 
@@ -106,5 +115,7 @@ if(NEXUS_BUILD_TESTS)
   target_link_libraries(test-titan-isa PRIVATE ggml)
   add_test(NAME titan-cpu-isa COMMAND test-titan-isa "${NEXUS_TITAN_ISA}")
   set_tests_properties(titan-cpu-isa PROPERTIES TIMEOUT 20)
-  include("${titan_root}/nexus/titan/tests/placement.cmake")
+  if(TARGET nexus-titan)
+    include("${titan_root}/nexus/titan/tests/placement.cmake")
+  endif()
 endif()
