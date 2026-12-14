@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 namespace titan::decoder::v1::detail { class Prefix; class Journal; class Delta; }
 
@@ -23,6 +24,12 @@ struct Snapshot final {
     Count checkpoint_index{};
     AnswerState answers{};
     Count answer_index{};
+};
+/// Borrowed only while turn() owns the phase. No system text is saved across calls.
+struct Turn final {
+    View prompt;
+    bool chat=false;
+    std::optional<View> system{},reasoning_effort{};
 };
 struct Continuation final {
     ByteSinkV1* sink{};
@@ -75,7 +82,7 @@ class Prepared final {
         ~Memory();
     } memory_;
     Prepared(cpu::wt::Store,tok::Owner,Options) noexcept;
-    [[nodiscard]] Result respond(View,Token,Continuation,std::stop_token) noexcept;
+    [[nodiscard]] Result respond(Turn,Token,Continuation,std::stop_token) noexcept;
 public:
     ~Prepared();
     Prepared(const Prepared&)=delete;
@@ -88,6 +95,10 @@ public:
     [[nodiscard]] Result stream(View,Token,ByteSinkV1&,std::stop_token = {}) noexcept;
     /// Checkpoint or answer owners. Only prepare_answers enables full replay.
     [[nodiscard]] Result continue_from(View,Token,Continuation,std::stop_token = {}) noexcept;
+    /// Explicit text/chat selection, with the same ownership and recovery rules.
+    [[nodiscard]] Result turn(Turn,Token,Continuation = {},std::stop_token = {}) noexcept;
+    /// Immutable metadata. Missing or unsupported templates never disable plain text.
+    [[nodiscard]] titan::chat::v1::Plan chat_profile() const noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
     /// Verify every retained cut. A successful audit does not change either tape.

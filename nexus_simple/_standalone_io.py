@@ -32,6 +32,7 @@ class Launch:
     session_bytes: int | None = None  # explicitly requested prefix only
     checkpoints: CheckpointOptions | None = None
     answers: AnswerOptions | None = None
+    chat_enabled: bool = False
 
 
 class EndpointV1(Protocol):
@@ -269,6 +270,8 @@ def start(spec: Launch, deadline: int) -> Endpoint:
         raise TitanProcessError("unsupported_platform")
     if type(spec.profile) is not str or spec.profile not in ("direct", "staged"):
         raise ValueError("invalid profile")
+    if type(spec.chat_enabled) is not bool:
+        raise ValueError("invalid chat mode")
     if spec.session_bytes is not None and (
         type(spec.session_bytes) is not int or not 1 <= spec.session_bytes <= 1 << 30
     ):
@@ -307,8 +310,10 @@ def start(spec: Launch, deadline: int) -> Endpoint:
             if spec.answers is not None:
                 service = "--serve-v6"
                 extra.extend(spec.answers.arguments())
-                if spec.checkpoints is not None:
-                    extra.extend(["--snapshot-codec", spec.checkpoints.codec])
+            if spec.chat_enabled:
+                service = "--serve-v7"
+            if spec.checkpoints is not None and (spec.chat_enabled or spec.answers is not None):
+                extra.extend(["--snapshot-codec", spec.checkpoints.codec])
             _left(deadline)
             child = subprocess.Popen(
                 [

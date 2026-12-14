@@ -98,6 +98,7 @@ Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token 
 View reason(const Failure& failure) noexcept {
     if (const auto* why=std::get_if<tok::Error>(&failure)) return tok::reason(*why);
     if (const auto* why=std::get_if<cpu::Failure>(&failure)) return cpu::reason(*why);
+    if (const auto* why=std::get_if<titan::chat::v1::Error>(&failure)) return titan::chat::v1::reason(*why);
     switch (std::get<Error>(failure)) {
     case Error::cancelled: return "cancelled";
     case Error::store_closed: return "store_closed";

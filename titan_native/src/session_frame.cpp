@@ -23,8 +23,9 @@ constexpr bool caching(Grammar g) noexcept {
 namespace wire=nexus::next::v1::wire;
 constexpr auto syntax=E::invalid_json;
 constexpr auto invalid=E::invalid_json_fields;
-constexpr std::array<View,12> keys{
-    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset","timeout_ms","namespace"
+constexpr std::array<View,14> keys{
+    "op","id","prompt","max_tokens","chat","cache","reuse","restore_only","stream","reset","timeout_ms","namespace",
+    "system","reasoning_effort"
 };
 void expect(bool ok,E error=syntax) {
     if (!ok) throw error;
@@ -121,9 +122,15 @@ public:
         }
         throw syntax;
     }
-    void field(Request& request,View key,Grammar grammar) {
+    void field(Request& request,View key,Grammar grammar,bool turns) {
         const bool live=grammar!=Grammar::basic;
         if (key=="id") request.id=identifier();
+        else if (key=="system" || key=="reasoning_effort") {
+            expect(turns && rest_.starts_with('"'),invalid);
+            request.flags.supplied=true;
+            if (key=="system") request.flags.system=string();
+            else request.flags.effort=string();
+        }
         else if (key=="namespace") {
             expect(caching(grammar) && rest_.starts_with('"'),invalid);
             request.flags.space=string();
@@ -150,7 +157,8 @@ public:
             const bool snapshots=grammar==Grammar::snapshots || grammar==Grammar::compact ||
                                  grammar==Grammar::answers_raw || grammar==Grammar::answers_delta;
             const bool kv=grammar==Grammar::prefix || snapshots || caching(grammar);
-            if (key=="stream" && live) request.flags.stream=enabled;
+            if (key=="chat" && turns) request.flags.chat=enabled;
+            else if (key=="stream" && live) request.flags.stream=enabled;
             else if (key=="cache" && caching(grammar)) request.flags.cache=enabled;
             else if (key=="reuse" && kv) request.flags.reuse=enabled;
             else if (key=="reset" && kv) request.flags.reset=enabled;
@@ -160,7 +168,7 @@ public:
     }
 };
 
-Request decode(View line,Grammar grammar) {
+Request decode(View line,Grammar grammar,bool turns) {
     expect(line.size()<=wire::max_line,E::line_too_large);
     expect(titan::tokenizer::v1::utf8_valid(line));
     Cursor input{line};
@@ -181,7 +189,7 @@ Request decode(View line,Grammar grammar) {
             input.blanks();
             expect(input.take(":"));
             input.blanks();
-            input.field(request,key,grammar);
+            input.field(request,key,grammar,turns);
             input.blanks();
             if (input.take("}")) break;
             expect(input.take(","));
@@ -203,8 +211,8 @@ Request decode(View line,Grammar grammar) {
     }
     return request;
 }
-Result<Request> checked(View line,Grammar grammar) noexcept {
-    try { return decode(line,grammar); }
+Result<Request> checked(View line,Grammar grammar,bool turns=false) noexcept {
+    try { return decode(line,grammar,turns); }
     catch (Error error) { return std::unexpected(error); }
     catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
     catch (...) { return std::unexpected(E::internal_error); }
@@ -219,6 +227,16 @@ Result<Request> parse_delta(View line) noexcept { return checked(line,Grammar::c
 Result<Request> parse_answers(View line,bool snapshots,bool delta) noexcept {
     if (delta && !snapshots) return std::unexpected(E::internal_error);
     return checked(line,delta ? Grammar::answers_delta : snapshots ? Grammar::answers_raw : Grammar::answers);
+}
+
+Result<Request> parse_turn(View line,Retention r) noexcept {
+    if ((r.delta && !r.snapshots) || (!r.prefix && (r.answers || r.snapshots)))
+        return std::unexpected(E::internal_error);
+    const auto inner=r.answers ? (r.delta ? Grammar::answers_delta :
+                                  r.snapshots ? Grammar::answers_raw : Grammar::answers)
+                     : r.delta ? Grammar::compact : r.snapshots ? Grammar::snapshots
+                     : r.prefix ? Grammar::prefix : Grammar::live;
+    return checked(line,inner,true);
 }
 
 Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexcept {

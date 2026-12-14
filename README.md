@@ -1,6 +1,15 @@
-# Nexus AI · Titan (`0.8.22`)
+# Nexus AI · Titan (`0.8.23`)
 
-> **Working branch, not a full release.** S10 adds explicit, bounded, private
+> **Working branch, not a full release.** S11 adds explicit single-turn chat
+> to the standalone Linux CPU process. **INSTALLED_CPU_NAMED_CHAT**: run
+> `nexus-titan --serve-v7 PATH` or open `TitanSession(..., chat_enabled=True)`
+> from `nexus_simple.standalone` and call `generate("X", chat=True, system="Guide")`.
+> Use only a supported dense model and vocabulary, with a literal built-in
+> name in `tokenizer.chat_template`. No template execution, implicit role history,
+> new model architecture, or fallback. Readiness describes the input format,
+> not the model's response quality. Reopen without the option to return to v2–v6.
+>
+> S10 adds explicit, bounded, private
 > answer reuse in the standalone Linux CPU process, separate from K/V.
 > **INSTALLED_CPU_ANSWERS_PLAIN_TEXT**: use `nexus-titan --serve-v6 PATH --answer-bytes 8388608`
 > or `TitanSession(..., prefix_reuse=True, answers=AnswerOptions(bytes=8 << 20))`
@@ -143,7 +152,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.22-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.23-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

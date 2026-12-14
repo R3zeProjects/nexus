@@ -25,6 +25,7 @@ struct Dialect final {
     JournalOptions journal{};
     bool delta=false;
     CacheOptions answers{};
+    std::optional<titan::chat::v1::Plan> turns{};
 };
 
 View disposition(api::Disposition result) noexcept {
@@ -64,12 +65,14 @@ int failed(Buffer& target,View why) {
 std::string event(View name,const Id& id,Counters tick,api::Snapshot info,Dialect mode) {
     std::string frame{R"({"event":)"};
     json::quoted(frame,name);
-    if (mode.answers) frame.append(R"(,"protocol":"titan-session/6")");
+    if (mode.turns) frame.append(R"(,"protocol":"titan-session/7")");
+    else if (mode.answers) frame.append(R"(,"protocol":"titan-session/6")");
     else if (mode.delta) frame.append(R"(,"protocol":"titan-session/5")");
     else if (mode.journal) frame.append(R"(,"protocol":"titan-session/4")");
     else if (mode.prefix) frame.append(R"(,"protocol":"titan-session/3")");
     else frame.append(mode.channel ? R"(,"protocol":"titan-session/2")" : R"(,"protocol":"titan-session/1")");
-    frame.append(R"(,"scope":"resident_plain_text","backend":"cpu")");
+    if (mode.turns) frame.append(R"(,"scope":"resident_single_turn","backend":"cpu")");
+    else frame.append(R"(,"scope":"resident_plain_text","backend":"cpu")");
     identify(frame,id);
     json::number(frame,"epoch",tick.epoch);
     json::number(frame,"completed",tick.completed);
@@ -95,6 +98,15 @@ void begin(Buffer& out,Dialect mode,api::Snapshot info) {
     auto frame=event("ready",{},{},info,mode);
     frame.append(R"(,"profile":)");
     json::quoted(frame,mode.profile);
+    if (mode.turns) {
+        using Status=titan::chat::v1::Status;
+        const auto state=mode.turns->status();
+        frame.append(R"(,"chat_template":)");
+        if (state==Status::ready) json::quoted(frame,mode.turns->name());
+        else frame.append("null");
+        frame.append(R"(,"chat_status":)");
+        json::quoted(frame,state==Status::ready ? "ready" : state==Status::missing ? "missing" : "unsupported");
+    }
     frame.append(R"(,"preflight":"bos_forward","history":false,"cross_request_kv":)");
     frame.append(mode.prefix ? "true" : "false");
     if (mode.answers) {
@@ -170,7 +182,9 @@ std::expected<api::Reply,View> generate(api::Prepared& model,const Request& requ
     const api::Continuation policy{request.flags.stream ? &sink : nullptr,
                                     request.flags.reuse,request.flags.restore_only,
                                     request.flags.space,request.flags.cache};
-    auto answer=(mode.journal || mode.answers) ? model.continue_from(*request.prompt,n,policy,stop)
+    auto answer=mode.turns ? model.turn({*request.prompt,request.flags.chat,request.flags.system,
+                                        request.flags.effort},n,policy,stop)
+                : (mode.journal || mode.answers) ? model.continue_from(*request.prompt,n,policy,stop)
                 : request.flags.stream ? model.stream(*request.prompt,n,sink,stop)
                                        : model.answer(*request.prompt,n,stop);
     const auto reason=(*run)->finish();
@@ -229,7 +243,9 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
             refuse(reason(Error::line_too_large));
             continue;
         }
-        auto request=mode.answers ? parse_answers(line,mode.journal.has_value(),mode.delta) :
+        auto request=mode.turns ? parse_turn(line,{mode.prefix,mode.journal.has_value(),
+                                                    mode.delta,mode.answers.has_value()}) :
+                     mode.answers ? parse_answers(line,mode.journal.has_value(),mode.delta) :
                      mode.delta ? parse_delta(line) :
                      mode.journal ? parse_checkpoints(line) : mode.prefix ? parse_prefix(line)
                                    : mode.channel ? parse_live(line) : parse(line);
@@ -269,6 +285,8 @@ int loop(Buffer& in,Buffer& out,api::Prepared& model,Dialect mode) {
                 continue;
             }
             frame=event("result",id,*next,observed,mode);
+            if (mode.turns) frame.append(request->flags.chat ? R"(,"input_kind":"chat")"
+                                                            : R"(,"input_kind":"plain")");
             const bool hit=reply->answer_state==api::Disposition::hit;
             frame.append(hit ? R"(,"generation":false)" : R"(,"generation":true)");
             if (mode.answers) {
@@ -304,9 +322,10 @@ struct Session final {
     JournalOptions journal{};
     bool delta=false;
     CacheOptions answers{};
+    bool turns=false;
 };
 int start(Buffer& in,Buffer& out,View path,Session session) {
-    const auto [profile,channel,bytes,journal,delta,answers]=session;
+    const auto [profile,channel,bytes,journal,delta,answers,turns]=session;
     if (profile!=Profile::direct && profile!=Profile::staged) return failed(out,"internal_error");
     namespace wt=api::cpu::wt;
     auto file=wt::Store::open(path,wt::Options{wt::default_bytes,1});
@@ -314,15 +333,22 @@ int start(Buffer& in,Buffer& out,View path,Session session) {
     const auto policy=profile==Profile::direct ? api::PrefixMode::linear : api::PrefixMode::blocked;
     if ((journal && !bytes) || (delta && (!journal || !channel))) return failed(out,"internal_error");
     if (answers && (!bytes || !channel)) return failed(out,"internal_error");
-    auto loaded=answers ? api::prepare_answers(std::move(*file),policy,*answers,api::Options{*bytes})
-                 : delta ? api::prepare_delta(std::move(*file),policy,*journal,api::Options{*bytes})
-                 : journal ? api::prepare_checkpoints(std::move(*file),policy,*journal,api::Options{*bytes})
-                 : bytes ? api::prepare_prefix(std::move(*file),policy,api::Options{*bytes})
-                         : api::prepare(std::move(*file));
+    // v7 exercises the two independent name lookups and token-buffer strategies.
+    // Negotiation and execution use the same prepared owner; older modes stay unchanged.
+    api::Options options;
+    if (bytes) options.bytes=*bytes;
+    if (turns && profile==Profile::staged) options.policy=api::tok::nx::TextBuffer::small;
+    auto loaded=answers ? api::prepare_answers(std::move(*file),policy,*answers,options)
+                 : delta ? api::prepare_delta(std::move(*file),policy,*journal,options)
+                 : journal ? api::prepare_checkpoints(std::move(*file),policy,*journal,options)
+                 : bytes ? api::prepare_prefix(std::move(*file),policy,options)
+                         : api::prepare(std::move(*file),options);
     if (!loaded) return failed(out,api::reason(loaded.error()));
+    std::optional<titan::chat::v1::Plan> chat;
+    if (turns) chat=(*loaded)->chat_profile();
     if (profile==Profile::direct)
-        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value(),journal,delta,answers});
-    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value(),journal,delta,answers});
+        return loop<wire::Direct,route::Scan>(in,out,**loaded,{"direct",channel,bytes.has_value(),journal,delta,answers,chat});
+    return loop<wire::Staged,route::ByLength>(in,out,**loaded,{"staged",channel,bytes.has_value(),journal,delta,answers,chat});
 }
 } // namespace
 
@@ -353,5 +379,17 @@ int serve_answers(Buffer& in,Buffer& out,View path,PrefixOptions options,api::An
     auto channel=live::Channel::open(options.marker);
     if (!channel) return failed(out,live::g::message(channel.error()));
     return start(in,out,path,{options.profile,channel->get(),options.bytes,config.journal,config.delta,config});
+}
+int serve_chat(Buffer& in,Buffer& out,View path,ChatOptions options) {
+    if ((!options.retain && (options.answer_bytes || options.journal)) ||
+        (options.delta && !options.journal) || (options.ttl_ms && !options.answer_bytes))
+        return failed(out,"invalid_arguments");
+    auto channel=live::Channel::open(options.model.marker);
+    if (!channel) return failed(out,live::g::message(channel.error()));
+    auto bytes=options.retain ? std::optional{options.model.bytes} : std::nullopt;
+    CacheOptions answers;
+    if (options.answer_bytes)
+        answers=api::AnswerOptions{*options.answer_bytes,options.ttl_ms,options.journal,options.delta};
+    return start(in,out,path,{options.model.profile,channel->get(),bytes,options.journal,options.delta,answers,true});
 }
 } // namespace titan::service::v1

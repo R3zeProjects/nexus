@@ -1,4 +1,4 @@
-"""Strict, I/O-free v2 and opt-in v3–v6 codecs. No protocol negotiation."""
+"""Strict, I/O-free v2 and opt-in v3–v7 codecs. No protocol negotiation."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import ClassVar, NoReturn
 
 from . import _standalone_answers as saved
+from . import _standalone_chat as turns
 from . import _standalone_checkpoints as raw
 
 MAX_LINE = 1 << 20
@@ -141,6 +142,16 @@ class DeltaAnswerReady(DeltaReady):
 
 
 @dataclass(frozen=True, slots=True)
+class ChatReady(Ready):
+    """Explicit v7. Retention describes the negotiated state only, never a second worker."""
+
+    protocol: ClassVar[str] = turns.PROTOCOL
+    chat_status: str
+    chat_template: str | None
+    retention: Ready = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class SnapshotAudit:
     """A successful v5 integrity check; verified_bytes counts logical state."""
 
@@ -201,6 +212,13 @@ class Generation:
         return 0 if self.answer_state == "hit" else len(self.token_ids)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TurnGeneration(Generation):
+    """Checked v7 terminal result; raw inputs are never retained here."""
+
+    input_kind: str
+
+
 @dataclass(frozen=True, slots=True)
 class Command:
     number: int
@@ -211,6 +229,7 @@ class Command:
     stream: bool = False
     prefix: PrefixPolicy | None = None
     answers: saved.AnswerPolicy | None = None
+    chat: bool = False
 
 
 def bounded(value, maximum: int, minimum: int = 1) -> bool:
@@ -246,6 +265,9 @@ def generation(
     stream: bool,
     prefix: PrefixPolicy | None = None,
     answers: saved.AnswerPolicy | None = None,
+    *,
+    chat: bool = False,
+    system: str | None = None,
 ) -> Command:
     if not bounded(number, MAX_ID) or not bounded(steps, 256) or not bounded(timeout_ms, MAX_TIME):
         raise ValueError("invalid generation limits")
@@ -270,6 +292,7 @@ def generation(
             "max_tokens": steps,
             "timeout_ms": timeout_ms,
             "stream": stream,
+            **turns.fields(chat, system),
             **({"reuse": prefix.reuse, "reset": prefix.reset} if prefix is not None else {}),
             **({"restore_only": True} if prefix is not None and prefix.restore_only else {}),
             **({"namespace": answers.namespace, "cache": answers.cache} if answers is not None else {}),
@@ -277,7 +300,7 @@ def generation(
     )
     if len(body) > MAX_LINE + 1:
         raise ValueError("request too large")
-    return Command(number, "generate", body, steps, timeout_ms, stream, prefix, answers)
+    return Command(number, "generate", body, steps, timeout_ms, stream, prefix, answers, chat)
 
 
 def _invalid(*_args) -> NoReturn:
@@ -326,8 +349,12 @@ def _reason(record: dict) -> str:
     return code
 
 
-def _snapshot(r: dict, epoch: int, completed: int, peak: int, protocol: str = PROTOCOL) -> Snapshot:
-    if r["protocol"] != protocol or r["scope"] != "resident_plain_text" or r["backend"] != "cpu":
+def _snapshot(
+    r: dict, epoch: int, completed: int, peak: int, protocol: str = PROTOCOL, chat_enabled: bool = False
+) -> Snapshot:
+    version = turns.PROTOCOL if chat_enabled else protocol
+    scope = turns.SCOPE if chat_enabled else "resident_plain_text"
+    if r["protocol"] != version or r["scope"] != scope or r["backend"] != "cpu":
         raise TitanProtocolError("incompatible_worker")
     if not (
         bounded(r["epoch"], MAX_ID, 0)
@@ -362,12 +389,42 @@ def read_ready(
     session_bytes: int | None = None,
     checkpoints: raw.CheckpointOptions | None = None,
     answers: saved.AnswerOptions | None = None,
+    *,
+    chat_enabled: bool = False,
 ) -> Ready:
     r = _read(line)
     if r["event"] == "fatal" and r.keys() == {"event", "reason"}:
         raise TitanProcessError(_reason(r))
+    if type(chat_enabled) is not bool:
+        raise TitanProtocolError("invalid_chat_mode")
+    ready = _retention(r, profile, session_bytes, checkpoints, answers, chat_enabled)
+    if not chat_enabled:
+        return ready
+    if not turns.recognized(r):
+        raise TitanProtocolError("invalid_chat_profile")
+    return ChatReady(
+        ready.profile,
+        ready.context,
+        ready.vocabulary,
+        ready.initial,
+        r["chat_status"],
+        r["chat_template"],
+        ready,
+    )
+
+
+def _retention(
+    r: dict,
+    profile: str,
+    session_bytes: int | None,
+    checkpoints: raw.CheckpointOptions | None,
+    answers: saved.AnswerOptions | None,
+    chat_enabled: bool,
+) -> Ready:
     active = session_bytes is not None
     keys = _READY | _COUNTS | {"session_bytes", "prefix_index_bytes"} if active else _READY
+    if chat_enabled:
+        keys = keys | turns.READY
     if checkpoints is not None:
         if type(checkpoints) is not raw.CheckpointOptions or not active:
             raise TitanProtocolError("invalid_checkpoint_settings")
@@ -392,10 +449,10 @@ def read_ready(
     ):
         raise TitanProtocolError("incompatible_worker")
     if session_bytes is None:
-        return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
+        return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1, chat_enabled=chat_enabled))
     choice = DeltaReady if checkpoints is not None and checkpoints.codec == "delta" else CheckpointReady
     protocol = choice.protocol if checkpoints is not None else PREFIX_PROTOCOL
-    initial = _snapshot(r, 0, 0, 1, saved.PROTOCOL if answers is not None else protocol)
+    initial = _snapshot(r, 0, 0, 1, saved.PROTOCOL if answers is not None else protocol, chat_enabled)
     if not (
         bounded(session_bytes, 1 << 30)
         and bounded(r["session_bytes"], 1 << 30)
@@ -438,7 +495,10 @@ class Exchange:
     """Consumes zero or more provisional deltas followed by exactly one terminal."""
 
     def __init__(self, ready: Ready, state: Snapshot, command: Command):
-        self._ready = ready
+        self._turn = ready if isinstance(ready, ChatReady) else None
+        if command.chat and self._turn is None:
+            raise TitanProtocolError("chat_not_enabled")
+        self._ready = self._turn.retention if self._turn is not None else ready
         self._state = state
         self._cmd = command
         self._parts: list[bytes] = []
@@ -454,6 +514,8 @@ class Exchange:
         event = row["event"]
         if event == "error" and row.keys() == {"event", "id", "reason"}:
             raise TitanRequestError(_reason(row), row["id"])
+        if self._cmd.chat and (self._turn is None or self._turn.chat_status != "ready"):
+            raise TitanProtocolError("unsupported_chat_output")
         if event == "delta":
             part = self._delta(row)
             self._closed = False
@@ -467,8 +529,19 @@ class Exchange:
             fields = fields | raw.STATE | raw.WORK
         if protocol == saved.PROTOCOL:
             fields = fields | saved.STATE | saved.WORK
+        if self._turn is not None:
+            fields = fields | {"input_kind"}
+            if event == "result" and row.get("input_kind") != ("chat" if self._cmd.chat else "plain"):
+                raise TitanProtocolError("invalid_input_kind")
         if self._cmd.op == "generate" and event == "result" and row.keys() == fields:
-            counters = _snapshot(row, state.epoch, state.completed + 1, state.peak_payload_bytes, protocol)
+            counters = _snapshot(
+                row,
+                state.epoch,
+                state.completed + 1,
+                state.peak_payload_bytes,
+                protocol,
+                self._turn is not None,
+            )
             return self._result(row, counters)
         controls = _BASE | {"id"} | (_COUNTS if active else set())
         if archived:
@@ -481,7 +554,9 @@ class Exchange:
             and self._cmd.op == "audit_snapshots"
             and row.keys() == controls | raw.AUDIT
         ):
-            counters = _snapshot(row, state.epoch, state.completed, state.peak_payload_bytes, protocol)
+            counters = _snapshot(
+                row, state.epoch, state.completed, state.peak_payload_bytes, protocol, self._turn is not None
+            )
             tape = counters.checkpoints
             width = counters.retained_kv_bytes // counters.retained_tokens if counters.retained_tokens else 0
             if (
@@ -507,6 +582,7 @@ class Exchange:
                 0 if reset else state.completed,
                 state.peak_payload_bytes,
                 protocol,
+                self._turn is not None,
             )
             retained = (0, 0) if reset else (state.retained_tokens, state.retained_kv_bytes)
             if (counters.retained_tokens, counters.retained_kv_bytes) != retained:
@@ -585,7 +661,7 @@ class Exchange:
             )
             if not change.valid(row, len(raw), policy.cache and reuse):
                 raise TitanProtocolError("invalid_answer_work")
-        return Generation(
+        values = (
             row["output"],
             tuple(ids),
             row["input_tokens"],
@@ -596,6 +672,9 @@ class Exchange:
             self._work(row, snapshot) if isinstance(self._ready, PrefixReady) else None,
             row.get("answer_state"),
         )
+        if self._turn is not None:
+            return TurnGeneration(*values, input_kind=row["input_kind"])
+        return Generation(*values)
 
     def _work(self, row: dict, snapshot: Snapshot) -> PrefixUsage:
         if row.get("answer_state") == "hit":

@@ -185,23 +185,44 @@ Snapshot Prepared::snapshot() const noexcept {
 }
 
 Result Prepared::answer(View text,Token steps,std::stop_token stop) noexcept {
-    return respond(text,steps,{},stop);
+    return respond({text},steps,{},stop);
 }
 
 Result Prepared::stream(View text,Token steps,ByteSinkV1& sink,std::stop_token stop) noexcept {
-    return respond(text,steps,{&sink},stop);
+    return respond({text},steps,{&sink},stop);
 }
 
 Result Prepared::continue_from(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
     if (!memory_.journal && !memory_.delta && !memory_.answers) return std::unexpected(E::invalid_request);
-    return respond(text,steps,how,stop);
+    return respond({text},steps,how,stop);
 }
 
-Result Prepared::respond(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
+titan::chat::v1::Plan Prepared::chat_profile() const noexcept {
+    namespace chat=titan::chat::v1;
+    const auto how=options_.policy==tok::nx::TextBuffer::small ? chat::Lookup::scan : chat::Lookup::ordered;
+    return chat::inspect(*store_.catalog(),how);
+}
+
+Result Prepared::turn(Turn input,Token steps,Continuation how,std::stop_token stop) noexcept {
+    return respond(input,steps,how,stop);
+}
+
+Result Prepared::respond(Turn input,Token steps,Continuation how,std::stop_token stop) noexcept {
+    namespace chat=titan::chat::v1;
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
         return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
+    auto text=input.prompt;
     auto valid=detail::check(text,steps,stop);
+    chat::Formatted formatted;
+    if (valid) {
+        if (input.reasoning_effort) valid=std::unexpected(chat::Error::reasoning_effort_requires_qwen4_chat);
+        else if (input.chat) {
+            formatted=chat::render(chat_profile(),text,input.system.value_or(View{}),stop);
+            if (formatted) text=*formatted;
+            else valid=std::unexpected(formatted.error());
+        } else if (input.system) valid=std::unexpected(chat::Error::system_requires_chat);
+    }
     auto* cache=memory_.answers.get();
     if (valid && ((!cache && !how.space.empty()) || (cache && !detail::Answers::valid_space(how.space)) ||
                   (how.restore_only && !memory_.journal && !memory_.delta)))

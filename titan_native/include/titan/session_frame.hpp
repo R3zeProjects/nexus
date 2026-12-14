@@ -28,6 +28,8 @@ struct Flags final {
     bool audit=false; // strict v5 audit grammar only
     bool cache=true; // consumed only by an explicit v6 owner
     std::string space{};
+    bool chat=false; // v7 only
+    std::optional<std::string> system{},effort{};
 };
 struct Request final {
     std::string op="generate";
@@ -54,6 +56,9 @@ struct Counters final {
 [[nodiscard]] Result<Request> parse_delta(View line) noexcept;
 /// v6 admits a namespace and exact answer reuse. Snapshot options are negotiated at startup.
 [[nodiscard]] Result<Request> parse_answers(View line,bool snapshots,bool delta) noexcept;
+/// v7 can use any one of the negotiated v2..v6 retention policies.
+struct Retention final { bool prefix,snapshots,delta,answers; };
+[[nodiscard]] Result<Request> parse_turn(View line,Retention) noexcept;
 namespace detail {
 [[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
 }

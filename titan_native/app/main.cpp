@@ -37,7 +37,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S10-dev");
+        api::wire::publish(out, "nexus-titan S11-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
@@ -45,7 +45,8 @@ int dispatch(int argc, char** argv) {
         return 0;
     }
     const bool delta=operation=="--serve-v5";
-    const bool answers=operation=="--serve-v6";
+    const bool turns=operation=="--serve-v7";
+    const bool answers=operation=="--serve-v6" || turns;
     if (operation=="--serve-v2" || operation=="--serve-v3" || operation=="--serve-v4" || delta || answers) {
         namespace cpu=titan::decoder::v1;
         const bool snapshots=operation=="--serve-v4" || delta || answers;
@@ -90,6 +91,15 @@ int dispatch(int argc, char** argv) {
             constexpr cpu::Checkpoints defaults;
             const cpu::Checkpoints journal{budget.value_or(defaults.bytes),slots.value_or(defaults.slots),
                 stride.value_or(defaults.stride),decode.value_or(defaults.decode)};
+            if (turns) {
+                if ((!bytes && (answer_bytes || compact)) || (!answer_bytes && ttl) ||
+                    (!compact && (budget || slots || stride || decode))) return invalid(out);
+                titan::service::v1::ChatOptions config{settings,bytes.has_value()};
+                if (compact) {config.journal=journal;config.delta=*compact;}
+                config.answer_bytes=answer_bytes;
+                config.ttl_ms=ttl.value_or(0);
+                return titan::service::v1::serve_chat(*std::cin.rdbuf(),out,argv[2],config);
+            }
             if (answers) {
                 if (!answer_bytes || (!compact && (budget || slots || stride || decode))) return invalid(out);
                 titan::completion::v1::AnswerOptions config{*answer_bytes,ttl.value_or(0)};

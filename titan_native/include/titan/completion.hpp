@@ -1,5 +1,6 @@
 #pragma once
 
+#include "titan/chat.hpp"
 #include "titan/decoder.hpp"
 #include "titan/tokenizer.hpp"
 
@@ -16,7 +17,7 @@ enum class Error : std::uint8_t {
     cancelled, store_closed, invalid_request, invalid_output_utf8, allocation_failed, internal_error,
     busy, model_retired
 };
-using Failure=std::variant<Error,tok::Error,cpu::Failure>;
+using Failure=std::variant<Error,tok::Error,cpu::Failure,titan::chat::v1::Error>;
 [[nodiscard]] View reason(const Failure&) noexcept;
 
 /// Nonempty provisional bytes. May split UTF-8. Never keep the borrowed view.

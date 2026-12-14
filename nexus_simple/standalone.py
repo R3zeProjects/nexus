@@ -1,7 +1,7 @@
 """Explicit client for the separately installed Linux CPU nexus-titan worker.
 
 Use a context manager. No PATH search, automatic retries, legacy worker or chat
-history. Private KV reuse requires an explicit opt-in to v3–v6. Streamed bytes are
+history. Private KV reuse requires an explicit opt-in to v3–v7. Streamed bytes are
 provisional until generate returns.
 """
 
@@ -20,6 +20,7 @@ from ._standalone_answers import AnswerOptions, AnswerPolicy, AnswerState
 from ._standalone_checkpoints import CheckpointOptions, CheckpointState
 from ._standalone_wire import (
     AnswerReady,
+    ChatReady,
     CheckpointReady,
     CheckpointUsage,
     DeltaAnswerReady,
@@ -37,6 +38,7 @@ from ._standalone_wire import (
     TitanProcessError,
     TitanProtocolError,
     TitanRequestError,
+    TurnGeneration,
 )
 
 __all__ = [
@@ -44,6 +46,7 @@ __all__ = [
     "AnswerPolicy",
     "AnswerReady",
     "AnswerState",
+    "ChatReady",
     "CheckpointOptions",
     "CheckpointReady",
     "CheckpointState",
@@ -64,6 +67,7 @@ __all__ = [
     "TitanProtocolError",
     "TitanRequestError",
     "TitanSession",
+    "TurnGeneration",
 ]
 
 Sink = Callable[[bytes], None]
@@ -115,7 +119,12 @@ def _open(spec: io.Launch, timeout_ms: int) -> tuple[io.EndpointV1, Ready]:
         ):
             raise TitanProcessError("worker_hash_mismatch")
         ready = wire.read_ready(
-            endpoint.receive(deadline), spec.profile, spec.session_bytes, spec.checkpoints, spec.answers
+            endpoint.receive(deadline),
+            spec.profile,
+            spec.session_bytes,
+            spec.checkpoints,
+            spec.answers,
+            chat_enabled=spec.chat_enabled,
         )
         endpoint.identify()
         endpoint.boundary()
@@ -132,7 +141,7 @@ def _abandon(endpoint: io.EndpointV1) -> None:
 
 
 class TitanSession:
-    """One standalone process, one command at a time. v2 unless prefix_reuse=True.
+    """One standalone process, one command at a time. Defaults to v2.
 
     worker and model are explicit absolute paths. Pass a trusted lowercase
     sha256 to require that exact worker image. The transport timeout is extra
@@ -140,8 +149,10 @@ class TitanSession:
     The private v3 prefix belongs to one trusted session. Do not share it
     across users. session_bytes covers its index, numerical arrays and KV.
     Supplying checkpoints with prefix_reuse=True selects a separate bounded
-    journal: v4 raw or opt-in v5 delta. Only answers selects v6, optionally
+    journal: v4 raw or opt-in v5 delta. Passing answers selects v6, optionally
     together with checkpoints. The answer table never leaves the process.
+    chat_enabled=True selects v7 with or without explicit retention options.
+    Only generate(..., chat=True) applies the one-turn template; no role history.
     """
 
     def __init__(
@@ -157,7 +168,10 @@ class TitanSession:
         session_bytes: int | None = None,
         checkpoints: CheckpointOptions | None = None,
         answers: AnswerOptions | None = None,
+        chat_enabled: bool = False,
     ):
+        if type(chat_enabled) is not bool:
+            raise ValueError("invalid chat mode")
         if type(prefix_reuse) is not bool or (
             session_bytes is not None and (not prefix_reuse or not wire.bounded(session_bytes, 1 << 30))
         ):
@@ -178,11 +192,13 @@ class TitanSession:
         self._namespace = ""
         self._closed = False
         channel, hello = _open(
-            io.Launch(worker, model, profile, sha256, session_bytes, checkpoints, answers), startup_timeout_ms
+            io.Launch(worker, model, profile, sha256, session_bytes, checkpoints, answers, chat_enabled),
+            startup_timeout_ms,
         )
         try:
             self._channel = channel
-            self._ready = hello
+            self._hello = hello
+            self._ready = hello.retention if isinstance(hello, ChatReady) else hello
             self._state = hello.initial
             self._signal = _Signal(channel)
             self._finalizer = weakref.finalize(self, _abandon, channel)
@@ -192,7 +208,7 @@ class TitanSession:
 
     @property
     def ready(self) -> Ready:
-        return self._ready
+        return self._hello
 
     @property
     def worker_sha256(self) -> str:
@@ -237,8 +253,12 @@ class TitanSession:
         on_bytes: Sink | None = None,
         prefix: PrefixPolicy | None = None,
         answers: AnswerPolicy | None = None,
+        chat: bool = False,
+        system: str | None = None,
     ) -> Generation:
-        """Provisional byte callbacks on generation; a v6 hit delivers saved bytes once after validation."""
+        """One independent input. Set chat=True only in explicit v7; there is no role transcript."""
+        if type(chat) is not bool or (chat and not isinstance(self._hello, ChatReady)):
+            raise ValueError("chat requires an explicit v7 session")
         if on_bytes is not None and not callable(on_bytes):
             raise ValueError("on_bytes must be callable")
         if prefix is not None and (
@@ -250,12 +270,22 @@ class TitanSession:
         if answers is not None and (
             type(answers) is not AnswerPolicy or self._ready.protocol != AnswerReady.protocol
         ):
-            raise ValueError("answer policy requires an explicit v6 session")
+            raise ValueError("answer policy requires an explicit answer cache")
         if answers is None and self._ready.protocol == AnswerReady.protocol:
             answers = AnswerPolicy()
 
         def build(n: int) -> wire.Command:
-            return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix, answers)
+            return wire.generation(
+                n,
+                prompt,
+                max_tokens,
+                timeout_ms,
+                on_bytes is not None,
+                prefix,
+                answers,
+                chat=chat,
+                system=system,
+            )
 
         result = self._run(build, on_bytes)
         if not isinstance(result, Generation):
@@ -317,7 +347,7 @@ class TitanSession:
             or (command.prefix is not None and command.prefix.reset)
         ):
             before = self._empty_retention()
-        reader = wire.Exchange(self._ready, before, command)
+        reader = wire.Exchange(self._hello, before, command)
         callback_error = None
         rejection = None
         cancellable = command.op in ("generate", "audit_snapshots")

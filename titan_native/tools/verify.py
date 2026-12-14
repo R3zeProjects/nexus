@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S10 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S11 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ PUBLIC += [("stream", item) for item in ("stream", "pieces", "rejection", "activ
 PUBLIC += [("prefix", item) for item in ("reuse", "quotas", "rejection", "active")]
 PUBLIC += [("checkpoint", item) for item in ("restore", "quotas", "rejection", "active")]
 PUBLIC += [("delta", item) for item in ("restore", "quotas", "rejection", "active")]
+PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active")]
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
 
 
@@ -123,6 +124,7 @@ def negative(source, build, work, env):
         "checkpoints",
         "delta",
         "answers",
+        "chat",
         "text",
         "tokenizer",
         "tokenizer_index",
@@ -370,7 +372,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
+        "model_inference": "SYNTHETIC_DENSE_CPU_NAMED_CHAT",
     }
 
 
@@ -413,14 +415,15 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_ANSWERS_PLAIN_TEXT",
+        "scope": "INSTALLED_CPU_NAMED_CHAT",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
-        "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3_V4_V5_V6",
-        "snapshots": "PRIVATE_V4_RAW_V5_DELTA_OPTIONAL_V6",
+        "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3_V4_V5_V6_V7",
+        "snapshots": "PRIVATE_V4_RAW_V5_DELTA_OPTIONAL_V6_V7",
         "prefix": "PRIVATE_EXACT_TOKENS",
-        "answers": "OPT_IN_V6_PER_MODEL_NAMESPACE_LIMIT_IDS_LRU_TTL",
+        "answers": "OPT_IN_V6_V7_PER_MODEL_NAMESPACE_LIMIT_IDS_LRU_TTL",
+        "chat": "OPT_IN_V7_SINGLE_TURN_NAMED_ONLY",
         "streaming": "PER_PIECE_BYTES_WITH_TERMINAL_RESULT",
         "cancellation": "CLIENT_MARKER_AND_COOPERATIVE_DEADLINE",
         "cluster": "NOT RUN",
@@ -449,7 +452,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S10 INSTALLED_CPU_ANSWERS_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
+    print("S11 INSTALLED_CPU_NAMED_CHAT: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

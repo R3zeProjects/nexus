@@ -1,4 +1,4 @@
-"""S0–S10 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S11 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -243,6 +243,10 @@ def tree(root):
         "tests/delta/archive.cpp",
         "tests/delta/owner.cpp",
         "include/titan/answer_options.hpp",
+        "include/titan/chat.hpp",
+        "src/chat.cpp",
+        "tests/chat/format.cpp",
+        "tests/chat/owner.cpp",
         "src/answers.cpp",
         "src/answers.hpp",
         "tests/answers/table.cpp",
@@ -402,6 +406,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "delta_owner",
                 "answers_table",
                 "answers_owner",
+                "chat_format",
+                "chat_owner",
                 "completion",
                 "context",
                 "control",
@@ -498,6 +504,12 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::completion::v1::detail::Answers::put(",
         "titan::service::v1::serve_answers(",
         "titan::service::v1::parse_answers(",
+        "titan::service::v1::parse_turn(",
+        "titan::service::v1::serve_chat(",
+        "titan::chat::v1::identify(",
+        "titan::chat::v1::inspect(",
+        "titan::chat::v1::render[abi:cxx11](",
+        "titan::completion::v1::Prepared::turn(",
         "titan::live::v1::Watch::start(",
         "titan::live::v1::Watch::finish(",
         "titan::live::v1::Channel::marker(",
@@ -549,6 +561,8 @@ def executions(root, xml):
     names |= {f"S9.A0{n}" for n in range(1, 5)}
     names |= {f"S9.B0{n}" for n in range(1, 4)}
     names |= {"S9.process." + name for name in ("restore", "quotas", "rejection", "active")}
+    names |= {f"S11.{group}0{n}" for group in ("A", "B") for n in range(1, 4)}
+    names |= {"S11.process." + name for name in ("behavior", "state", "rejection", "active")}
     names |= {f"S10.A0{n}" for n in range(1, 6)}
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}

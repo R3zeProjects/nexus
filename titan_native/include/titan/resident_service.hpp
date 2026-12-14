@@ -32,4 +32,15 @@ int serve_delta(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
 /// v6 is a separate opt-in. No implicit answer table in v1–v5.
 int serve_answers(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
                   titan::completion::v1::AnswerOptions);
+/// Live single-turn mode, by default without cross-request state.
+/// model.bytes is used only when retain is explicitly true.
+struct ChatOptions final {
+    PrefixOptions model;
+    bool retain{};
+    std::optional<titan::decoder::v1::Checkpoints> journal{};
+    bool delta{};
+    std::optional<std::uint64_t> answer_bytes{};
+    std::uint64_t ttl_ms{};
+};
+int serve_chat(std::streambuf&,std::streambuf&,std::string_view,ChatOptions);
 } // namespace titan::service::v1
