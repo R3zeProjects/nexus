@@ -1,4 +1,4 @@
-"""Reproduce S0 and S1 in isolation. No access to an old checkout is required."""
+"""Reproduce S0 through S2 in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from audit import (
 FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
+PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -103,7 +104,7 @@ def compile_one(source, build, jobs, env, *, tests=True, debug=False):
 
 def negative(source, build, work, env):
     work.mkdir()
-    for stem in ("wire", "catalog"):
+    for stem in ("wire", "catalog", "weights"):
         case = work / ("incomplete-" + stem)
         shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
         missing = run(
@@ -130,7 +131,7 @@ def negative(source, build, work, env):
         require("External compiler and linker" in log, "wrong dependency override failure")
     cmd = check_link((build / "CMakeFiles/nexus-titan.dir/link.txt").read_text(encoding="utf-8"))
     # Re-link only isolated, verified inputs. Never touch the real source or target files.
-    for omitted in ("libnext_wire.a", "libtitan_catalog.a"):
+    for omitted in ("libnext_wire.a", "libtitan_catalog.a", "libtitan_weights.a"):
         for variant in ("missing", "changed"):
             folder = work / (omitted + "-" + variant)
             dst = folder / APP_OBJECT
@@ -150,7 +151,7 @@ def negative(source, build, work, env):
         "source_absent": True,
         "archive_absent": True,
         "archive_changed": True,
-        "checked_modules": ["next_wire", "titan_catalog"],
+        "checked_modules": ["next_wire", "titan_catalog", "titan_weights"],
         "overrides_rejected": 4,
     }
 
@@ -358,7 +359,7 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CATALOG_ONLY",
+        "scope": "INSTALLED_WEIGHT_SCAN_ONLY",
         "origin_sha256": ORIGIN,
         "inference": "NOT IMPLEMENTED",
         "windows": "NOT RUN",
@@ -386,7 +387,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S1 INSTALLED_CATALOG_ONLY: real inspection, no inference. All requested local gates passed.")
+    print("S2 INSTALLED_WEIGHT_SCAN_ONLY: tensor bytes, no inference. All requested local gates passed.")
 
 
 if __name__ == "__main__":

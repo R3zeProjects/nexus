@@ -1,17 +1,17 @@
-# Nexus AI · Titan (`0.8.12`)
+# Nexus AI · Titan (`0.8.13`)
 
-> **Working branch, not a full release.** S1 adds a separately installed
-> [GGUF catalog](titan_native/README.md) for Linux x86-64. Its scope is
-> **INSTALLED_CATALOG_ONLY**. Run `nexus-titan --inspect-gguf PATH` once, or
-> `nexus-titan --catalog-v1 PATH` for repeated JSONL `inspect` requests.
-> The native process reads metadata and tensor descriptors and checks their
-> ranges against the file size. It does not read weight data, run inference,
-> fall back to another engine or depend on llama.cpp, ggml or Python.
-> `--control-v1` and `--capabilities` still describe control mode only.
-> Keep using the separate inference workers for text generation. The catalog
-> is not part of the Python wheel or `start.py`. Install it in a fresh prefix
-> using the linked guide. To revert, stop this process; default worker selection
-> and user data are unchanged.
+> **Working branch, not a full release.** S2 adds bounded tensor reads to the
+> separately installed [native GGUF tools](titan_native/README.md) for Linux
+> x86-64. Its scope is **INSTALLED_WEIGHT_SCAN_ONLY**. Run
+> `nexus-titan --scan-weights PATH --window-bytes 1048576` to read tensor
+> payloads in order and report a CRC-32 diagnostic. This is not authentication
+> or inference. The limit applies to active tensor bytes, not total process RAM.
+> `--inspect-gguf PATH` and `--catalog-v1 PATH` still read descriptors only.
+> `--control-v1` and `--capabilities` describe control mode only.
+> This binary uses no llama.cpp, ggml, Python or fallback engine. Use the
+> separate inference workers for generation. Install the native tool into a
+> fresh prefix as described in its guide, not via the Python wheel or `start.py`.
+> To revert, stop this process. Default worker selection and data are unchanged.
 >
 > F08 adds an opt-in hybrid CPU worker (`nexus-engine-titan`)
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -79,7 +79,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.12-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.13-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

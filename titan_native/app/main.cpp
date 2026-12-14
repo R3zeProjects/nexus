@@ -1,5 +1,7 @@
 #include "titan/control.hpp"
 #include "titan/catalog_service.hpp"
+#include "titan/weights.hpp"
+#include "titan/weights_service.hpp"
 
 #include <csignal>
 #include <iostream>
@@ -19,12 +21,20 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S1-dev");
+        api::wire::publish(out, "nexus-titan S2-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
+    }
+    if (operation == "--scan-weights") {
+        namespace weights = titan::weights::v1;
+        if (argc == 3) return weights::once(out,argv[2],weights::default_bytes);
+        if (argc != 5 || View{argv[3]} != "--window-bytes") return invalid(out);
+        const auto window = weights::window_arg(argv[4]);
+        if (!window) return invalid(out);
+        return weights::once(out,argv[2],*window);
     }
     if (operation == "--inspect-gguf" || operation == "--catalog-v1") {
         if (argc != 3) return invalid(out);
