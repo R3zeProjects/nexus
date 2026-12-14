@@ -1,4 +1,4 @@
-"""S0–S3 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S4 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -19,15 +19,18 @@ LINK_LIBS = [
     "libnext_wire.a",
     "libnext_session.a",
     "libnext_flow.a",
+    "libtitan_completion.a",
     "libtitan_decoder.a",
     "libtitan_numeric.a",
     "libtitan_weights.a",
+    "libnext_ledger.a",
+    "libtitan_tokenizer.a",
     "libtitan_catalog.a",
     "libnext_source.a",
     "libnext_execution.a",
     "libnext_manifest.a",
     "libnext_routing.a",
-    "libnext_ledger.a",
+    "libnext_text.a",
     "libnext_scalar.a",
 ]
 SYSTEM = {
@@ -73,6 +76,8 @@ ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {
     "libtitan_weights.a",
     "libtitan_decoder.a",
     "libtitan_numeric.a",
+    "libtitan_tokenizer.a",
+    "libtitan_completion.a",
 }
 
 
@@ -222,6 +227,16 @@ def tree(root):
         "src/decoder.cpp",
         "app/decoder_service.cpp",
         "tests/decoder/unit.cpp",
+        "include/titan/tokenizer.hpp",
+        "src/tokenizer_detail.hpp",
+        "src/tokenizer.cpp",
+        "src/tokenizer_index.cpp",
+        "tests/tokenizer/unit.cpp",
+        "include/titan/completion.hpp",
+        "include/titan/completion_service.hpp",
+        "src/completion.cpp",
+        "app/completion_service.cpp",
+        "tests/completion/unit.cpp",
         "app/control.cpp",
         "app/frame.cpp",
         "app/main.cpp",
@@ -332,7 +347,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         build / "nexus-titan",
         *sorted(f for f in build.glob("test_*") if f.is_file()),
     ]
-    require(len(programs) == (27 if tests else 1), "program inventory")
+    require(len(programs) == (29 if tests else 1), "program inventory")
     for path in libs + programs:
         check_dependency(text(["nm", "-C", path]))
     links = sorted(build.rglob("link.txt"))
@@ -360,6 +375,13 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::decoder::v1::detail::admit(",
         "titan::decoder::v1::run(",
         "titan::decoder::v1::once(",
+        "titan::completion::v1::once(",
+        "titan::completion::v1::generate(",
+        "titan::tokenizer::v1::load(",
+        "titan::tokenizer::v1::Vocabulary::encode(",
+        "titan::tokenizer::v1::Vocabulary::prompt(",
+        "titan::tokenizer::v1::Vocabulary::render[abi:cxx11](",
+        "nexus::next::v1::TextV1::encode(",
         "nexus::next::v1::Ledger::claim(",
     ):
         require(symbol in linked, "missing real operational boundary")
@@ -387,6 +409,9 @@ def executions(root, xml):
     names |= {f"S3.N{n:02}" for n in range(1, 12)}
     names |= {f"S3.D{n:02}" for n in range(1, 10)}
     names |= {"S3.process." + name for name in ("content", "arguments", "errors", "pipe")}
+    names |= {f"S4.T{n:02}" for n in range(1, 10)}
+    names |= {"S4.C01", "S4.D10"}
+    names |= {"S4.process." + name for name in ("content", "arguments", "errors", "pipe")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

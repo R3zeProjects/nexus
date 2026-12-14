@@ -3,6 +3,7 @@
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
 #include "titan/decoder_service.hpp"
+#include "titan/completion_service.hpp"
 
 #include <csignal>
 #include <iostream>
@@ -22,12 +23,16 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S3-dev");
+        api::wire::publish(out, "nexus-titan S4-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
+    }
+    if (operation == "--complete") {
+        if (argc!=5 || View{argv[3]}!="--steps") return invalid(out);
+        return titan::completion::v1::once(stdin,out,argv[2],argv[4]);
     }
     if (operation == "--decode-ids") {
         if (argc!=7 || View{argv[3]}!="--ids" || View{argv[5]}!="--steps") return invalid(out);

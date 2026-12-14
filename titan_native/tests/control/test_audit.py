@@ -75,9 +75,10 @@ class Independent(unittest.TestCase):
         cmd = (
             "/usr/bin/c++ -O3 CMakeFiles/nexus-titan.dir/app/main.cpp.o -o nexus-titan "
             "libtitan_control.a libnext_wire.a libnext_session.a libnext_flow.a "
-            "libtitan_decoder.a libtitan_numeric.a "
-            "libtitan_weights.a libtitan_catalog.a libnext_source.a libnext_execution.a "
-            "libnext_manifest.a libnext_routing.a libnext_ledger.a libnext_scalar.a"
+            "libtitan_completion.a libtitan_decoder.a libtitan_numeric.a "
+            "libtitan_weights.a libnext_ledger.a libtitan_tokenizer.a libtitan_catalog.a "
+            "libnext_source.a libnext_execution.a libnext_manifest.a libnext_routing.a "
+            "libnext_text.a libnext_scalar.a"
         )
         check_link(cmd)
         for extra in (
@@ -97,6 +98,9 @@ class Independent(unittest.TestCase):
         self.invalid(check_link, cmd.replace("libtitan_decoder.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libtitan_numeric.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libnext_ledger.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libnext_text.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libtitan_tokenizer.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libtitan_completion.a", "libfallback.a"))
 
     def test_no_inherited_override(self):
         for key in (

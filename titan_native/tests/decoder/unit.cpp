@@ -215,6 +215,22 @@ void threads() {
     CHECK(!s.stats().live && !s.stats().slots);
 }
 
+void stop_token_id() {
+    auto s=open(image(),257);
+    Options opt;
+    opt.stop_id=5;
+    fail(run(s,IDs{1,4},3,opt),E::invalid_id);
+    CHECK(!s.stats().peak);
+    opt.stop_id=0;
+    auto first=run(s,IDs{1,4},3,opt);
+    CHECK(first && first->stopped && first->ids.empty() && first->logits.size()==5);
+    opt.stop_id=3;
+    auto second=run(s,IDs{1,4},3,opt);
+    CHECK(second && second->stopped && second->ids==IDs{0} && second->logits.size()==5);
+    auto regular=run(s,IDs{1,4},3);
+    CHECK(regular && !regular->stopped && regular->ids==IDs{0,3,0} && !s.stats().live);
+}
+
 void execute(int id) {
     switch (id) {
     case 1: reference(); break;
@@ -226,8 +242,9 @@ void execute(int id) {
     case 7: numbers(); break;
     case 8: recovery(); break;
     case 9: threads(); break;
+    case 10: stop_token_id(); break;
     default: CHECK(false);
     }
 }
 } // namespace
-int main(int argc,char** argv) { return test::run(argc,argv,9,execute); }
+int main(int argc,char** argv) { return test::run(argc,argv,10,execute); }

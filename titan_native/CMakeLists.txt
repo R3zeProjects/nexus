@@ -70,10 +70,18 @@ add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp)
 target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
+add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp)
+target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
+next_target(titan_tokenizer)
+
+add_library(titan_completion STATIC src/completion.cpp)
+target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
+next_target(titan_completion)
+
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
-            app/weights_service.cpp app/decoder_service.cpp)
+            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(titan_control PUBLIC next_wire next_session titan_decoder)
+target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
 add_executable(nexus-titan app/main.cpp)
 target_link_libraries(nexus-titan PRIVATE titan_control)
@@ -158,5 +166,27 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/decoder/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S3.process.${part} PROPERTIES LABELS S3 TIMEOUT 90)
+    endforeach()
+    add_executable(test_tokenizer tests/tokenizer/unit.cpp)
+    target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)
+    next_target(test_tokenizer)
+    foreach(id RANGE 1 9)
+        add_test(NAME S4.T0${id} COMMAND test_tokenizer ${id})
+        set_tests_properties(S4.T0${id} PROPERTIES LABELS S4 TIMEOUT 30)
+    endforeach()
+    add_test(NAME S4.D10 COMMAND test_decoder 10)
+    set_tests_properties(S4.D10 PROPERTIES LABELS S4 TIMEOUT 30)
+    add_executable(test_completion tests/completion/unit.cpp)
+    target_link_libraries(test_completion PRIVATE titan_completion)
+    next_target(test_completion)
+    add_test(NAME S4.C01
+        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completion/process.py"
+                "$<TARGET_FILE:test_completion>" library)
+    set_tests_properties(S4.C01 PROPERTIES LABELS S4 TIMEOUT 60)
+    foreach(part IN ITEMS content arguments errors pipe)
+        add_test(NAME S4.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completion/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S4.process.${part} PROPERTIES LABELS S4 TIMEOUT 90)
     endforeach()
 endif()

@@ -1,0 +1,37 @@
+#pragma once
+
+#include "titan/decoder.hpp"
+#include "titan/tokenizer.hpp"
+
+#include <expected>
+#include <variant>
+
+namespace titan::completion::v1 {
+namespace cpu=titan::decoder::v1;
+namespace tok=titan::tokenizer::v1;
+using View=std::string_view;
+using Count=std::uint64_t;
+using Token=std::uint32_t;
+enum class Error : std::uint8_t {
+    cancelled, store_closed, invalid_request, invalid_output_utf8, allocation_failed, internal_error
+};
+using Failure=std::variant<Error,tok::Error,cpu::Failure>;
+[[nodiscard]] View reason(const Failure&) noexcept;
+
+struct Options final {
+    Count bytes=cpu::Options{}.bytes; // active numerical payload and KV only
+    cpu::num::ReductionV1 reduce=cpu::num::ordered;
+    tok::nx::TextBuffer policy=tok::nx::TextBuffer::estimate;
+};
+struct Reply final {
+    std::string output;
+    std::vector<Token> ids;
+    Count input_tokens{},kv_bytes{},workspace_bound_bytes{};
+    bool stopped{};
+};
+using Result=std::expected<Reply,Failure>;
+[[nodiscard]] std::expected<void,tok::Error> validate_input(View prompt) noexcept;
+/// Plain UTF-8 text, no templates. One independent continuation; no partial output on failure.
+[[nodiscard]] Result generate(const cpu::wt::Store&,View prompt,Token steps,
+                              Options = {},std::stop_token = {}) noexcept;
+} // namespace titan::completion::v1

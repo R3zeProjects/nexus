@@ -1,4 +1,4 @@
-"""Reproduce S0 through S3 in isolation. No access to an old checkout is required."""
+"""Reproduce S0 through S4 in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "liv
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
+PUBLIC += [("completion", item) for item in ("content", "arguments", "errors", "pipe")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -105,7 +106,18 @@ def compile_one(source, build, jobs, env, *, tests=True, debug=False):
 
 def negative(source, build, work, env):
     work.mkdir()
-    for stem in ("wire", "catalog", "weights", "numeric", "decoder", "decoder_schema"):
+    for stem in (
+        "wire",
+        "catalog",
+        "weights",
+        "numeric",
+        "decoder",
+        "decoder_schema",
+        "text",
+        "tokenizer",
+        "tokenizer_index",
+        "completion",
+    ):
         case = work / ("incomplete-" + stem)
         shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
         missing = run(
@@ -138,6 +150,9 @@ def negative(source, build, work, env):
         "libtitan_weights.a",
         "libtitan_numeric.a",
         "libtitan_decoder.a",
+        "libnext_text.a",
+        "libtitan_tokenizer.a",
+        "libtitan_completion.a",
     ):
         for variant in ("missing", "changed"):
             folder = work / (omitted + "-" + variant)
@@ -158,7 +173,16 @@ def negative(source, build, work, env):
         "source_absent": True,
         "archive_absent": True,
         "archive_changed": True,
-        "checked_modules": ["next_wire", "titan_catalog", "titan_weights", "titan_numeric", "titan_decoder"],
+        "checked_modules": [
+            "next_wire",
+            "titan_catalog",
+            "titan_weights",
+            "titan_numeric",
+            "titan_decoder",
+            "next_text",
+            "titan_tokenizer",
+            "titan_completion",
+        ],
         "overrides_rejected": 4,
     }
 
@@ -323,7 +347,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_IDS_ONLY",
+        "model_inference": "SYNTHETIC_DENSE_CPU_PLAIN_TEXT",
     }
 
 
@@ -366,11 +390,11 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_TOKEN_IDS_ONLY",
+        "scope": "INSTALLED_CPU_PLAIN_TEXT_ONLY",
         "origin_sha256": ORIGIN,
-        "inference": "SYNTHETIC_DENSE_CPU_IDS_ONLY",
+        "inference": "SYNTHETIC_DENSE_CPU_PLAIN_TEXT",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
-        "text": "NOT IMPLEMENTED",
+        "text": "PLAIN_UTF8_SINGLE_REQUEST",
         "cluster": "NOT RUN",
         "windows": "NOT RUN",
         "gpu": "NOT RUN",
@@ -397,7 +421,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S3 INSTALLED_CPU_TOKEN_IDS_ONLY: synthetic fixture, no text. All requested local gates passed.")
+    print("S4 INSTALLED_CPU_PLAIN_TEXT_ONLY: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

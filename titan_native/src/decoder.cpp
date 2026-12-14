@@ -157,7 +157,7 @@ public:
     Execution(const wt::Store& store,const detail::Plan& plan,Options opts,std::stop_token stop)
         : store_(store),plan_(plan),numeric_{num::max_values,opts.reduce},stop_(stop),cache_(plan) {}
 
-    [[nodiscard]] Reply decode(Prompt input,Token steps) {
+    [[nodiscard]] Reply decode(Prompt input,Token steps,std::optional<Token> stop_id) {
         Reply reply{{},{},plan_.kv_bytes,plan_.workspace};
         reply.ids.reserve(steps);
         for (Count pos=0;pos<plan_.positions;++pos) {
@@ -173,7 +173,13 @@ public:
             const auto h=normalize("output_norm.weight",x);
             auto logits=linear("output.weight",h);
             const auto best=std::max_element(logits.begin(),logits.end());
-            reply.ids.push_back(static_cast<Token>(best-logits.begin()));
+            const auto next=static_cast<Token>(best-logits.begin());
+            if (stop_id && *stop_id==next) {
+                reply.stopped=true;
+                reply.logits=std::move(logits);
+                break;
+            }
+            reply.ids.push_back(next);
             if (pos+1==plan_.positions) reply.logits=std::move(logits);
         }
         checkpoint(stop_);
@@ -185,7 +191,7 @@ public:
 Result run(const wt::Store& s,Prompt input,Token steps,Options opts,std::stop_token stop) noexcept {
     try {
         const auto plan=detail::admit(s,input,steps,opts,stop);
-        return Execution{s,plan,opts,stop}.decode(input,steps);
+        return Execution{s,plan,opts,stop}.decode(input,steps,opts.stop_id);
     } catch (const Failure& error) { return std::unexpected(error); }
       catch (const std::bad_alloc&) { return std::unexpected(Failure{E::allocation_failed}); }
       catch (...) { return std::unexpected(Failure{E::internal_error}); }

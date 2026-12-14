@@ -1,0 +1,61 @@
+#include "titan/completion.hpp"
+
+#include <new>
+#include <utility>
+
+namespace titan::completion::v1 {
+static_assert(cpu::max_context==tok::max_context);
+
+std::expected<void,tok::Error> validate_input(View prompt) noexcept {
+    if (prompt.size()>tok::max_input) return std::unexpected(tok::Error::input_limit);
+    if (prompt.empty() || prompt.find('\0')!=View::npos) return std::unexpected(tok::Error::invalid_prompt);
+    if (!tok::utf8_valid(prompt)) return std::unexpected(tok::Error::invalid_utf8);
+    return {};
+}
+
+Result generate(const cpu::wt::Store& store,View prompt,Token steps,Options opts,std::stop_token stop) noexcept {
+    if (stop.stop_requested()) return std::unexpected(Error::cancelled);
+    if (!steps || steps>cpu::max_steps) return std::unexpected(Error::invalid_request);
+    auto checked=validate_input(prompt);
+    if (!checked) return std::unexpected(checked.error());
+    if (!store.catalog()) return std::unexpected(Error::store_closed);
+    auto owner=tok::load(*store.catalog(),stop);
+    if (!owner) return std::unexpected(owner.error());
+    const auto& vocab=**owner;
+    const auto room=static_cast<tok::Id>(cpu::max_context-steps);
+    auto encoded=vocab.prompt(prompt,room,opts.policy,stop);
+    if (!encoded) return std::unexpected(encoded.error());
+
+    try {
+        std::vector<Token> input(encoded->size());
+        for (Count j=0;j<input.size();++j) input[j]=static_cast<Token>((*encoded)[j]);
+        const cpu::Options policy{opts.bytes,opts.reduce,static_cast<Token>(vocab.eos())};
+        auto result=cpu::run(store,input,steps,policy,stop);
+        if (!result) return std::unexpected(result.error());
+        // The validated vocabulary size is bounded by 262144, well inside int32.
+        tok::Ids generated(result->ids.size());
+        for (Count j=0;j<generated.size();++j) generated[j]=static_cast<tok::Id>(result->ids[j]);
+        auto output=vocab.render(generated,false,stop);
+        if (!output) return std::unexpected(output.error());
+        if (!tok::utf8_valid(*output)) return std::unexpected(Error::invalid_output_utf8);
+        if (stop.stop_requested()) return std::unexpected(Error::cancelled);
+        return Reply{std::move(*output),std::move(result->ids),input.size(),result->kv_bytes,
+                     result->workspace_bound_bytes,result->stopped};
+    } catch (const std::bad_alloc&) { return std::unexpected(Error::allocation_failed); }
+      catch (...) { return std::unexpected(Error::internal_error); }
+}
+
+View reason(const Failure& failure) noexcept {
+    if (const auto* why=std::get_if<tok::Error>(&failure)) return tok::reason(*why);
+    if (const auto* why=std::get_if<cpu::Failure>(&failure)) return cpu::reason(*why);
+    switch (std::get<Error>(failure)) {
+    case Error::cancelled: return "cancelled";
+    case Error::store_closed: return "store_closed";
+    case Error::invalid_request: return "invalid_request";
+    case Error::invalid_output_utf8: return "invalid_output_utf8";
+    case Error::allocation_failed: return "allocation_failed";
+    case Error::internal_error: return "internal_error";
+    }
+    return "internal_error";
+}
+} // namespace titan::completion::v1

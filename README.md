@@ -1,13 +1,16 @@
-# Nexus AI · Titan (`0.8.14`)
+# Nexus AI · Titan (`0.8.15`)
 
-> **Working branch, not a full release.** S3 adds greedy CPU inference on token
-> IDs to the separately installed [native tool](titan_native/README.md) for
-> Linux x86-64. Its scope is **INSTALLED_CPU_TOKEN_IDS_ONLY**. Run
-> `nexus-titan --decode-ids PATH --ids 1 --steps 8` on a supported dense
-> `llama` GGUF with that starting ID. This narrow profile accepts F32, F16
-> and BF16 weights, full unscaled RoPE, MHA/GQA and an explicit output matrix.
-> No automatic BOS, EOS handling or text tokenizer. The call returns exactly
-> the requested number of new IDs and discards its own KV state on exit.
+> **Working branch, not a full release.** S4 adds one-shot CPU text completion
+> to the separately installed [native tool](titan_native/README.md) for Linux
+> x86-64. Scope: **INSTALLED_CPU_PLAIN_TEXT_ONLY**. For the exact TinyStories
+> 260K example in that guide, run
+> `printf '%s' Once | nexus-titan --complete PATH --steps 8`.
+> Send UTF-8 on stdin through EOF. Spaces and newlines matter. Literal
+> `<s>`, `</s>` and `<unk>` are special. Only a narrow dense `llama` GGUF
+> profile with a compatible byte-complete vocabulary is supported.
+> The result contains the continuation and its IDs; EOS ends the response.
+> `--decode-ids PATH --ids 1 --steps 8` still performs exactly eight steps
+> without automatic BOS or EOS handling. No chat templates or shared state.
 > `--inspect-gguf`, `--catalog-v1` and `--scan-weights` remain diagnostics;
 > `--control-v1` and `--capabilities` describe control mode only.
 > This binary uses no llama.cpp, ggml, Python or fallback engine. Install into
@@ -80,7 +83,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.14-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.15-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

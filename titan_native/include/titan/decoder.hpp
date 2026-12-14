@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string_view>
@@ -35,15 +36,19 @@ struct Options final {
     /// KV plus a conservative bound on numerical working arrays; excludes the S1 and S2 quotas.
     Count bytes=Count{128}<<20;
     num::ReductionV1 reduce=num::ordered;
+    /// Only an explicit marker ends the continuation early. The marker is not returned.
+    std::optional<Token> stop_id{};
 };
 struct Reply final {
     std::vector<Token> ids;
     num::Vector logits;
     Count kv_bytes{};
     Count workspace_bound_bytes{};
+    bool stopped{};
 };
 using Result=std::expected<Reply,Failure>;
 
 /// Greedy continuation. No implicit BOS or EOS, no shared KV, no CPU/device fallback.
+/// KV bytes describe the reservation, even on an early stop.
 [[nodiscard]] Result run(const wt::Store&,Prompt,Token steps,Options = {},std::stop_token = {}) noexcept;
 } // namespace titan::decoder::v1

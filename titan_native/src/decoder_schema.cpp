@@ -102,6 +102,7 @@ Plan admit(const wt::Store& store,Prompt input,Token steps,Options opts,std::sto
     inventory(*m,shape,stop);
     const auto& a=shape.axes;
     for (Token id:input) ensure(id<a.vocab,E::invalid_id);
+    ensure(!opts.stop_id || *opts.stop_id<a.vocab,E::invalid_id);
     ensure(input.size()+steps<=std::min(a.context,max_context),E::context_exceeded);
     const Count positions=input.size()+steps-1;
     // Each factor was bounded above: even 8*128*4096*8192 fits uint64_t.
