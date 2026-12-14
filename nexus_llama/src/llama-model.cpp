@@ -26,7 +26,11 @@
 #include "ggml-cpp.h"
 
 #ifdef LLAMA_USE_NEXUS
+#if defined(NEXUS_TITAN_CPU_HOST)
+#include "layer_bridge.hpp"
+#else // stock Nexus worker
 #include "nexus-offload.h"
+#endif // NEXUS_TITAN_CPU_HOST
 #endif
 
 #include <algorithm>
@@ -1954,6 +1958,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         splits[i] = split_sum != 0.0f ? splits[i] / split_sum : float(i + 1) / n_devices();
     }
 
+#if defined(NEXUS_TITAN_CPU_HOST)
+    const auto nx_plan=::nexus::next::native::layer_plan(
+        ml,params,{n_layer_all,ml.load_mtp ? n_layer_all : int(hparams.n_layer()),n_gpu_layers},
+        splits,arch==LLM_ARCH_QWEN4EXP);
+    auto get_layer_buft_list = [&](int il) -> llama_model::impl::layer_dev {
+        const auto choice=nx_plan.device(static_cast<std::size_t>(il));
+        if (choice<0) return {cpu_dev, &pimpl->cpu_buft_list};
+        auto* dev=devices.at(static_cast<std::size_t>(choice)).dev;
+        return {dev, &pimpl->gpu_buft_list.at(dev)};
+    };
+#else // stock Nexus worker
     const int i_gpu_start = std::max(n_layer_all + 1 - n_gpu_layers, 0);
     const int act_gpu_layers = devices.empty() ? 0 : std::min(n_gpu_layers, n_layer_all + 1);
     std::vector<uint64_t> layer_weight_bytes;
@@ -2073,6 +2088,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         LLAMA_LOG_DEBUG("load_tensors: layer %3d assigned to device %s, is_swa = %d\n", il, ggml_backend_dev_name(dev), is_swa);
         return {dev, &pimpl->gpu_buft_list.at(dev)};
     };
+#endif // NEXUS_TITAN_CPU_HOST
 
     // assign the input layer
     // there is very little benefit to offloading the input layer, so always keep it on the CPU
@@ -2089,6 +2105,15 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     const bool output_offloaded = pimpl->dev_output.dev != cpu_dev;
     const int n_repeating_offloaded = std::count_if(pimpl->dev_layer.begin(), pimpl->dev_layer.end(),
             [cpu_dev](const auto & layer) { return layer.dev != cpu_dev; });
+#if defined(NEXUS_TITAN_CPU_HOST)
+    if (nx_plan.tracked) {
+        pimpl->n_gpu_layers_placed=n_repeating_offloaded+output_offloaded;
+    }
+    if (params.nexus_vram_mib>0 && !devices.empty() && !ml.no_alloc) {
+        LLAMA_LOG_INFO("%s: Nexus assigned %.0f MiB of layer weights to GPU (budget %d MiB)\n",
+            __func__,static_cast<double>(nx_plan.used.count())/1048576.0,params.nexus_vram_mib);
+    }
+#else // stock Nexus worker
     if (!layer_weight_bytes.empty()) {
         pimpl->n_gpu_layers_placed = n_repeating_offloaded + output_offloaded;
     }
@@ -2100,6 +2125,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 __func__, usage.vram_used * 1024.0f, params.nexus_vram_mib);
     }
 #endif
+#endif // NEXUS_TITAN_CPU_HOST
 
     const auto TENSOR_NOT_REQUIRED = llama_model_loader::TENSOR_NOT_REQUIRED;
 

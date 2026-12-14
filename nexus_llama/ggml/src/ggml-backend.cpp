@@ -3115,6 +3115,9 @@ ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void) {
     return &ggml_backend_cpu_buffer_type;
 }
 
+#if defined(NEXUS_TITAN_CPU_HOST)
+#include "page_bridge.hpp"
+#else // stock Nexus worker
 // Nexus: ordinary CPU attention KV only. Do not blanket-madvise malloc
 // pages: they may hold adjacent allocations. The mapping below owns every
 // page, including its rounded-up tail. Full virtual extent and Windows
@@ -3213,6 +3216,7 @@ ggml_backend_buffer_t ggml_nexus_alloc_zeroed_cpu_kv(ggml_context * ctx) {
     factory.iface.alloc_buffer_n=nullptr;
     return ggml_backend_alloc_ctx_tensors_from_buft(ctx,&factory);
 }
+#endif // NEXUS_TITAN_CPU_HOST
 
 static const char * ggml_backend_cpu_buffer_from_ptr_type_get_name(ggml_backend_buffer_type_t buft) {
     return "CPU_Mapped";

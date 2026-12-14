@@ -1,5 +1,9 @@
 #include "ops.h"
+#if defined(NEXUS_TITAN_CPU_HOST)
+#include "graph_bridge.hpp"
+#else // stock Nexus worker
 #include <ggml-nexus-pick.hpp>
+#endif // NEXUS_TITAN_CPU_HOST
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
@@ -1621,7 +1625,11 @@ static void ggml_compute_forward_argmax_f32(
         float * src = (float *) ((char *) src0->data + i1*nb01);
         int32_t * dst_ = (int32_t *) ((char *)  dst->data + i1*nb0);
         int v = 0;
+#if defined(NEXUS_TITAN_CPU_HOST)
+        if (dst->op_params[0] == ::nexus::next::bridge::cpu_argmax_tag) v = ::nexus::next::bridge::graph_top_one(src, ne00);
+#else // stock Nexus worker
         if (dst->op_params[0] == GGML_NEXUS_TOP1_TAG) v = nx::greedy_index(src, int32_t(ne00));
+#endif // NEXUS_TITAN_CPU_HOST
         else ggml_vec_argmax_f32(ne00, &v, src);
         dst_[0] = v;
     }

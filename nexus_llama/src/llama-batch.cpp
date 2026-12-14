@@ -1706,6 +1706,13 @@ llama_batch_compat::~llama_batch_compat() {
 }
 
 #include "nexus-text-batch.h"
+#if defined(NEXUS_TITAN_CPU_HOST)
+#include "batch_bridge.hpp"
+int32_t llama_nexus_pack_text_v1(llama_batch_ext* batch,const llama_token* ids,
+                                int32_t count,llama_pos position,bool last) {
+    return ::nexus::next::v1::batch::pack<::nexus::next::bridge::BatchRule>(batch,ids,count,position,last);
+}
+#else // stock Nexus worker
 int32_t llama_nexus_pack_text_v1(llama_batch_ext * b, const llama_token * ids,
                                  int32_t count, llama_pos start, bool last_output) {
     if (!b || !ids || count < 1 || size_t(count) > b->n_tokens_max ||
@@ -1737,3 +1744,4 @@ int32_t llama_nexus_pack_text_v1(llama_batch_ext * b, const llama_token * ids,
     }
     return reused;
 }
+#endif // NEXUS_TITAN_CPU_HOST

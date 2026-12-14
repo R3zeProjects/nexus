@@ -85,6 +85,9 @@ def build(args):
     if build_dir in (ROOT, ROOT / "nexus_llama"):
         raise ValueError("Select a separate build directory")
     isa = getattr(args, "isa", "auto")
+    titan_cpu = getattr(args, "titan_cpu", False)
+    if titan_cpu and isa != "sse42":
+        raise ValueError("--titan-cpu requires --isa sse42 (Linux x86_64, GCC)")
     isa_flags = cmake_flags_for_isa(isa)
     configure = [
         "cmake",
@@ -99,6 +102,7 @@ def build(args):
         "-DLLAMA_NEXUS=ON",
         "-DLLAMA_NEXUS_CORE=ON",
         "-DNEXUS_BUILD_TESTS=ON",
+        "-DNEXUS_TITAN_CPU=" + ("ON" if titan_cpu else "OFF"),
     ]
     build_env = None
     if os.name == "nt":
@@ -114,6 +118,9 @@ def build(args):
         subprocess.run(["ctest", "--test-dir", str(build_dir), "-C", "Release",
                         "--output-on-failure", "--no-tests=error"], check=True, env=build_env)
     print(f"Ready ({isa}):", worker_path(build_dir))
+    if titan_cpu:
+        candidate = worker_path(build_dir, build_dir / "bin" / "nexus-engine-titan")
+        print("Titan CPU (opt in with --worker):", candidate)
 
 
 def mode(value):
@@ -249,6 +256,8 @@ def main():
             p.add_argument("--jobs", type=int, default=4)
             p.add_argument("--isa", choices=SUPPORTED_BUILD_ISAS, default="auto",
                            help="Target CPU instruction set (auto detects host CPU capabilities)")
+            p.add_argument("--titan-cpu", action="store_true",
+                           help="Also build nexus-engine-titan (Linux x86_64, GCC, --isa sse42)")
             p.add_argument("--skip-tests", action="store_true",
                            help="Skip running ctest after build (useful for cross-ISA builds like avx512)")
             continue

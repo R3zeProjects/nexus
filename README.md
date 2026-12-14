@@ -1,10 +1,22 @@
-# Nexus AI · Titan (`0.8.4`)
+# Nexus AI · Titan (`0.8.5`)
 
-> **Working branch, not a full release.** F08 updates the Python `NexusSession` adapter:
-> worker lifecycle, request handling, stream recovery and reporting. The C++ worker is
-> unchanged. The CPU checks use tiny synthetic GGUF fixtures, not a production model.
-> Set `TITAN_SESSION_ENGINE` to the local worker to run both CPU cases in
-> [the session tests](tests/test_titan_session.py).
+> **Working branch, not a full release.** F08 adds an opt-in native CPU worker
+> alongside the existing `nexus-engine`. The original remains the default.
+> Build both from this checkout on Linux x86-64 with SSE4.2, GCC 13+ (C++23),
+> CMake 3.20+ and OpenMP:
+> `python3 start.py build --build-dir build-titan --isa sse42 --titan-cpu`.
+>
+> To select Titan, pass `--worker build-titan/bin/nexus-engine-titan` to
+> `start.py doctor`, `ask` or `verify`, or `--engine build-titan/bin/nexus-engine-titan`
+> to `nexus native`. To switch back, close the session and open a new one with
+> `build-titan/bin/nexus-engine`. A missing explicit worker is an error, not
+> a silent fallback. The Python `NexusSession` adapter supports both paths.
+>
+> The [build and smoke guide](nexus_llama/nexus/core/titan/README.md)
+> covers selection, error recovery and rollback using tiny synthetic GGUF models.
+> This opt-in target is not a GPU or Windows build and does not establish parity
+> on large models or a throughput improvement. The existing binary downloads below
+> do not contain the new worker.
 >
 > F04 S03 adds `nexus_f04.batch` to map out-of-order
 > replies back to their original parts, including caller-marked skips. Empty inputs keep their
@@ -29,7 +41,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.4-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.5-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
