@@ -112,7 +112,7 @@ void bad_shapes() {
         CHECK(!compare_prefix(wrong,4,2,dst));
     }
     auto wide=src;
-    std::fill_n(wide.begin()+132,8,255);
+    std::fill_n(wide.begin()+132,8,std::uint8_t{255});
     Image buf(2000);
     CHECK(!copy_prefix(wide,4,2,buf) && !copy_prefix(src,4,0,buf));
     CHECK(!copy_prefix(src,4,5,buf) && !copy_prefix(src,max_bytes,1,buf));

@@ -19,7 +19,7 @@ function(titan_c_target target)
     set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
     target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
     if(MSVC)
-        target_compile_options(${target} PRIVATE /utf-8 /W4 /fp:precise)
+        target_compile_options(${target} PRIVATE /utf-8 /W4 /WX /fp:precise)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion

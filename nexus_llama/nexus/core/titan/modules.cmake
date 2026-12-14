@@ -2,7 +2,7 @@ function(next_target t)
   target_compile_features(${t} PUBLIC cxx_std_23)
   set_target_properties(${t} PROPERTIES CXX_EXTENSIONS OFF)
   if(MSVC)
-    target_compile_options(${t} PRIVATE /utf-8 /W4 /fp:precise /EHsc)
+    target_compile_options(${t} PRIVATE /utf-8 /W4 /WX /fp:precise /EHsc)
     target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
   else()
     target_compile_options(${t} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion

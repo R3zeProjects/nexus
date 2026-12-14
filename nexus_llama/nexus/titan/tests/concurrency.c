@@ -32,7 +32,7 @@ static void sync_all(void) {
 static void run_worker(int me) {
     for (int step = 0; step < CYCLES; ++step) {
         const int ram = (step + me) & 1;
-        owners[me] = nexus_integration_init_for_llama(ram ? 0 : 1, 1, 2);
+        owners[me] = nexus_integration_init_for_llama(ram ? 0.0f : 1.0f, 1.0f, 2);
         CHECK(owners[me]);
         sync_all();
         for (int i = 0; i < WORKERS; ++i) {
@@ -42,7 +42,7 @@ static void run_worker(int me) {
         void *owner = NULL;
         CHECK(!nexus_integration_get_llama_callback(&fn, &owner));
         CHECK(owner == owners[me] && fn && fn(0, 4096, owner) == ram);
-        CHECK(!nexus_integration_init_for_llama(1, 1, 0));
+        CHECK(!nexus_integration_init_for_llama(1.0f, 1.0f, 0));
         CHECK(!nexus_integration_get_llama_callback(&fn, &owner) && owner == owners[me]);
         CHECK(fn(1, 2048, owner) == ram);
         sync_all();

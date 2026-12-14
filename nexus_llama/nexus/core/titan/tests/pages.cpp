@@ -79,7 +79,7 @@ using Nested=PageScope<Domain>;
 void contracts() {
     struct Bad : Fake { static void* map(std::size_t) { return nullptr; } };
     struct V2 { enum {version=2}; };
-    struct Invalid { enum {version=1}; using Handle=int; int adopt(PageBlock); };
+    struct Invalid { enum {version=1}; using Handle=int; int adopt(PageBlock) { return 0; } };
     static_assert(!PageMemoryV1<Bad> && !PageMemoryV1<V2> && PageMemoryV1<Fake>);
     static_assert(PageSinkV1<Sink> && PageSinkV1<Receiver<2>> && !PageSinkV1<Invalid>);
     static_assert(!std::is_copy_constructible_v<Guard> && !std::is_copy_assignable_v<Guard>);
