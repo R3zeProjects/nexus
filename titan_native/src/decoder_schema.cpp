@@ -1,4 +1,5 @@
 #include "decoder_detail.hpp"
+#include "titan/q8.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -66,7 +67,8 @@ void require_tensor(const Model& m,View name,Count cols,Count rows=0) {
     const auto* t=m.tensor(name);
     ensure(t && t->rank==(rows?2U:1U) && t->extent[0]==cols && (!rows || t->extent[1]==rows),
            E::invalid_tensor);
-    ensure(t->code==0 || t->code==1 || t->code==30,E::unsupported_layout);
+    const bool packed=rows && t->code==8 && cols%num::q8::values==0;
+    ensure(t->code==0 || t->code==1 || t->code==30 || packed,E::unsupported_layout);
 }
 
 void inventory(const Model& m,const Shape& shape,std::stop_token stop) {
@@ -107,7 +109,10 @@ Plan admit(const wt::Store& store,Prompt input,Token steps,Options opts,std::sto
     const Count positions=input.size()+steps-1;
     // Each factor was bounded above: even 8*128*4096*8192 fits uint64_t.
     const Count kv=8*a.layers*positions*shape.heads.kv;
-    const Count scratch=4*(16*a.model+6*a.hidden+2*a.vocab+max_steps)+8*positions;
+    // Matrix operations do not overlap. Only one decoded numerical block is live.
+    const bool packed=std::ranges::any_of(m->entries(),[](const auto& t){ return t.code==8; });
+    const Count scratch=4*(16*a.model+6*a.hidden+2*a.vocab+max_steps)+8*positions
+                       +(packed ? sizeof(num::q8::Block) : 0U);
     ensure(kv+scratch<=opts.bytes,E::budget_exhausted);
     checkpoint(stop);
     return {shape,positions,kv,scratch};

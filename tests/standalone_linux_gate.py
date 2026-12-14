@@ -250,3 +250,68 @@ def test_force_reap_when_terminate_not_enough(monkeypatch):
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q8_real_client(installed, tmp_path, profile, kind):
+    from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    worker, pin = installed
+    path = tmp_path / "Проверка Q8.gguf"
+    path.write_bytes(fixture(kind))
+    params = {"worker": worker, "model": path, "sha256": pin, "profile": profile}
+    with TitanSession(**params) as session:
+        assert session.ready.protocol == "titan-session/2"
+        pid = session.pid
+        assert pid and os.path.samefile(f"/proc/{pid}/exe", worker)
+        result = session.generate("X", max_tokens=3)
+        assert result.token_ids == (260,) * 3 and result.output == "AAA"
+        assert result.kv_bytes == 1280 and result.workspace_bound_bytes == 6096
+        assert result.snapshot.peak_payload_bytes == 8874
+        with pytest.raises(TitanRequestError) as refused:
+            session.generate("A" * 256, max_tokens=3)
+        assert refused.value.code == "context_exceeded"
+        assert session.generate("X", max_tokens=3).token_ids == result.token_ids and session.pid == pid
+    assert session.pid is None
+    with TitanSession(
+        **params,
+        chat_enabled=True,
+        prefix_reuse=True,
+        checkpoints=CheckpointOptions(stride=8, codec="delta"),
+        answers=AnswerOptions(bytes=8 << 20),
+    ) as session:
+        assert session.ready.protocol == "titan-session/7" and session.ready.chat_template == "chatml"
+        for state in ("stored", "hit"):
+            item = session.generate("X", chat=True, system="guide", max_tokens=3)
+            assert item.token_ids == (260,) * 3 and item.answer_state == state
+            assert item.generator_calls == int(state != "hit")
+        before = session.status()
+        assert session.audit_snapshots().verified > 0 and before == session.status()
+    assert session.pid is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    (
+        ("bad", "nonfinite_weight"),
+        ("shape", "invalid_tensor"),
+        ("norm", "unsupported_layout"),
+        ("other", "unsupported_layout"),
+    ),
+)
+def test_q8_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    from nexus_simple.standalone import TitanProcessError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    worker, pin = installed
+    path = tmp_path / "Rejected.gguf"
+    path.write_bytes(fixture(kind))
+    with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+        raise AssertionError("unsupported image reached ready")
+    assert refused.value.code == reason

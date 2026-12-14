@@ -1,4 +1,4 @@
-"""S0–S11 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S12 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -224,6 +224,11 @@ def tree(root):
         "tests/weights/unit.cpp",
         "include/titan/numeric.hpp",
         "src/numeric.cpp",
+        "include/titan/q8.hpp",
+        "src/q8.cpp",
+        "tests/quant/block.cpp",
+        "tests/quant/matrix.cpp",
+        "tests/quant/decoder.cpp",
         "tests/numeric/fixture.hpp",
         "tests/numeric/unit.cpp",
         "include/titan/decoder.hpp",
@@ -420,6 +425,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "layers",
                 "manifest",
                 "numeric",
+                "quant_block",
+                "quant_matrix",
+                "quant_decoder",
                 "ownership",
                 "pages",
                 "prefix_owner",
@@ -465,6 +473,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::weights::v1::scan(",
         "titan::numeric::v1::read_row(",
         "titan::numeric::v1::matvec(",
+        "titan::numeric::v1::q8::decode(",
         "titan::decoder::v1::detail::admit(",
         "titan::decoder::v1::run(",
         "titan::decoder::v1::once(",
@@ -566,6 +575,9 @@ def executions(root, xml):
     names |= {f"S10.A0{n}" for n in range(1, 6)}
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
+    names |= {f"S12.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
+    names |= {f"S12.C0{n}" for n in range(1, 5)}
+    names |= {"S12.process." + name for name in ("behavior", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

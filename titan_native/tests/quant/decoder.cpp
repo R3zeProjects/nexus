@@ -1,0 +1,116 @@
+#include "titan/decoder.hpp"
+#include "../assertions.hpp"
+
+#include <array>
+#include <bit>
+#include <string>
+
+namespace {
+namespace d=titan::decoder::v1;
+namespace w=titan::weights::v1;
+using E=d::Error;
+using IDs=std::vector<std::uint32_t>;
+const IDs prompt{1,259,91};
+const IDs expected{260,260,260};
+std::string root;
+
+w::Store model(const char* variant,std::uint64_t cap=1048576) {
+    w::Options opts{};
+    opts.bytes=cap;
+    auto owner=w::Store::open(root+"/"+variant+".gguf",opts);
+    CHECK(owner);
+    return std::move(*owner);
+}
+void clear(const w::Store& s) {
+    CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=s.capacity());
+}
+void same(const d::Reply& ref,const d::Result& got) {
+    CHECK(got && got->ids==expected && got->logits.size()==261 && !got->stopped);
+    CHECK(got->workspace_bound_bytes==ref.workspace_bound_bytes+128);
+    CHECK(got->kv_bytes==ref.kv_bytes && got->forwarded_tokens==ref.forwarded_tokens);
+    for (unsigned i=0;i<261;++i)
+        CHECK(std::bit_cast<unsigned>(got->logits[i])==std::bit_cast<unsigned>(ref.logits[i]));
+}
+void content() {
+    auto dense=model("dense");
+    const auto ref=d::run(dense,prompt,3);
+    CHECK(ref && ref->ids==expected && ref->logits.size()==261);
+    CHECK(ref->workspace_bound_bytes==4*(16*32+6*32+2*261+256)+8*5 && ref->kv_bytes==8*32*5);
+    for (auto variant:{"quant","mixed"}) {
+        for (auto cap:{34U,69U,1048576U}) {
+            auto owner=model(variant,cap);
+            for (auto reduce:{d::num::ordered,d::num::fused}) {
+                d::Options opts{};
+                opts.reduce=reduce;
+                same(*ref,d::run(owner,prompt,3,opts));
+                clear(owner);
+            }
+        }
+    }
+}
+void fails(const d::Result& reply,E error,d::View reason) {
+    CHECK(!reply && reply.error().code==error && d::reason(reply.error())==reason);
+}
+void limits() {
+    for (auto variant:{"quant","mixed"}) {
+        auto owner=model(variant);
+        d::Options opts{};
+        opts.bytes=4*(16*32+6*32+2*261+256)+8*5+128+8*32*5-1;
+        fails(d::run(owner,prompt,3,opts),E::budget_exhausted,"budget_exhausted");
+        CHECK(!owner.stats().peak);
+        ++opts.bytes;
+        const auto r=d::run(owner,prompt,3,opts);
+        CHECK(r && r->ids==expected && r->kv_bytes+r->workspace_bound_bytes==opts.bytes);
+        clear(owner);
+        auto narrow=model(variant,33);
+        fails(d::run(narrow,prompt,3),E::numeric,"window_too_small");
+        clear(narrow);
+    }
+}
+void invalid() {
+    for (auto variant:{"norm","other"}) {
+        auto owner=model(variant);
+        fails(d::run(owner,prompt,3),E::unsupported_layout,"unsupported_layout");
+        CHECK(!owner.stats().peak);
+    }
+    fails(d::run(model("shape"),prompt,3),E::invalid_tensor,"invalid_tensor");
+    auto broken=model("bad",34);
+    fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
+    clear(broken);
+}
+class Stop final : public d::TokenSinkV1 {
+public:
+    std::stop_source flag;
+    unsigned calls{};
+    bool write(d::Token token) noexcept override {
+        ++calls;
+        flag.request_stop();
+        return token==260;
+    }
+};
+void recovery() {
+    auto s=model("quant",35);
+    Stop stop;
+    d::Options opts{};
+    opts.sink=&stop;
+    fails(d::run(s,prompt,3,opts,stop.flag.get_token()),E::cancelled,"cancelled");
+    CHECK(stop.calls==1);
+    clear(s);
+    const auto next=d::run(s,prompt,3);
+    CHECK(next && next->ids==expected && !next->reused_tokens);
+    clear(s);
+}
+void group(int id) {
+    switch(id) {
+    case 1: content(); break;
+    case 2: limits(); break;
+    case 3: invalid(); break;
+    case 4: recovery(); break;
+    }
+}
+} // namespace
+int main(int argc,char** argv) {
+    if (argc<2) return 2;
+    root=argv[1];
+    return test::run(argc-1,argv+1,4,group);
+}

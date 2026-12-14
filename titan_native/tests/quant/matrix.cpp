@@ -1,0 +1,153 @@
+#include "../numeric/fixture.hpp"
+#include "titan/q8.hpp"
+
+#include <cmath>
+#include <limits>
+
+namespace {
+using namespace sample;
+namespace num=titan::numeric::v1;
+using Method=num::q8::Method;
+using E=num::Error;
+using F=num::Vector;
+
+struct Both {
+    Bytes packed;
+    F dense;
+    explicit Both(U count) {
+        constexpr std::uint16_t half[]{0x3c00,0xbc00,0x3800,0x8000,0x0001,0x7bff,0xc200};
+        constexpr float scale[]{1,-1,.5F,-0.F,0x1p-24F,65504,-3};
+        for (U k=0;k<count;++k) {
+            const auto h=half[k%7];
+            packed.push_back(B(h&255U));
+            packed.push_back(B(h>>8));
+            for (U i=0;i<32;++i) {
+                const auto x=int((37*k+i*19)%256)-128;
+                packed.push_back(B(std::uint8_t(x)));
+                dense.push_back(float(x)*scale[k%7]);
+            }
+        }
+    }
+};
+
+void fail(const num::Result<F>& r,E e) {
+    CHECK(!r && r.error().code==e && !num::reason(r.error()).empty());
+}
+void equal(const num::Result<F>& a,const num::Result<F>& b) {
+    CHECK(a && b && a->size()==b->size());
+    for (U i=0;i<a->size();++i) CHECK(std::bit_cast<W>((*a)[i])==std::bit_cast<W>((*b)[i]));
+}
+void clear(const wt::Store& s) {
+    CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=s.capacity());
+}
+
+void compare(U rows,U blocks) {
+    const U cols=32*blocks;
+    const Both sample(rows*blocks);
+    auto dense=open(matrix(0,{cols,rows},sample.dense),303);
+    auto src=matrix(8,{cols,rows},sample.packed);
+    F input(cols);
+    for (U i=0;i<cols;++i) input[i]=float(int(i*41%97)-48)/17.F;
+    for (U cap:{34U,35U,67U,68U,69U,127U,8192U}) {
+        auto q=open(src,cap);
+        num::Options opt;
+        const auto mul=[&](){ return num::matvec(q,"w",input,opt); };
+        for (auto method:{Method::signed_bits,Method::arithmetic,Method::signed_bits}) {
+            opt.blocks=method;
+            for (auto reduce:{num::ordered,num::fused}) {
+                opt.reduce=reduce;
+                equal(mul(),num::matvec(dense,"w",input,opt));
+                for (U r=0;r<rows;++r)
+                    equal(num::read_row(q,"w",r,opt),num::read_row(dense,"w",r,opt));
+                clear(q);
+                CHECK(q.stats().peak==std::min<U>(cap/34,rows*blocks)*34);
+            }
+        }
+    }
+}
+void invalid() {
+    auto src=matrix(8,{32,2},Both(2).packed);
+    auto s=open(src,34);
+    fail(num::matvec(open(src,33),"w",F(32)),E::window_too_small);
+    fail(num::read_row(s,"w",2),E::invalid_row);
+    fail(num::matvec(s,"w",F(31)),E::invalid_shape);
+    fail(num::matvec(s,"w",F(33)),E::invalid_shape);
+    fail(num::matvec(s,"w",F(32),{31}),E::dimension_limit);
+    fail(num::matvec(s,"w",F(32),{32,nullptr}),E::invalid_limits);
+    fail(num::read_row(s,"w",0,{32,num::ordered,static_cast<Method>(77)}),E::invalid_limits);
+    fail(num::read_row(open(matrix(8,{32},Both(1).packed),34),"w",0),E::unsupported_layout);
+    fail(num::matvec(open(matrix(8,{32,1,2},Both(2).packed),34),"w",F(32)),E::invalid_rank);
+    fail(num::matvec(open(matrix(9,{32,1},Bytes(36)),36),"w",F(32)),E::unsupported_layout);
+    CHECK(!s.stats().peak);
+    CHECK(!wt::Store::attach(matrix(8,{31,1},Bytes(34))));
+    CHECK(!wt::Store::attach(matrix(8,{33,1},Bytes(68))));
+    CHECK(!wt::Store::attach(matrix(8,{32,1},Bytes(33))));
+    CHECK(num::matvec(s,"w",F(32),{32})==F{0,0});
+    clear(s);
+}
+
+double bad(double,float,float) noexcept { return std::numeric_limits<double>::infinity(); }
+void numbers() {
+    Both broken(4);
+    broken.packed[3*34+1]=B{0x7c};
+    auto late=open(matrix(8,{64,2},broken.packed),68);
+    const float inf=std::numeric_limits<float>::infinity();
+    for (float v:{inf,-inf,std::numeric_limits<float>::quiet_NaN()}) {
+        F x(64); x.back()=v;
+        fail(num::matvec(late,"w",x),E::nonfinite_input);
+    }
+    CHECK(!late.stats().peak);
+    CHECK(num::read_row(late,"w",0));
+    fail(num::read_row(late,"w",1),E::nonfinite_weight);
+    fail(num::matvec(late,"w",F(64)),E::nonfinite_weight);
+    clear(late);
+    auto s=open(matrix(8,{32,1},Both(1).packed),34);
+    F input(32);
+    input[0]=std::numeric_limits<float>::max();
+    fail(num::matvec(s,"w",input),E::output_overflow);
+    fail(num::matvec(s,"w",input,{32,bad}),E::nonfinite_accumulator);
+    input[0]=1;
+    CHECK(num::matvec(s,"w",input)==F{-128});
+    clear(s);
+}
+
+void recovery() {
+    auto src=matrix(8,{64,2},Both(4).packed);
+    auto s=open(src,68);
+    const F input(64);
+    {
+        const auto held=s.read("w",{0,1});
+        CHECK(held);
+        const auto denied=num::matvec(s,"w",input);
+        fail(denied,E::storage);
+        CHECK(denied.error().storage.code==wt::Error::budget_exhausted && s.stats().live==1);
+    }
+    clear(s);
+    src->fault=cc::Error::short_read;
+    const auto refused=num::read_row(s,"w",1);
+    fail(refused,E::storage);
+    CHECK(refused.error().storage.cause==cc::Error::short_read);
+    clear(s);
+    src->fault=cc::Error::ok;
+    std::stop_source stop;
+    src->stop=&stop;
+    fail(num::matvec(s,"w",input,{},stop.get_token()),E::cancelled);
+    clear(s);
+    src->stop=nullptr;
+    fail(num::read_row(s,"w",1,{},stop.get_token()),E::cancelled);
+    clear(s);
+    CHECK(num::matvec(s,"w",input)==F{0,0});
+    clear(s);
+}
+void group(int id) {
+    switch(id) {
+    case 1: compare(1,1); break;
+    case 2: compare(7,3); break;
+    case 3: compare(3,49); break;
+    case 4: invalid(); break;
+    case 5: numbers(); break;
+    case 6: recovery(); break;
+    }
+}
+} // namespace
+int main(int argc,char** argv) { return test::run(argc,argv,6,group); }

@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S11 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S12 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ PUBLIC += [("checkpoint", item) for item in ("restore", "quotas", "rejection", "
 PUBLIC += [("delta", item) for item in ("restore", "quotas", "rejection", "active")]
 PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active")]
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
+PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -118,6 +119,7 @@ def negative(source, build, work, env):
         "catalog",
         "weights",
         "numeric",
+        "q8",
         "decoder",
         "decoder_schema",
         "prefix",
@@ -372,7 +374,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_NAMED_CHAT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_Q8_0_NAMED_CHAT",
     }
 
 
@@ -415,9 +417,10 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_NAMED_CHAT",
+        "scope": "INSTALLED_CPU_Q8_0_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
+        "q8_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
         "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3_V4_V5_V6_V7",
         "snapshots": "PRIVATE_V4_RAW_V5_DELTA_OPTIONAL_V6_V7",
@@ -452,7 +455,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S11 INSTALLED_CPU_NAMED_CHAT: synthetic fixture. All requested local gates passed.")
+    print("S12 INSTALLED_CPU_Q8_0_MATRICES: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

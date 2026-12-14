@@ -1,0 +1,87 @@
+"""S12: installed CLI, dense control, malformed matrices and a live cancellation."""
+
+import fcntl
+import runpy
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+kit = runpy.run_path(str(root.parent / "chat/process.py"))
+args, header, query, route, empty, Session, check = (
+    kit[k] for k in ("args", "header", "query", "route", "empty", "Session", "check")
+)
+fixture = runpy.run_path(str(root / "models.py"))["fixture"]
+ask = runpy.run_path(str(root.parent / "completion/process.py"))["ask"]
+
+
+def behavior(exe, path):
+    path.write_bytes(fixture("dense"))
+    ref = ask(exe, path)
+    check(ref["output"] == "AAA" and ref["token_ids"] == [260] * 3, ref)
+    check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == 5968, ref)
+    for kind in ("quant", "mixed"):
+        path.write_bytes(fixture(kind))
+        actual = ask(exe, path)
+        check(actual == dict(ref, workspace_bound_bytes=6096, peak_payload_bytes=8874), actual)
+        flags = ["--decode-ids", path, "--ids", "1,259,91", "--steps", "3"]
+        ids = ask(exe, path, prompt=b"", args=flags)
+        check(ids["ids"] == ref["token_ids"] and ids["workspace_bound_bytes"] == 6096, ids)
+        check(ids["live_payload_bytes"] == 0 and ids["peak_payload_bytes"] == 8874, ids)
+
+
+def rejection(exe, path):
+    for case, reason in (
+        ("shape", "invalid_tensor"),
+        ("norm", "unsupported_layout"),
+        ("other", "unsupported_layout"),
+        ("bad", "nonfinite_weight"),
+    ):
+        path.write_bytes(fixture(case))
+        check(ask(exe, path, code=6) == {"event": "error", "reason": reason}, case)
+    path.write_bytes(fixture()[:-1])
+    check(ask(exe, path, code=6)["reason"] == "truncated_gguf_weights", "truncated")
+    path.write_bytes(fixture())
+    check(ask(exe, path)["output"] == "AAA", "reopen")
+
+
+def active(exe, path):
+    path.write_bytes(fixture())
+    marker = path.parent / "stop"
+    for mode in ("direct", "staged"):
+        flags = args(path, mode, prefix=True, answers=True, codec="delta")
+        session = Session(exe, flags + ["--cancel-file", marker])
+        try:
+            header(session.read(), mode, prefix=True)
+            initial = session.exchange(query())
+            route(initial, "stored", 1)
+            check(initial["token_ids"] == [260] * 3, initial)
+            check(fcntl.fcntl(session.child.stdout, fcntl.F_SETPIPE_SZ, 4096) == 4096, "pipe")
+            request = query("\x01" * 256, restore_only=True, stream=True, max_tokens=100, timeout_ms=120000)
+            session.send(request)
+            chunk = {"event": "delta", "bytes": [65], "id": request["id"]}
+            check(session.read() == chunk, "first token")
+            marker.touch(exist_ok=False)
+            row = session.read()
+            seen = 1
+            while row == chunk:
+                seen += 1
+                check(seen < 100, "cancel before completion")
+                row = session.read()
+            check(row == {"event": "error", "reason": "cancelled", "id": request["id"]}, row)
+            marker.unlink()
+            empty(session.exchange({"op": "status", "id": 2}))
+            route(session.exchange(query()), "stored", 1)
+            route(session.exchange(query()), "hit", 1)
+            session.exit(0, quit=True)
+        finally:
+            session.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp:
+        worker = Path(sys.argv[1]).resolve(strict=True)
+        {"behavior": behavior, "rejection": rejection, "active": active}[sys.argv[2]](
+            worker, Path(temp) / "HIDDEN модель.gguf"
+        )
+        print("S12", sys.argv[2], "PASS")

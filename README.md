@@ -1,6 +1,15 @@
-# Nexus AI · Titan (`0.8.23`)
+# Nexus AI · Titan (`0.8.24`)
 
-> **Working branch, not a full release.** S11 adds explicit single-turn chat
+> **Working branch, not a full release.** S12 adds Q8_0 matrix weights to the
+> standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q8_0_MATRICES**:
+> use the new `nexus-titan` binary and the same `--complete PATH --steps N`
+> or `TitanSession` interfaces. Only the supported dense llama/SPM profile;
+> Q8_0 rows must be multiples of 32 elements, norms stay F32/F16/BF16.
+> Float activations, no GPU, other quants, new architectures or fallback.
+> Return to S11 with its own binary and dense weights. The wheel does not
+> bundle the worker. See [S12](titan_native/docs/S12-contract.ru.md).
+>
+> S11 adds explicit single-turn chat
 > to the standalone Linux CPU process. **INSTALLED_CPU_NAMED_CHAT**: run
 > `nexus-titan --serve-v7 PATH` or open `TitanSession(..., chat_enabled=True)`
 > from `nexus_simple.standalone` and call `generate("X", chat=True, system="Guide")`.
@@ -152,7 +161,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.23-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.24-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

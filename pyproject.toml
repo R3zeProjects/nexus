@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus_simple"
-version = "0.8.23"
+version = "0.8.24"
 description = "Local-first AI suite: O(1)-VRAM infinite memory, native MoE/dense C++ engine, <5 GB VRAM Triton NF4->FP8 image generation, and multimodal studio"
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial" }
