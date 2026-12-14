@@ -1,0 +1,25 @@
+{"source":"строка_01","text":""}
+{"source":"строка_02","text":" "}
+{"source":"строка_03","text":"\t \n\r\n "}
+{"source":"строка_04","text":"Привет! Мир? Следующее.  "}
+{"source":"строка_05","text":"  First.   Second?!\tThird !\n"}
+{"source":"строка_06","text":"A\n B\n\nC"}
+{"source":"строка_07","text":"A\r\nB\rC"}
+{"source":"строка_08","text":"x.\r\n\t y\u2028z? \u2028Z"}
+{"source":"строка_09","text":"a.b.co 3.14 -7.5 0x10 А.Б."}
+{"source":"строка_10","text":"é, é. Straße STRASSE ¼ Ⅳ ﬀ. Новый тест!"}
+{"source":"строка_11","text":"🤝🏽 hi! 🌌🌍\n😄. z"}
+{"source":"строка_12","text":"Alpha\u0000Beta. \u0000."}
+{"source":"строка_13","text":"_ALL__caps_ mixed-СМИ 42_foo"}
+{"source":"строка_14","text":"Running systems fast! Система работает. Быстрыми лампами."}
+{"source":"строка_15","text":"в и я a be a'aa. The and or what where when been does."}
+{"source":"строка_16","text":"Зима зима ЗИМА. sensor sensors sensor. sensor returns."}
+{"source":"строка_17","text":"  No punctuation    "}
+{"source":"строка_18","text":"\n\n??...  one   two..\nA. B!!!  C"}
+{"source":"строка_19","text":"１２３٤٥Ⅷ 茶 水 蓝天. Fußgänger ЖЁЛТЫЕ"}
+{"source":"строка_20","text":"Single-letter x Я 中 𝕔. 👨‍👩‍👧‍👦 Z."}
+{"source":"строка_21","text":"и в!  \u0085Привет.\rБез точки\rописание"}
+{"source":"строка_22","text":"Калибровка модуля Омега завершена. Модуль Омега отключён."}
+{"source":"строка_23","text":"日本語テスト。全角？ 没有空格！"}
+{"source":"строка_24","text":"1.2.3\n\nAlpha...Beta — C++. Go!\n"}
+{"source":"строка_25","text":"x\u001cy\u001d. \u001e\u001f answer.  "}

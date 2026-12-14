@@ -1,4 +1,4 @@
-# Nexus AI · Titan (`0.8.5`)
+# Nexus AI · Titan (`0.8.6`)
 
 > **Working branch, not a full release.** F08 adds an opt-in native CPU worker
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -28,6 +28,11 @@
 > owners and positions. Replay requires the complete ordered originals and a separately held
 > seal. This does not change `ingest_document`, migrate a database, or grant access.
 >
+> F05 S02 adds `nexus_f05.lexical.LexicalAnalyzer`
+> for sentence offsets, terms and frequencies. Choose `backend="fallback"` for no extra
+> dependencies or `backend="snowball"` with NLTK. Check the profile before reusing prepared
+> text. This opt-in API does not replace BM25 or change the default search path.
+>
 > F05 S01 adds optional reciprocal rank fusion (RRF).
 > To combine vector and lexical results, pass `ComponentFactories(fusion=nexus_f05.Fusion())`
 > as `components` to `NexusMemory` or `NexusEngine`. The default fusion policy is unchanged.
@@ -41,7 +46,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.5-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.6-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
