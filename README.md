@@ -1,16 +1,17 @@
-# Nexus AI · Titan (`0.8.15`)
+# Nexus AI · Titan (`0.8.16`)
 
-> **Working branch, not a full release.** S4 adds one-shot CPU text completion
-> to the separately installed [native tool](titan_native/README.md) for Linux
-> x86-64. Scope: **INSTALLED_CPU_PLAIN_TEXT_ONLY**. For the exact TinyStories
-> 260K example in that guide, run
-> `printf '%s' Once | nexus-titan --complete PATH --steps 8`.
-> Send UTF-8 on stdin through EOF. Spaces and newlines matter. Literal
-> `<s>`, `</s>` and `<unk>` are special. Only a narrow dense `llama` GGUF
-> profile with a compatible byte-complete vocabulary is supported.
-> The result contains the continuation and its IDs; EOS ends the response.
-> `--decode-ids PATH --ids 1 --steps 8` still performs exactly eight steps
-> without automatic BOS or EOS handling. No chat templates or shared state.
+> **Working branch, not a full release.** S5a adds a local JSONL session
+> to the separately installed [native tool](titan_native/README.md).
+> Scope: **INSTALLED_CPU_RESIDENT_PLAIN_TEXT** on Linux x86-64. Run
+> `nexus-titan --serve-v1 PATH` with the exact TinyStories 260K example
+> from the guide. Wait for `ready`, then send one JSON object per line,
+> e.g. `{"op":"generate","id":1,"prompt":"Once","max_tokens":8}`.
+> The process keeps the file open and retains the vocabulary, reading
+> weights in windows. It does not keep chat history or reuse KV across
+> requests. No streaming or external cancellation yet. Only a narrow
+> dense `llama` GGUF profile with compatible byte vocabulary is supported.
+> `--complete PATH --steps 8` still reads one UTF-8 prompt through EOF.
+> `--decode-ids PATH --ids 1 --steps 8` still works without automatic BOS/EOS.
 > `--inspect-gguf`, `--catalog-v1` and `--scan-weights` remain diagnostics;
 > `--control-v1` and `--capabilities` describe control mode only.
 > This binary uses no llama.cpp, ggml, Python or fallback engine. Install into
@@ -83,7 +84,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.15-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.16-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

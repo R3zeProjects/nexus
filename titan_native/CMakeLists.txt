@@ -74,9 +74,13 @@ add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp)
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
-add_library(titan_completion STATIC src/completion.cpp)
+add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
+
+add_library(titan_resident STATIC src/session_frame.cpp app/resident_service.cpp)
+target_link_libraries(titan_resident PUBLIC next_wire next_session titan_completion)
+next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
             app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp)
@@ -84,7 +88,7 @@ target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
 add_executable(nexus-titan app/main.cpp)
-target_link_libraries(nexus-titan PRIVATE titan_control)
+target_link_libraries(nexus-titan PRIVATE titan_control titan_resident)
 next_target(nexus-titan)
 if(NOT TITAN_SANITIZE)
     install(TARGETS nexus-titan RUNTIME DESTINATION bin)
@@ -188,5 +192,25 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completion/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S4.process.${part} PROPERTIES LABELS S4 TIMEOUT 90)
+    endforeach()
+
+    add_executable(test_prepared tests/resident/prepared.cpp)
+    target_link_libraries(test_prepared PRIVATE titan_completion Threads::Threads)
+    next_target(test_prepared)
+    add_executable(test_session_frame tests/resident/frame.cpp)
+    target_link_libraries(test_session_frame PRIVATE titan_resident)
+    next_target(test_session_frame)
+    foreach(id RANGE 1 4)
+        add_test(NAME S5a.A0${id}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+                    "$<TARGET_FILE:test_prepared>" library ${id})
+        add_test(NAME S5a.B0${id} COMMAND test_session_frame ${id})
+        set_tests_properties(S5a.A0${id} S5a.B0${id} PROPERTIES LABELS S5a TIMEOUT 45)
+    endforeach()
+    foreach(part IN ITEMS lifecycle opening grammar channel)
+        add_test(NAME S5a.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S5a.process.${part} PROPERTIES LABELS S5a TIMEOUT 90)
     endforeach()
 endif()

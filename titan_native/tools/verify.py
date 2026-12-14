@@ -1,4 +1,4 @@
-"""Reproduce S0 through S4 in isolation. No access to an old checkout is required."""
+"""Reproduce S0 through S5a in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("completion", item) for item in ("content", "arguments", "errors", "pipe")]
+PUBLIC += [("resident", item) for item in ("lifecycle", "opening", "grammar", "channel")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -117,6 +118,8 @@ def negative(source, build, work, env):
         "tokenizer",
         "tokenizer_index",
         "completion",
+        "prepared",
+        "session_frame",
     ):
         case = work / ("incomplete-" + stem)
         shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
@@ -153,6 +156,7 @@ def negative(source, build, work, env):
         "libnext_text.a",
         "libtitan_tokenizer.a",
         "libtitan_completion.a",
+        "libtitan_resident.a",
     ):
         for variant in ("missing", "changed"):
             folder = work / (omitted + "-" + variant)
@@ -182,6 +186,7 @@ def negative(source, build, work, env):
             "next_text",
             "titan_tokenizer",
             "titan_completion",
+            "titan_resident",
         ],
         "overrides_rejected": 4,
     }
@@ -347,7 +352,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_PLAIN_TEXT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_RESIDENT",
     }
 
 
@@ -390,11 +395,11 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_PLAIN_TEXT_ONLY",
+        "scope": "INSTALLED_CPU_RESIDENT_PLAIN_TEXT",
         "origin_sha256": ORIGIN,
-        "inference": "SYNTHETIC_DENSE_CPU_PLAIN_TEXT",
+        "inference": "SYNTHETIC_DENSE_CPU_RESIDENT",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
-        "text": "PLAIN_UTF8_SINGLE_REQUEST",
+        "text": "RESIDENT_UTF8_INDEPENDENT_REQUESTS",
         "cluster": "NOT RUN",
         "windows": "NOT RUN",
         "gpu": "NOT RUN",
@@ -421,7 +426,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S4 INSTALLED_CPU_PLAIN_TEXT_ONLY: synthetic fixture. All requested local gates passed.")
+    print("S5a INSTALLED_CPU_RESIDENT_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

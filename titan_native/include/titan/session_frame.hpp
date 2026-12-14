@@ -1,0 +1,48 @@
+#pragma once
+#include "nexus_next/session.hpp"
+#include "nexus_next/wire.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+
+namespace titan::service::v1 {
+namespace route=nexus::next::v1::session;
+using Count=std::uint64_t;
+using View=std::string_view;
+using Id=std::variant<std::monostate,Count,std::int64_t,std::string>;
+enum class Error : std::uint8_t {
+    invalid_json, invalid_id, invalid_json_fields, line_too_large, not_implemented,
+    unknown_operation, counter_exhausted, allocation_failed, internal_error
+};
+template<class T> using Result=std::expected<T,Error>;
+enum class Action : std::uint8_t { generate, status, reset, quit };
+struct Flags final { bool supplied{},unsupported{}; };
+struct Request final {
+    std::string op="generate";
+    Id id{};
+    std::optional<std::string> prompt{};
+    std::optional<Count> steps{};
+    Flags flags{};
+};
+struct Counters final {
+    Count epoch{},completed{};
+    bool operator==(const Counters&) const = default;
+};
+
+[[nodiscard]] View reason(Error) noexcept;
+/// Flat bounded session grammar. A syntax error does not retain a partial id.
+[[nodiscard]] Result<Request> parse(View line) noexcept;
+namespace detail {
+[[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
+}
+template<route::RouteV1 Rule>
+[[nodiscard]] Result<Action> admit(const Request& request) noexcept {
+    return detail::admit_request(request,&Rule::find);
+}
+/// Propose state for successful publication only.
+[[nodiscard]] Result<Counters> advance(Counters,Action) noexcept;
+} // namespace titan::service::v1

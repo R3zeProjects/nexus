@@ -4,6 +4,7 @@
 #include "titan/weights_service.hpp"
 #include "titan/decoder_service.hpp"
 #include "titan/completion_service.hpp"
+#include "titan/resident_service.hpp"
 
 #include <csignal>
 #include <iostream>
@@ -23,12 +24,21 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S4-dev");
+        api::wire::publish(out, "nexus-titan S5a-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
+    }
+    if (operation == "--serve-v1") {
+        auto profile=api::Profile::direct;
+        if (argc==5 && View{argv[3]}=="--profile") {
+            const View mode{argv[4]};
+            if (mode=="staged") profile=api::Profile::staged;
+            else if (mode!="direct") return invalid(out);
+        } else if (argc!=3) return invalid(out);
+        return titan::service::v1::serve(*std::cin.rdbuf(),out,argv[2],profile);
     }
     if (operation == "--complete") {
         if (argc!=5 || View{argv[3]}!="--steps") return invalid(out);

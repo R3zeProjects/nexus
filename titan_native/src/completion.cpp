@@ -1,4 +1,4 @@
-#include "titan/completion.hpp"
+#include "completion_detail.hpp"
 
 #include <new>
 #include <utility>
@@ -13,15 +13,25 @@ std::expected<void,tok::Error> validate_input(View prompt) noexcept {
     return {};
 }
 
-Result generate(const cpu::wt::Store& store,View prompt,Token steps,Options opts,std::stop_token stop) noexcept {
+std::expected<void,Failure> detail::check(View prompt,Token steps,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return std::unexpected(Error::cancelled);
     if (!steps || steps>cpu::max_steps) return std::unexpected(Error::invalid_request);
     auto checked=validate_input(prompt);
     if (!checked) return std::unexpected(checked.error());
+    return {};
+}
+
+Result generate(const cpu::wt::Store& store,View prompt,Token steps,Options opts,std::stop_token stop) noexcept {
+    const auto checked=detail::check(prompt,steps,stop);
+    if (!checked) return std::unexpected(checked.error());
     if (!store.catalog()) return std::unexpected(Error::store_closed);
     auto owner=tok::load(*store.catalog(),stop);
     if (!owner) return std::unexpected(owner.error());
-    const auto& vocab=**owner;
+    return detail::complete({store,**owner,opts},prompt,steps,stop);
+}
+
+Result detail::complete(Binding binding,View prompt,Token steps,std::stop_token stop) noexcept {
+    const auto& [store,vocab,opts]=binding;
     const auto room=static_cast<tok::Id>(cpu::max_context-steps);
     auto encoded=vocab.prompt(prompt,room,opts.policy,stop);
     if (!encoded) return std::unexpected(encoded.error());
@@ -55,6 +65,8 @@ View reason(const Failure& failure) noexcept {
     case Error::invalid_output_utf8: return "invalid_output_utf8";
     case Error::allocation_failed: return "allocation_failed";
     case Error::internal_error: return "internal_error";
+    case Error::busy: return "busy";
+    case Error::model_retired: return "model_retired";
     }
     return "internal_error";
 }

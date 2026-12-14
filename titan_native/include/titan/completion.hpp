@@ -13,7 +13,8 @@ using View=std::string_view;
 using Count=std::uint64_t;
 using Token=std::uint32_t;
 enum class Error : std::uint8_t {
-    cancelled, store_closed, invalid_request, invalid_output_utf8, allocation_failed, internal_error
+    cancelled, store_closed, invalid_request, invalid_output_utf8, allocation_failed, internal_error,
+    busy, model_retired
 };
 using Failure=std::variant<Error,tok::Error,cpu::Failure>;
 [[nodiscard]] View reason(const Failure&) noexcept;

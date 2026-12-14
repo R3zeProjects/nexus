@@ -46,6 +46,7 @@ public:
     Vocabulary& operator=(const Vocabulary&)=delete;
     Vocabulary& operator=(Vocabulary&&)=delete;
     [[nodiscard]] Id size() const noexcept;
+    [[nodiscard]] Id bos() const noexcept;
     [[nodiscard]] Id eos() const noexcept;
     [[nodiscard]] static constexpr bool supports_chat() noexcept { return false; }
 

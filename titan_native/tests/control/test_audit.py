@@ -74,7 +74,7 @@ class Independent(unittest.TestCase):
     def test_explicit_link(self):
         cmd = (
             "/usr/bin/c++ -O3 CMakeFiles/nexus-titan.dir/app/main.cpp.o -o nexus-titan "
-            "libtitan_control.a libnext_wire.a libnext_session.a libnext_flow.a "
+            "libtitan_control.a libtitan_resident.a libnext_wire.a libnext_session.a libnext_flow.a "
             "libtitan_completion.a libtitan_decoder.a libtitan_numeric.a "
             "libtitan_weights.a libnext_ledger.a libtitan_tokenizer.a libtitan_catalog.a "
             "libnext_source.a libnext_execution.a libnext_manifest.a libnext_routing.a "
@@ -101,6 +101,7 @@ class Independent(unittest.TestCase):
         self.invalid(check_link, cmd.replace("libnext_text.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libtitan_tokenizer.a", "libfallback.a"))
         self.invalid(check_link, cmd.replace("libtitan_completion.a", "libfallback.a"))
+        self.invalid(check_link, cmd.replace("libtitan_resident.a", "libfallback.a"))
 
     def test_no_inherited_override(self):
         for key in (

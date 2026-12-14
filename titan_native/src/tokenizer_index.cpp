@@ -161,6 +161,7 @@ bool utf8_valid(View text) noexcept {
 Vocabulary::Vocabulary(std::unique_ptr<const detail::Index> index) noexcept : index_(std::move(index)) {}
 Vocabulary::~Vocabulary()=default;
 Id Vocabulary::size() const noexcept { return static_cast<Id>(index_->entries.size()); }
+Id Vocabulary::bos() const noexcept { return index_->control.bos; }
 Id Vocabulary::eos() const noexcept { return index_->control.eos; }
 Result<Owner> load(const cc::Catalog& model,std::stop_token stop) noexcept {
     try { return Owner(new Vocabulary(build(model,stop))); }
