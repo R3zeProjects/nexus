@@ -1,4 +1,4 @@
-"""S0–S8 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S9 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -237,6 +237,11 @@ def tree(root):
         "src/checkpoints.hpp",
         "tests/checkpoint/journal.cpp",
         "tests/checkpoint/owner.cpp",
+        "include/titan/verification.hpp",
+        "src/delta.cpp",
+        "src/delta.hpp",
+        "tests/delta/archive.cpp",
+        "tests/delta/owner.cpp",
         "src/prefix.cpp",
         "tests/prefix/rows.cpp",
         "tests/prefix/owner.cpp",
@@ -387,6 +392,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "catalog",
                 "checkpoint_journal",
                 "checkpoint_owner",
+                "delta_archive",
+                "delta_owner",
                 "completion",
                 "context",
                 "control",
@@ -471,6 +478,13 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::completion::v1::Prepared::continue_from(",
         "titan::service::v1::serve_checkpoints(",
         "titan::service::v1::parse_checkpoints(",
+        "titan::decoder::v1::detail::Delta::capture(",
+        "titan::decoder::v1::detail::Delta::restore(",
+        "titan::decoder::v1::detail::Delta::audit(",
+        "titan::completion::v1::prepare_delta(",
+        "titan::completion::v1::Prepared::audit_snapshots(",
+        "titan::service::v1::serve_delta(",
+        "titan::service::v1::parse_delta(",
         "titan::live::v1::Watch::start(",
         "titan::live::v1::Watch::finish(",
         "titan::live::v1::Channel::marker(",
@@ -519,6 +533,9 @@ def executions(root, xml):
     names |= {"S7.process." + name for name in ("reuse", "quotas", "rejection", "active")}
     names |= {f"S8.{group}0{n}" for group in ("A", "B") for n in range(1, 5)}
     names |= {"S8.process." + name for name in ("restore", "quotas", "rejection", "active")}
+    names |= {f"S9.A0{n}" for n in range(1, 5)}
+    names |= {f"S9.B0{n}" for n in range(1, 4)}
+    names |= {"S9.process." + name for name in ("restore", "quotas", "rejection", "active")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

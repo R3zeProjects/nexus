@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S8 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S9 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ PUBLIC += [("resident", item) for item in ("lifecycle", "opening", "grammar", "c
 PUBLIC += [("stream", item) for item in ("stream", "pieces", "rejection", "active")]
 PUBLIC += [("prefix", item) for item in ("reuse", "quotas", "rejection", "active")]
 PUBLIC += [("checkpoint", item) for item in ("restore", "quotas", "rejection", "active")]
+PUBLIC += [("delta", item) for item in ("restore", "quotas", "rejection", "active")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -119,6 +120,7 @@ def negative(source, build, work, env):
         "decoder_schema",
         "prefix",
         "checkpoints",
+        "delta",
         "text",
         "tokenizer",
         "tokenizer_index",
@@ -366,7 +368,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_CHECKPOINT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_DELTA",
     }
 
 
@@ -409,12 +411,12 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_CHECKPOINT_PLAIN_TEXT",
+        "scope": "INSTALLED_CPU_DELTA_PLAIN_TEXT",
         "origin_sha256": ORIGIN,
-        "inference": "SYNTHETIC_DENSE_CPU_CHECKPOINT",
+        "inference": "SYNTHETIC_DENSE_CPU_DELTA",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
-        "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3_V4",
-        "snapshots": "V4_PRIVATE_RAW_SINGLE_BRANCH",
+        "text": "RESIDENT_UTF8_V1_V2_AND_OPT_IN_KV_V3_V4_V5",
+        "snapshots": "PRIVATE_SINGLE_BRANCH_V4_RAW_OR_V5_DELTA_WITH_AUDIT",
         "prefix": "PRIVATE_EXACT_TOKENS_NO_ANSWER_CACHE",
         "streaming": "PER_PIECE_BYTES_WITH_TERMINAL_RESULT",
         "cancellation": "CLIENT_MARKER_AND_COOPERATIVE_DEADLINE",
@@ -444,7 +446,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S8 INSTALLED_CPU_CHECKPOINT_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
+    print("S9 INSTALLED_CPU_DELTA_PLAIN_TEXT: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":

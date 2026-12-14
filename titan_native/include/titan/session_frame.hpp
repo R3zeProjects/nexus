@@ -19,12 +19,13 @@ enum class Error : std::uint8_t {
     unknown_operation, counter_exhausted, allocation_failed, internal_error
 };
 template<class T> using Result=std::expected<T,Error>;
-enum class Action : std::uint8_t { generate, status, reset, quit };
+enum class Action : std::uint8_t { generate, status, reset, quit, audit };
 struct Flags final {
     bool supplied{},unsupported{},stream{};
     int timeout_ms{}; // positive only after parse_live
     bool reuse=true,reset=false; // v3 and v4
-    bool restore_only=false; // v4 only
+    bool restore_only=false; // v4/v5
+    bool audit=false; // strict v5 audit grammar only
 };
 struct Request final {
     std::string op="generate";
@@ -47,6 +48,8 @@ struct Counters final {
 [[nodiscard]] Result<Request> parse_prefix(View line) noexcept;
 /// Explicit v4 only. Restore from a strict, private, raw K/V snapshot.
 [[nodiscard]] Result<Request> parse_checkpoints(View line) noexcept;
+/// Explicit v5 only. Allows audit_snapshots with just id and timeout_ms.
+[[nodiscard]] Result<Request> parse_delta(View line) noexcept;
 namespace detail {
 [[nodiscard]] Result<Action> admit_request(const Request&,route::Lookup) noexcept;
 }

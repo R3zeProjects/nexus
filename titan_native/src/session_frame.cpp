@@ -15,7 +15,7 @@
 namespace titan::service::v1 {
 namespace {
 using E=Error;
-enum class Grammar : std::uint8_t { basic, live, prefix, snapshots };
+enum class Grammar : std::uint8_t { basic, live, prefix, snapshots, compact };
 namespace wire=nexus::next::v1::wire;
 constexpr auto syntax=E::invalid_json;
 constexpr auto invalid=E::invalid_json_fields;
@@ -137,11 +137,12 @@ public:
             const bool enabled=take("true");
             expect(enabled || take("false"),invalid);
             request.flags.supplied=true;
-            const bool kv=grammar==Grammar::prefix || grammar==Grammar::snapshots;
+            const bool snapshots=grammar==Grammar::snapshots || grammar==Grammar::compact;
+            const bool kv=grammar==Grammar::prefix || snapshots;
             if (key=="stream" && live) request.flags.stream=enabled;
             else if (key=="reuse" && kv) request.flags.reuse=enabled;
             else if (key=="reset" && kv) request.flags.reset=enabled;
-            else if (key=="restore_only" && grammar==Grammar::snapshots) request.flags.restore_only=enabled;
+            else if (key=="restore_only" && snapshots) request.flags.restore_only=enabled;
             else if (enabled && key!="reset") request.flags.unsupported=true;
         }
     }
@@ -176,6 +177,13 @@ Request decode(View line,Grammar grammar) {
     }
     input.blanks();
     expect(input.empty());
+    if (grammar==Grammar::compact && request.op=="audit_snapshots") {
+        for (std::size_t k=0;k<keys.size();++k) {
+            if (seen[k]) expect(keys[k]=="op" || keys[k]=="id" || keys[k]=="timeout_ms",invalid);
+        }
+        request.flags.supplied=false;
+        request.flags.audit=true;
+    }
     if (grammar!=Grammar::basic && !request.flags.timeout_ms) {
         auto fallback=nexus::next::v1::timeout_ms({});
         expect(fallback.has_value(),E::internal_error);
@@ -195,6 +203,7 @@ Result<Request> parse(View line) noexcept { return checked(line,Grammar::basic);
 Result<Request> parse_live(View line) noexcept { return checked(line,Grammar::live); }
 Result<Request> parse_prefix(View line) noexcept { return checked(line,Grammar::prefix); }
 Result<Request> parse_checkpoints(View line) noexcept { return checked(line,Grammar::snapshots); }
+Result<Request> parse_delta(View line) noexcept { return checked(line,Grammar::compact); }
 
 Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexcept {
     if (!find) return std::unexpected(E::internal_error);
@@ -209,7 +218,9 @@ Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexce
         return Action::generate;
     case route::Operation::status: return Action::status;
     case route::Operation::reset: return Action::reset;
-    case route::Operation::audit: return std::unexpected(E::not_implemented);
+    case route::Operation::audit:
+        if (r.flags.audit) return Action::audit;
+        return std::unexpected(E::not_implemented);
     case route::Operation::invalid: return std::unexpected(invalid);
     default: return std::unexpected(E::unknown_operation);
     }
@@ -218,7 +229,7 @@ Result<Action> detail::admit_request(const Request& r,route::Lookup find) noexce
 Result<Counters> advance(Counters before,Action op) noexcept {
     constexpr auto limit=std::numeric_limits<Count>::max();
     switch(op) {
-    case Action::quit: case Action::status: return before;
+    case Action::quit: case Action::status: case Action::audit: return before;
     case Action::generate:
         if (before.completed<limit) return Counters{before.epoch,before.completed+1};
         break;

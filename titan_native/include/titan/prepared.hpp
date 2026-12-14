@@ -1,10 +1,11 @@
 #pragma once
 #include "titan/completion.hpp"
+#include "titan/verification.hpp"
 
 #include <atomic>
 #include <memory>
 
-namespace titan::decoder::v1::detail { class Prefix; class Journal; }
+namespace titan::decoder::v1::detail { class Prefix; class Journal; class Delta; }
 
 namespace titan::completion::v1 {
 enum class Phase : std::uint8_t { idle, running, retired };
@@ -37,6 +38,9 @@ using Open=std::expected<Owner,Failure>;
 /// Explicit second, independent budget. Snapshots never leave this owner.
 [[nodiscard]] Open prepare_checkpoints(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
                                        Options = {},std::stop_token = {}) noexcept;
+/// Independent v5 alternative. The same limits apply to the compact representation.
+[[nodiscard]] Open prepare_delta(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
+                                 Options = {},std::stop_token = {}) noexcept;
 
 /// One file and one immutable vocabulary. No external KV. The owner
 /// must join all callers before destruction. A concurrent second request fails busy.
@@ -45,6 +49,8 @@ class Prepared final {
     friend Open prepare_prefix(cpu::wt::Store,PrefixMode,Options,std::stop_token) noexcept;
     friend Open prepare_checkpoints(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
                                     Options,std::stop_token) noexcept;
+    friend Open prepare_delta(cpu::wt::Store,PrefixMode,cpu::Checkpoints,
+                              Options,std::stop_token) noexcept;
     cpu::wt::Store store_;
     tok::Owner vocabulary_;
     Options options_;
@@ -52,6 +58,7 @@ class Prepared final {
     struct Memory final {
         std::unique_ptr<cpu::detail::Prefix> prefix{};
         std::unique_ptr<cpu::detail::Journal> journal{};
+        std::unique_ptr<cpu::detail::Delta> delta{};
         void clear() noexcept;
         ~Memory();
     } memory_;
@@ -71,6 +78,8 @@ public:
     [[nodiscard]] Result continue_from(View,Token,Continuation,std::stop_token = {}) noexcept;
     /// Instantaneous observations; samples are not a reservation or a health check.
     [[nodiscard]] Snapshot snapshot() const noexcept;
+    /// Verify every retained cut. A successful audit does not change either tape.
+    [[nodiscard]] std::expected<cpu::Verification,Failure> audit_snapshots(std::stop_token = {}) noexcept;
     /// Forget retained rows. Does not close the file or preempt a generation.
     [[nodiscard]] std::expected<void,Failure> forget() noexcept;
 };

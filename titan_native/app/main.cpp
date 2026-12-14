@@ -37,16 +37,17 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S8-dev");
+        api::wire::publish(out, "nexus-titan S9-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
         return 0;
     }
-    if (operation=="--serve-v2" || operation=="--serve-v3" || operation=="--serve-v4") {
+    const bool delta=operation=="--serve-v5";
+    if (operation=="--serve-v2" || operation=="--serve-v3" || operation=="--serve-v4" || delta) {
         namespace cpu=titan::decoder::v1;
-        const bool snapshots=operation=="--serve-v4";
+        const bool snapshots=operation=="--serve-v4" || delta;
         const bool prefix=snapshots || operation=="--serve-v3";
         if (argc<3 || argc%2==0 || argc>(snapshots ? 17 : (prefix ? 9 : 7))) return invalid(out);
         std::optional<api::Profile> profile;
@@ -77,7 +78,8 @@ int dispatch(int argc, char** argv) {
             profile.value_or(api::Profile::direct),marker,bytes.value_or(cpu::Options{}.bytes)};
         if (snapshots) {
             constexpr cpu::Checkpoints defaults;
-            return titan::service::v1::serve_checkpoints(*std::cin.rdbuf(),out,argv[2],settings,
+            const auto serve=delta ? titan::service::v1::serve_delta : titan::service::v1::serve_checkpoints;
+            return serve(*std::cin.rdbuf(),out,argv[2],settings,
                 {budget.value_or(defaults.bytes),slots.value_or(defaults.slots),
                  stride.value_or(defaults.stride),decode.value_or(defaults.decode)});
         }

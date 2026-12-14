@@ -62,9 +62,11 @@ public:
 /// Only a private Prepared may bind this pair. No caller-supplied continuation.
 /// The owner must publish only after complete rendering, or discard on any fault.
 class Journal;
+class Delta;
 struct Recovery final {
     Journal* journal{};
     bool restore_only{};
+    Delta* delta{};
 };
 struct Binding final { const wt::Store& store; Prefix& rows; Recovery recovery{}; };
 [[nodiscard]] Result resume(Binding,Prompt,Token,Options,std::stop_token) noexcept;

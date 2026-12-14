@@ -298,7 +298,7 @@ def start(spec: Launch, deadline: int) -> Endpoint:
             extra = [] if spec.session_bytes is None else ["--session-bytes", str(spec.session_bytes)]
             service = "--serve-v3" if extra else "--serve-v2"
             if spec.checkpoints is not None:
-                service = "--serve-v4"
+                service = "--serve-v5" if spec.checkpoints.codec == "delta" else "--serve-v4"
                 extra.extend(spec.checkpoints.arguments())
             _left(deadline)
             child = subprocess.Popen(

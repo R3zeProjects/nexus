@@ -1,7 +1,7 @@
 """Explicit client for the separately installed Linux CPU nexus-titan worker.
 
 Use a context manager. No PATH search, automatic retries, legacy worker or chat
-history. Private KV reuse requires an explicit opt-in to v3 or v4. Streamed bytes are
+history. Private KV reuse requires an explicit opt-in to v3–v5. Streamed bytes are
 provisional until generate returns.
 """
 
@@ -20,12 +20,14 @@ from ._standalone_checkpoints import CheckpointOptions, CheckpointState
 from ._standalone_wire import (
     CheckpointReady,
     CheckpointUsage,
+    DeltaReady,
     Generation,
     PrefixPolicy,
     PrefixReady,
     PrefixUsage,
     Ready,
     Snapshot,
+    SnapshotAudit,
     TitanBusy,
     TitanError,
     TitanProcessError,
@@ -38,12 +40,14 @@ __all__ = [
     "CheckpointReady",
     "CheckpointState",
     "CheckpointUsage",
+    "DeltaReady",
     "Generation",
     "PrefixPolicy",
     "PrefixReady",
     "PrefixUsage",
     "Ready",
     "Snapshot",
+    "SnapshotAudit",
     "TitanBusy",
     "TitanError",
     "TitanProcessError",
@@ -125,8 +129,8 @@ class TitanSession:
     time for IPC, independent of the cooperative generation deadline.
     The private v3 prefix belongs to one trusted session. Do not share it
     across users. session_bytes covers its index, numerical arrays and KV.
-    Supplying checkpoints with prefix_reuse=True selects v4 and a separate
-    bounded journal of raw K/V copies. No answer cache or disk snapshots.
+    Supplying checkpoints with prefix_reuse=True selects a separate bounded
+    journal: v4 raw or opt-in v5 delta. No answer cache or disk snapshots.
     """
 
     def __init__(
@@ -184,7 +188,7 @@ class TitanSession:
         return None if self._closed else self._channel.pid
 
     def cancel(self) -> bool:
-        """Signal active generation, including from another thread; result may already be committed."""
+        """Signal active generation or audit; the result may already be committed."""
         return self._signal.request()
 
     def _shutdown(self, graceful: bool) -> None:
@@ -224,9 +228,9 @@ class TitanSession:
         if prefix is not None and (
             type(prefix) is not PrefixPolicy or not isinstance(self._ready, PrefixReady)
         ):
-            raise ValueError("prefix policy requires an explicit v3 or v4 session")
+            raise ValueError("prefix policy requires an explicit v3, v4 or v5 session")
         if prefix is not None and prefix.restore_only and not isinstance(self._ready, CheckpointReady):
-            raise ValueError("restore_only requires a v4 session")
+            raise ValueError("restore_only requires a v4 or v5 session")
 
         def build(n: int) -> wire.Command:
             return wire.generation(n, prompt, max_tokens, timeout_ms, on_bytes is not None, prefix)
@@ -239,6 +243,15 @@ class TitanSession:
     def status(self) -> Snapshot:
         return self._control("status")
 
+    def audit_snapshots(self, *, timeout_ms: int = 120000) -> SnapshotAudit:
+        """Ask a v5 owner to verify its retained cuts without exposing K/V."""
+        if self._ready.protocol != DeltaReady.protocol:
+            raise ValueError("snapshot audit requires a v5 delta session")
+        result = self._run(lambda n: wire.audit(n, timeout_ms), None)
+        if not isinstance(result, SnapshotAudit):
+            raise TitanProtocolError("unexpected_result")
+        return result
+
     def reset(self) -> Snapshot:
         return self._control("reset")
 
@@ -248,7 +261,9 @@ class TitanSession:
             raise TitanProtocolError("unexpected_result")
         return result
 
-    def _run(self, build: Callable[[int], wire.Command], sink: Sink | None) -> Generation | Snapshot:
+    def _run(
+        self, build: Callable[[int], wire.Command], sink: Sink | None
+    ) -> Generation | Snapshot | SnapshotAudit:
         if not self._lock.acquire(blocking=False):
             raise TitanBusy("busy")
         try:
@@ -262,16 +277,16 @@ class TitanSession:
         finally:
             self._lock.release()
 
-    def _transfer(self, command: wire.Command, sink: Sink | None) -> Generation | Snapshot:
+    def _transfer(self, command: wire.Command, sink: Sink | None) -> Generation | Snapshot | SnapshotAudit:
         channel = self._channel
         deadline = io.after(command.timeout_ms + self._transport_ms)
         reader = wire.Exchange(self._ready, self._state, command)
         callback_error = None
         rejection = None
-        generate = command.op == "generate"
+        cancellable = command.op in ("generate", "audit_snapshots")
         try:
             channel.boundary()
-            if generate:
+            if cancellable:
                 self._signal.begin()
             try:
                 channel.send(command.body, deadline)
@@ -299,10 +314,10 @@ class TitanSession:
                                 callback_error = err
                                 self.cancel()
                         continue
-                    self._state = event.snapshot if isinstance(event, Generation) else event
+                    self._state = event.snapshot if isinstance(event, (Generation, SnapshotAudit)) else event
                     break
             finally:
-                if generate:
+                if cancellable:
                     self._signal.end()
             if rejection is not None and rejection.code in _RETIRED:
                 self._shutdown(False)

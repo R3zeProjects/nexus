@@ -1,6 +1,6 @@
 #include "titan/prepared.hpp"
 #include "completion_detail.hpp"
-#include "checkpoints.hpp"
+#include "delta.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +30,7 @@ Prepared::Memory::~Memory()=default;
 void Prepared::Memory::clear() noexcept {
     if (prefix) prefix->discard();
     if (journal) journal->clear();
+    if (delta) delta->clear();
 }
 
 Open prepare(cpu::wt::Store store,Options options,std::stop_token stop) noexcept {
@@ -99,6 +100,42 @@ Open prepare_checkpoints(cpu::wt::Store store,PrefixMode mode,cpu::Checkpoints c
       catch (...) { return std::unexpected(E::internal_error); }
 }
 
+Open prepare_delta(cpu::wt::Store store,PrefixMode mode,cpu::Checkpoints config,
+                   Options options,std::stop_token stop) noexcept {
+    namespace kv=cpu::detail;
+    if (stop.stop_requested()) return std::unexpected(E::cancelled);
+    if (!config.bytes || config.bytes>cpu::max_budget || !config.slots || config.slots>64 ||
+        !config.stride || config.stride>262144)
+        return std::unexpected(cpu::Failure{cpu::Error::invalid_limits});
+    if (config.bytes<sizeof(kv::Delta))
+        return std::unexpected(cpu::Failure{cpu::Error::budget_exhausted});
+    auto prepared=prepare_prefix(std::move(store),mode,options,stop);
+    if (!prepared) return prepared;
+    try {
+        const kv::ArchivePolicy policy{mode==PrefixMode::linear ? kv::oldest_leaf : kv::scan_leaf};
+        (*prepared)->memory_.delta=std::make_unique<kv::Delta>(config,policy);
+        if (stop.stop_requested()) return std::unexpected(E::cancelled);
+        return prepared;
+    } catch (cpu::Failure f) { return std::unexpected(f); }
+      catch (const std::bad_alloc&) { return std::unexpected(E::allocation_failed); }
+      catch (...) { return std::unexpected(E::internal_error); }
+}
+
+std::expected<cpu::Verification,Failure> Prepared::audit_snapshots(std::stop_token stop) noexcept {
+    if (!memory_.delta) return std::unexpected(E::invalid_request);
+    auto before=Phase::idle;
+    if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
+        return std::unexpected(before==Phase::retired ? E::model_retired : E::busy);
+    std::expected<cpu::Verification,Failure> result;
+    try { result=memory_.delta->audit(stop); }
+    catch (cpu::Failure f) { result=std::unexpected(f); }
+    catch (...) { result=std::unexpected(E::internal_error); }
+    if (!result) memory_.clear();
+    const bool retire=!result && terminal(result.error());
+    phase_.store(retire ? Phase::retired : Phase::idle,std::memory_order_release);
+    return result;
+}
+
 std::expected<void,Failure> Prepared::forget() noexcept {
     auto before=Phase::idle;
     if (!phase_.compare_exchange_strong(before,Phase::running,std::memory_order_acquire))
@@ -116,8 +153,10 @@ Snapshot Prepared::snapshot() const noexcept {
     }
     return {phase_.load(std::memory_order_acquire),static_cast<Count>(vocabulary_->size()),
             std::min<Count>(store_.catalog()->profile().context,cpu::max_context),store_.stats(),state,
-            memory_.journal ? memory_.journal->retained() : cpu::CheckpointState{},
-            memory_.journal ? sizeof(cpu::detail::Journal) : Count{0}};
+            memory_.delta ? memory_.delta->retained() :
+                memory_.journal ? memory_.journal->retained() : cpu::CheckpointState{},
+            memory_.delta ? sizeof(cpu::detail::Delta) :
+                memory_.journal ? sizeof(cpu::detail::Journal) : Count{0}};
 }
 
 Result Prepared::answer(View text,Token steps,std::stop_token stop) noexcept {
@@ -129,7 +168,7 @@ Result Prepared::stream(View text,Token steps,ByteSinkV1& sink,std::stop_token s
 }
 
 Result Prepared::continue_from(View text,Token steps,Continuation how,std::stop_token stop) noexcept {
-    if (!memory_.journal) return std::unexpected(E::invalid_request);
+    if (!memory_.journal && !memory_.delta) return std::unexpected(E::invalid_request);
     return respond(text,steps,how,stop);
 }
 
@@ -140,7 +179,8 @@ Result Prepared::respond(View text,Token steps,Continuation how,std::stop_token 
     const auto valid=detail::check(text,steps,stop);
     if (!how.reuse) memory_.clear();
     const cpu::detail::Recovery recovery{how.reuse ? memory_.journal.get() : nullptr,
-                                          how.reuse && how.restore_only};
+                                          how.reuse && how.restore_only,
+                                          how.reuse ? memory_.delta.get() : nullptr};
     const detail::Binding binding{store_,*vocabulary_,options_,how.sink,memory_.prefix.get(),recovery};
     Result answer=valid ? detail::complete(binding,text,steps,stop)
                         : Result(std::unexpected(valid.error()));
@@ -148,6 +188,7 @@ Result Prepared::respond(View text,Token steps,Continuation how,std::stop_token 
     if (answer && how.reuse) {
         if (memory_.prefix) memory_.prefix->publish();
         if (memory_.journal) memory_.journal->publish();
+        if (memory_.delta) memory_.delta->publish();
     } else memory_.clear();
     const bool retire=!answer && terminal(answer.error());
     phase_.store(retire ? Phase::retired : Phase::idle,std::memory_order_release);

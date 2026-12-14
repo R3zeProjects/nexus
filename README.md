@@ -1,21 +1,27 @@
-# Nexus AI · Titan (`0.8.20`)
+# Nexus AI · Titan (`0.8.21`)
 
-> **Working branch, not a full release.** S8 adds private raw K/V snapshots
-> to the standalone Linux x86-64 CPU worker. See the
+> **Working branch, not a full release.** S9 adds compact private K/V checkpoints
+> and a read-only integrity check on successful audit. See the
 > [native guide](titan_native/README.md) and [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md).
-> **INSTALLED_CPU_CHECKPOINT_PLAIN_TEXT**: run `nexus-titan --serve-v4 PATH`
-> or pass both `prefix_reuse=True` and `checkpoints=CheckpointOptions(stride=2)`
+> **INSTALLED_CPU_DELTA_PLAIN_TEXT**: choose `nexus-titan --serve-v5 PATH`
+> or pass both `prefix_reuse=True` and `checkpoints=CheckpointOptions(stride=2, codec="delta")`
 > to `TitanSession` after importing both classes from `nexus_simple.standalone`.
-> Send full prompts. The private journal keeps one branch of processed K/V in RAM.
-> Use `PrefixPolicy(restore_only=True)` to prefer a saved strict prefix over
-> the live tail, or start cold on a miss. No stored answer or chat history.
-> Snapshot bytes have their own cap (default 8 MiB) in addition to the active
-> session budget. Neither is a bound on process RSS. Cancellation, reset and
-> errors clear the journal. To revert, close and reopen without checkpoints.
+> `session.audit_snapshots()` verifies retained prefixes, not answers or model quality.
+> Success preserves the history, epoch and request count. The new format stores
+> common rows once. Saving a different branch may evict useful earlier cuts.
+> It can cost more computation and is not a general speedup.
+>
+> **INSTALLED_CPU_CHECKPOINT_PLAIN_TEXT** remains the explicit raw v4 choice:
+> `--serve-v4 PATH` or `CheckpointOptions(stride=2)`. In v4 and v5 send the full
+> prompt. `PrefixPolicy(restore_only=True)` selects a stored strict prefix instead
+> of live rows, or starts cold on a miss. No saved answers, implicit chat or disk state.
+> The snapshot cap (default 8 MiB) is additional to the session budget. Neither is a
+> limit on process RSS. Cancellation, reset and request errors clear the journal.
+> To revert, close the session and explicitly reopen with the earlier protocol.
 >
 > **INSTALLED_CPU_PREFIX_PLAIN_TEXT** remains available via `--serve-v3 PATH`
 > or `prefix_reuse=True` alone. Only a narrow dense GGUF profile is verified.
-> Run a separate process per trusted session. No delta snapshots or disk state.
+> Use one process per trusted session.
 >
 > The unchanged default standalone protocol is available via the S6
 > [Python client](docs/TITAN-STANDALONE-CLIENT.ru.md) for the
@@ -126,7 +132,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.20-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.21-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

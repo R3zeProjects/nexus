@@ -66,7 +66,7 @@ add_library(titan_numeric STATIC src/numeric.cpp)
 target_link_libraries(titan_numeric PUBLIC titan_weights)
 next_target(titan_numeric)
 
-add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp src/prefix.cpp src/checkpoints.cpp)
+add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp src/prefix.cpp src/checkpoints.cpp src/delta.cpp)
 target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
@@ -276,5 +276,27 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/checkpoint/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S8.process.${part} PROPERTIES LABELS S8 TIMEOUT 90)
+    endforeach()
+    add_executable(test_delta_archive tests/delta/archive.cpp)
+    target_link_libraries(test_delta_archive PRIVATE titan_decoder)
+    next_target(test_delta_archive)
+    add_executable(test_delta_owner tests/delta/owner.cpp)
+    target_link_libraries(test_delta_owner PRIVATE titan_completion Threads::Threads)
+    next_target(test_delta_owner)
+    foreach(id RANGE 1 4)
+        add_test(NAME S9.A0${id} COMMAND test_delta_archive ${id})
+        set_tests_properties(S9.A0${id} PROPERTIES LABELS S9 TIMEOUT 90)
+    endforeach()
+    foreach(id RANGE 1 3)
+        add_test(NAME S9.B0${id}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+                    "$<TARGET_FILE:test_delta_owner>" ${id})
+        set_tests_properties(S9.B0${id} PROPERTIES LABELS S9 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS restore quotas rejection active)
+        add_test(NAME S9.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/delta/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S9.process.${part} PROPERTIES LABELS S9 TIMEOUT 90)
     endforeach()
 endif()

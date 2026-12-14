@@ -25,4 +25,7 @@ int serve_prefix(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions)
 /// Opt-in v4. Full, private snapshots have a second independent budget.
 int serve_checkpoints(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
                       titan::decoder::v1::Checkpoints);
+/// Opt-in v5. Shared prefix cuts and audit, no external state import.
+int serve_delta(std::streambuf&,std::streambuf&,std::string_view,PrefixOptions,
+                titan::decoder::v1::Checkpoints);
 } // namespace titan::service::v1

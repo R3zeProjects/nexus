@@ -1,4 +1,4 @@
-"""Strict, I/O-free v2 and opt-in v3/v4 codecs. No protocol negotiation."""
+"""Strict, I/O-free v2 and opt-in v3–v5 codecs. No protocol negotiation."""
 
 from __future__ import annotations
 
@@ -113,8 +113,26 @@ class CheckpointReady(PrefixReady):
 
 
 @dataclass(frozen=True, slots=True)
+class DeltaReady(CheckpointReady):
+    protocol: ClassVar[str] = raw.DELTA
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotAudit:
+    """A successful v5 integrity check; verified_bytes counts logical state."""
+
+    snapshot: Snapshot
+    verified: int
+    verified_bytes: int
+    latest_bytes: int
+    increment_bytes: int
+    scratch_bytes: int
+    elapsed_ms: int
+
+
+@dataclass(frozen=True, slots=True)
 class PrefixPolicy:
-    """v3 and v4: reset or disable retention. Only v4 can force a snapshot lookup."""
+    """Reset or disable retention. Only v4 and v5 can force a snapshot lookup."""
 
     reuse: bool = True
     reset: bool = False
@@ -180,6 +198,15 @@ def control(number: int, op: str) -> Command:
     if not bounded(number, MAX_ID) or type(op) is not str or op not in ("reset", "status"):
         raise ValueError("invalid control command")
     return Command(number, op, _encode({"id": number, "op": op}))
+
+
+def audit(number: int, timeout_ms: int) -> Command:
+    if not bounded(number, MAX_ID) or not bounded(timeout_ms, MAX_TIME):
+        raise ValueError("invalid audit limits")
+    op = "audit_snapshots"
+    return Command(
+        number, op, _encode({"id": number, "op": op, "timeout_ms": timeout_ms}), timeout_ms=timeout_ms
+    )
 
 
 def generation(
@@ -274,12 +301,12 @@ def _snapshot(r: dict, epoch: int, completed: int, peak: int, protocol: str = PR
         raise TitanProtocolError("invalid_snapshot")
     saved = count = 0
     journal = None
-    if protocol in (PREFIX_PROTOCOL, raw.PROTOCOL):
+    if protocol in (PREFIX_PROTOCOL, raw.PROTOCOL, raw.DELTA):
         count = r["retained_tokens"]
         saved = r["retained_kv_bytes"]
         if not bounded(count, 4095, 0) or not bounded(saved, 1 << 30, 0):
             raise TitanProtocolError("invalid_retention")
-    if protocol == raw.PROTOCOL:
+    if protocol in (raw.PROTOCOL, raw.DELTA):
         journal = raw.CheckpointState.read(r)
         if journal is None:
             raise TitanProtocolError("invalid_checkpoint_state")
@@ -318,7 +345,8 @@ def read_ready(
         raise TitanProtocolError("incompatible_worker")
     if session_bytes is None:
         return Ready(profile, r["context"], r["vocabulary"], _snapshot(r, 0, 0, 1))
-    initial = _snapshot(r, 0, 0, 1, raw.PROTOCOL if checkpoints is not None else PREFIX_PROTOCOL)
+    choice = DeltaReady if checkpoints is not None and checkpoints.codec == "delta" else CheckpointReady
+    initial = _snapshot(r, 0, 0, 1, choice.protocol if checkpoints is not None else PREFIX_PROTOCOL)
     if not (
         bounded(session_bytes, 1 << 30)
         and bounded(r["session_bytes"], 1 << 30)
@@ -331,7 +359,7 @@ def read_ready(
     if checkpoints is not None:
         if not checkpoints.confirmed(r) or initial.checkpoints != raw.CheckpointState():
             raise TitanProtocolError("invalid_checkpoint_ready")
-        return CheckpointReady(
+        return choice(
             profile,
             r["context"],
             r["vocabulary"],
@@ -356,7 +384,7 @@ class Exchange:
         self._parts: list[bytes] = []
         self._closed = False
 
-    def feed(self, line: bytes) -> bytes | Generation | Snapshot:
+    def feed(self, line: bytes) -> bytes | Generation | Snapshot | SnapshotAudit:
         if self._closed:
             raise TitanProtocolError("already_terminal")
         self._closed = True
@@ -383,6 +411,30 @@ class Exchange:
         controls = _BASE | {"id"} | (_COUNTS if active else set())
         if archived:
             controls = controls | raw.STATE
+        if (
+            isinstance(self._ready, DeltaReady)
+            and event == "audit"
+            and self._cmd.op == "audit_snapshots"
+            and row.keys() == controls | raw.AUDIT
+        ):
+            counters = _snapshot(row, state.epoch, state.completed, state.peak_payload_bytes, protocol)
+            tape = counters.checkpoints
+            width = counters.retained_kv_bytes // counters.retained_tokens if counters.retained_tokens else 0
+            if (
+                counters != state
+                or tape is None
+                or not raw.verified(row, tape, self._ready.checkpoints.stride, width)
+            ):
+                raise TitanProtocolError("invalid_snapshot_audit")
+            return SnapshotAudit(
+                counters,
+                row["verified"],
+                row["verified_bytes"],
+                row["snapshot_latest_bytes"],
+                row["snapshot_last_logical_increment"],
+                row["scratch_bytes"],
+                row["elapsed_ms"],
+            )
         if event == self._cmd.op and event in ("reset", "status") and row.keys() == controls:
             reset = event == "reset"
             counters = _snapshot(
@@ -464,7 +516,14 @@ class Exchange:
         actual = inputs + row["generated_tokens"] - int(row["finish_reason"] == "length")
         keep = actual if policy.reuse else 0
         previous = self._state.retained_tokens
-        bound = min(previous, inputs - 1) if policy.reuse and not policy.reset else 0
+        source = previous
+        if (
+            isinstance(self._ready, DeltaReady)
+            and row["path"] == "checkpoint"
+            and self._state.checkpoints is not None
+        ):
+            source = self._state.checkpoints.latest_tokens
+        bound = min(source, inputs - 1) if policy.reuse and not policy.reset else 0
         reused = row["reused_tokens"]
         if not (
             not remainder
