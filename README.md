@@ -1,4 +1,4 @@
-# Nexus AI · Titan (`0.8.6`)
+# Nexus AI · Titan (`0.8.7`)
 
 > **Working branch, not a full release.** F08 adds an opt-in native CPU worker
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -17,6 +17,11 @@
 > This opt-in target is not a GPU or Windows build and does not establish parity
 > on large models or a throughput improvement. The existing binary downloads below
 > do not contain the new worker.
+>
+> F04 S04 adds `nexus_f04.archive.ColdArchive`, an opt-in SQLite archive for
+> versioned documents and batch order. Retrying an identical batch returns its original
+> receipt. Use `read_legacy` only on a closed, unchanging copy of a legacy database.
+> This standalone API does not change `ingest_document` or migrate existing storage.
 >
 > F04 S03 adds `nexus_f04.batch` to map out-of-order
 > replies back to their original parts, including caller-marked skips. Empty inputs keep their
@@ -46,7 +51,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.6-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.7-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
