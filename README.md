@@ -1,6 +1,16 @@
-# Nexus AI · Titan (`0.8.10`)
+# Nexus AI · Titan (`0.8.11`)
 
-> **Working branch, not a full release.** F08 adds an opt-in native CPU worker
+> **Working branch, not a full release.** S0 adds a separately installed
+> [native control process](titan_native/README.md) for Linux x86-64.
+> Its status is **INSTALLED_CONTROL_ONLY**. The `nexus-titan` binary runs
+> `--capabilities` and `--control-v1` without llama.cpp, ggml, Python or an
+> existing worker. It cannot load GGUF models or generate text. Model requests
+> return `not_implemented` without falling back. Do not select it as an inference
+> worker. It is not included in the Python wheel or installed by `start.py`.
+> See the linked guide to build and install into a fresh, separate prefix.
+> To revert, stop this process; the default executable and user data are unchanged.
+>
+> F08 adds an opt-in hybrid CPU worker (`nexus-engine-titan`)
 > alongside the existing `nexus-engine`. The original remains the default.
 > Build both from this checkout on Linux x86-64 with GCC 13+ (C++23),
 > CMake 3.20+ and OpenMP:
@@ -19,9 +29,10 @@
 >
 > The [build and smoke guide](nexus_llama/nexus/core/titan/README.md)
 > covers selection, error recovery and rollback using tiny synthetic GGUF models.
-> This opt-in target is not a GPU or Windows build and does not establish parity
-> on large models or a throughput improvement. The existing binary downloads below
-> do not contain the new worker.
+> The [Windows x64 CPU results](docs/benchmarks/windows-x64.md) cover the
+> existing hybrid worker, not S0. They do not establish GPU execution or
+> standalone inference. The binary downloads below do not contain either
+> new executable.
 >
 > F09 adds an [optional static C API provider](nexus_llama/nexus/titan/README.md)
 > for Linux x86-64 CPU clients. Configure `nexus_llama/nexus` with
@@ -65,7 +76,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.10-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.11-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

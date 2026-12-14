@@ -1,0 +1,360 @@
+"""S0 source, build and installed-image evidence. This verifies a control process only."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ORIGIN = "5218b29a8dfa559400facad9e9791413e85db94c98a3ec667b88b851fc870073"
+ROOT = Path(__file__).resolve().parents[1]
+APP_OBJECT = "CMakeFiles/nexus-titan.dir/app/main.cpp.o"
+LINK_LIBS = [
+    "libtitan_control.a",
+    "libnext_wire.a",
+    "libnext_session.a",
+    "libnext_flow.a",
+    "libnext_scalar.a",
+]
+SYSTEM = {
+    "libc.so.6",
+    "libm.so.6",
+    "libstdc++.so.6",
+    "libgcc_s.so.1",
+    "libpthread.so.0",
+}
+SANITIZERS = {"libasan.so.8", "libubsan.so.1"}
+BAD = re.compile(
+    r"(?i)(?:nexus_llama|lib(?:llama|ggml|gguf)\b|(?:llama|ggml|gguf)[._/-]|-l(?:llama|ggml|gguf)\b|"
+    r"fetchcontent|externalproject|add_subdirectory\s*\(|"
+    r"(?<![\w:])(?:dlopen|dlmopen|execve?|execvp|execlp?|execvpe|fexecve|posix_spawnp?|fork|vfork|"
+    r"system|popen|socket|connect|sendto|getaddrinfo)(?=@|\s|$))"
+)
+MODULES = {
+    "admission",
+    "batch",
+    "context",
+    "decode",
+    "execution",
+    "flow",
+    "guard",
+    "history",
+    "layers",
+    "ledger",
+    "manifest",
+    "pages",
+    "routing",
+    "scalar",
+    "session",
+    "source",
+    "state",
+    "text",
+    "transport",
+    "views",
+    "wire",
+}
+ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {"libtitan_control.a"}
+
+
+class Rejected(RuntimeError):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Rejected(reason)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_dependency(text):
+    require(not BAD.search(text), "unexpected dependency or external service")
+
+
+def check_env(env):
+    keys = (
+        "CC",
+        "CXX",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "CFLAGS",
+        "LDFLAGS",
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "LIBRARY_PATH",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "CMAKE_GENERATOR",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_PROJECT_INCLUDE",
+        "CMAKE_PROJECT_INCLUDE_BEFORE",
+        "CMAKE_CXX_COMPILER_LAUNCHER",
+        "CMAKE_PREFIX_PATH",
+    )
+    require(not any(env.get(k) for k in keys), "inherited build override")
+
+
+def check_origins(root):
+    origin = root / "SOURCE-MAP.json"
+    require(digest(origin) == ORIGIN, "wrong source ledger")
+    table = json.loads(origin.read_text(encoding="utf-8"))["sha256_by_origin"]
+    require(len(table) == 85, "origin count")
+    for key, meta in table.items():
+        path = root / key
+        require(
+            path.is_file()
+            and not path.is_symlink()
+            and path.resolve().is_relative_to(root.resolve())
+            and digest(path) == meta["sha256"],
+            "inherited file changed",
+        )
+    return table
+
+
+def check_needed(libs, sanitize=False):
+    allow = SYSTEM | (SANITIZERS if sanitize else set())
+    require({"libc.so.6", "libstdc++.so.6"} <= libs <= allow, "unexpected runtime libraries")
+    if sanitize:
+        require(SANITIZERS <= libs, "sanitizers are not linked")
+
+
+def check_link(cmd):
+    args = shlex.split(cmd)
+    check_dependency(cmd)
+    require(args and args[0] in ("/usr/bin/c++", "/usr/bin/g++"), "unexpected linker driver")
+    options = {
+        "-O3",
+        "-DNDEBUG",
+        "-g",
+        "-fsanitize=address,undefined",
+        "-no-pie",
+        "-pthread",
+        "-Wl,--dependency-file=CMakeFiles/nexus-titan.dir/link.d",
+    }
+    content = [x for x in args[1:] if x not in options]
+    require(
+        content == [APP_OBJECT, "-o", "nexus-titan", *LINK_LIBS],
+        "unexpected control link",
+    )
+    return args
+
+
+def runtime_image(prefix):
+    file = prefix / "bin/nexus-titan"
+    require(
+        file.is_file()
+        and not file.is_symlink()
+        and not file.parent.is_symlink()
+        and os.access(file, os.X_OK)
+        and file.resolve().is_relative_to(prefix.resolve()),
+        "missing explicit image",
+    )
+    return file
+
+
+def text(argv):
+    return subprocess.check_output(argv, stdin=subprocess.DEVNULL, encoding="utf-8", timeout=60)
+
+
+def dynamic(exe, sanitize=False):
+    table = text(["readelf", "-d", exe])
+    require(
+        not re.search(r"\((?:RPATH|RUNPATH|AUDIT|DEPAUDIT)\)", table),
+        "runtime lookup override",
+    )
+    libs = set(re.findall(r"\(NEEDED\).*\[([^\]]+)\]", table))
+    check_needed(libs, sanitize)
+    check_dependency(text(["nm", "-D", "-u", exe]))
+    return sorted(libs)
+
+
+def tree(root):
+    inherited = check_origins(root)
+    expected = {name for name in inherited if name.endswith((".hpp", ".cpp"))}
+    expected |= {
+        "include/titan/control.hpp",
+        "app/control.cpp",
+        "app/frame.cpp",
+        "app/main.cpp",
+        "tests/control/unit.cpp",
+    }
+    actual = {
+        f.relative_to(root).as_posix()
+        for f in root.rglob("*")
+        if f.is_file() and f.suffix in (".h", ".hpp", ".c", ".cpp", ".a", ".so", ".o", ".obj", ".lib")
+    }
+    require(actual == expected, "unexpected source or binary")
+    for f in root.rglob("*"):
+        require(not f.is_symlink(), "external source link")
+    for name in expected:
+        raw = (root / name).read_text(encoding="utf-8")
+        check_dependency("\n".join(re.findall(r"(?m)^\s*#\s*include[^\n]+", raw)))
+    for name in ("modules.cmake", "CMakeLists.txt"):
+        check_dependency((root / name).read_text(encoding="utf-8"))
+    return expected
+
+
+def compile_evidence(root, build, tests, authorized=None):
+    source = tree(authorized if authorized is not None else root)
+    if authorized is not None:
+        require(not tests, "minimal package cannot claim unit tests")
+        allowed = {s for s in source if not s.startswith("tests/")} | {
+            "CMakeLists.txt",
+            "modules.cmake",
+            "LICENSE",
+            "COMMERCIAL-LICENSE.md",
+        }
+        present = {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()}
+        require(
+            present == allowed
+            and all(
+                not (root / f).is_symlink() and digest(root / f) == digest(authorized / f) for f in present
+            ),
+            "wrong minimal package",
+        )
+    expected = {k for k in source if k.endswith(".cpp") and (tests or not k.startswith("tests/"))}
+    commands = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
+    seen = set()
+    for entry in commands:
+        f = Path(entry["file"]).resolve(strict=True)
+        require(
+            f.is_relative_to(root) and Path(entry["directory"]).resolve() == build,
+            "foreign compilation",
+        )
+        key = f.relative_to(root).as_posix()
+        require(key in expected and key not in seen, "unexpected source unit")
+        seen.add(key)
+        cmd = entry["command"]
+        check_dependency(cmd)
+        args = shlex.split(cmd)
+        require(
+            args[0] in ("/usr/bin/g++", "/usr/bin/c++")
+            and "-std=c++23" in args
+            and "-Werror" in args
+            and "-fno-fast-math" in args,
+            "wrong toolchain or checks",
+        )
+        include = [
+            x
+            for x in args
+            if x.startswith(
+                (
+                    "-I",
+                    "-isystem",
+                    "-include",
+                    "-imacros",
+                    "-idirafter",
+                    "-fplugin",
+                    "@",
+                )
+            )
+        ]
+        require(include == ["-I" + str(root / "include")], "unexpected source search path")
+        obj = build / entry["output"]
+        require(
+            obj.is_file() and not obj.is_symlink() and obj.resolve().is_relative_to(build),
+            "missing object",
+        )
+        dep = Path(str(obj) + ".d").read_text(encoding="utf-8").replace("\\\n", " ")
+        check_dependency(dep)
+        for token in shlex.split(dep.partition(":")[2]):
+            header = Path(token).resolve(strict=True)
+            require(
+                any(
+                    header.is_relative_to(x)
+                    for x in (
+                        root,
+                        Path("/usr/include"),
+                        Path("/usr/lib/gcc"),
+                        Path("/usr/lib/linux/uapi/x86/asm"),
+                    )
+                ),
+                "header outside system and package",
+            )
+    require(expected == seen, "partial compilation")
+    return len(seen)
+
+
+def evidence(root, build, tests=True, sanitize=False, authorized=None):
+    units = compile_evidence(root, build, tests, authorized)
+    libs = sorted(build.glob("lib*.a"))
+    require({x.name for x in libs} == ARCHIVES, "unexpected or missing archive")
+    programs = [
+        build / "nexus-titan",
+        *sorted(f for f in build.glob("test_*") if f.is_file()),
+    ]
+    require(len(programs) == (23 if tests else 1), "program inventory")
+    for path in libs + programs:
+        check_dependency(text(["nm", "-C", path]))
+    links = sorted(build.rglob("link.txt"))
+    require(len(links) == len(libs) + len(programs), "link record inventory")
+    for link in links:
+        check_dependency(link.read_text(encoding="utf-8"))
+    check_link((build / "CMakeFiles/nexus-titan.dir/link.txt").read_text(encoding="utf-8"))
+    linked = text(["nm", "-C", programs[0]])
+    for symbol in (
+        "wire::Direct::next",
+        "wire::Staged::next",
+        "session::Coordinator::dispatch",
+        "session::Scan::find",
+        "session::ByLength::find",
+        "control::v1::serve",
+    ):
+        require(symbol in linked, "missing real operational boundary")
+    return {
+        "translation_units": units,
+        "static_archives": len(libs),
+        "executables": len(programs),
+        "link_records": len(links),
+        "symbol_tables": len(libs) + len(programs),
+        "worker_link_inputs": LINK_LIBS,
+        "needed": dynamic(programs[0], sanitize),
+        "image_sha256": digest(programs[0]),
+    }
+
+
+def executions(root, xml):
+    names = set((root / "tests/control/origin-tests.txt").read_text(encoding="ascii").splitlines())
+    require(len(names) == 338, "unexpected baseline case count")
+    names |= {"S0.C0" + str(n) for n in range(1, 7)}
+    names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
+    suite = ET.parse(xml).getroot()
+    cases = suite.findall("testcase")
+    require(
+        suite.tag == "testsuite"
+        and int(suite.get("tests")) == len(cases) == len(names)
+        and {case.get("name") for case in cases} == names,
+        "wrong CTest cases",
+    )
+    for key in ("errors", "failures", "disabled", "skipped"):
+        require(int(suite.get(key, "0")) == 0, "CTest incomplete")
+    for case in cases:
+        require(
+            case.get("status") == "run"
+            and not any(case.find(k) is not None for k in ("skipped", "failure", "error")),
+            "failed or unexecuted case",
+        )
+        for key in ("system-out", "system-err"):
+            require(
+                not re.search(
+                    r"\b(?:not[ _-]+run|skip(?:ped)?)\b",
+                    case.findtext(key, ""),
+                    re.IGNORECASE,
+                ),
+                "non-execution message",
+            )
+    return {
+        "cases": len(cases),
+        "skipped": 0,
+        "inventory_sha256": hashlib.sha256(("\n".join(sorted(names)) + "\n").encode("ascii")).hexdigest(),
+        "junit_sha256": digest(xml),
+    }

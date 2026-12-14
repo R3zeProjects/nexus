@@ -1,0 +1,346 @@
+{
+  "sha256_by_origin": {
+    "COMMERCIAL-LICENSE.md": {
+      "sha256": "134e72c008cb82294a45a2fa673136940236ef0f308b5a7e9eff4d8b77d0f82b",
+      "source": "COMMERCIAL-LICENSE.md"
+    },
+    "LICENSE": {
+      "sha256": "37c224c99ea2880442bc9a526ceb2cdf4edb31a6c669f140b54fbcbb9f7258be",
+      "source": "LICENSE"
+    },
+    "include/nexus_next/admission.hpp": {
+      "sha256": "390fd902caa22d1f7e3c5e6d71314ec7df313ca4898d888df0bd5efe5652f166",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/admission.hpp"
+    },
+    "include/nexus_next/batch.hpp": {
+      "sha256": "9d110d6ff27e5a7c7ebc7e2a73e1a60e454d8db3e0428f71c6b713d220ac3d28",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/batch.hpp"
+    },
+    "include/nexus_next/budget.hpp": {
+      "sha256": "51d41ee04779f13918943b3f883eed61c5967e48bafeb9461316282d5c0ea51f",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/budget.hpp"
+    },
+    "include/nexus_next/cap_subtract.hpp": {
+      "sha256": "f3719feda37452ebb63d598cec65ab09d199aa8c921820e9a6948e01e46c76e7",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/cap_subtract.hpp"
+    },
+    "include/nexus_next/cap_threshold.hpp": {
+      "sha256": "a5edca834f1b0167f3a1c5bdef7cb484e464933f5edece20a6798a29479b0842",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/cap_threshold.hpp"
+    },
+    "include/nexus_next/capacity_blocks.hpp": {
+      "sha256": "aba72948068d000ecbcae38f4dbdf076aaaf91cf0f8c06dae4b83137aac7a8f9",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/capacity_blocks.hpp"
+    },
+    "include/nexus_next/capacity_mask.hpp": {
+      "sha256": "c6521e4ce2032126da36d9e8c6fc00477964795b74266c0f87fc543c871c0a8e",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/capacity_mask.hpp"
+    },
+    "include/nexus_next/checked_bits.hpp": {
+      "sha256": "91a582770ef9079423b5a78f35bd603a8ecedb4d6d4834af07e6ab0d09142a92",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/checked_bits.hpp"
+    },
+    "include/nexus_next/checked_bounds.hpp": {
+      "sha256": "5dc9e757271f289eb2a44727c0504bf4882f253c0f5479955227da9a7de681e2",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/checked_bounds.hpp"
+    },
+    "include/nexus_next/context.hpp": {
+      "sha256": "464e15034e62b87e8b407a321bea6c5ddfaa62a9a709aff9ad604eeaa7f349e2",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/context.hpp"
+    },
+    "include/nexus_next/decode.hpp": {
+      "sha256": "a35af1f698b53df31cc623ae07885c4c474c71d0e0cc34a1d82664003a94bba1",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/decode.hpp"
+    },
+    "include/nexus_next/device_rank.hpp": {
+      "sha256": "c6a380caa97aa61bce813e3ac680fba8d0cf35f16d325d401a8a6ef1251d5724",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/device_rank.hpp"
+    },
+    "include/nexus_next/device_scan.hpp": {
+      "sha256": "bee2fe8da82fa556e512651ee0ef295c0994a0f855c3e299a89604438f9034a3",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/device_scan.hpp"
+    },
+    "include/nexus_next/execution.hpp": {
+      "sha256": "b2dc2a34dbe0cd05172d101d0aa87a1cf35399d65e29ba42ae7fea469145949e",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/execution.hpp"
+    },
+    "include/nexus_next/flow.hpp": {
+      "sha256": "a01be102d4729ffe4620aa55ab9c26ce83896e1a90a6a2c52d67c3034929b69a",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/flow.hpp"
+    },
+    "include/nexus_next/guard.hpp": {
+      "sha256": "ec0bd20b88aa6583a36c859bc444b2b3f70e463c56798f28f5dc803570a8906d",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/guard.hpp"
+    },
+    "include/nexus_next/history.hpp": {
+      "sha256": "f48f0bcf09b1a7488bf4a1c639e94c60dabad901be2f20f1488aac907bc155e0",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/history.hpp"
+    },
+    "include/nexus_next/index_hash.hpp": {
+      "sha256": "5aec60fcced6df1d394a48ece942421e793d3c2007b080a05ff56f381d4d67bd",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/index_hash.hpp"
+    },
+    "include/nexus_next/index_tree.hpp": {
+      "sha256": "63e25f58ec41545d57f6ea54f59ac909eaf2676716f5f7d4c390cff38b319518",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/index_tree.hpp"
+    },
+    "include/nexus_next/layer_plan.hpp": {
+      "sha256": "f1f34d24166c12d5c2e6da36ebb21edccdc758b36b7f273880e0bcf2c11343da",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/layer_plan.hpp"
+    },
+    "include/nexus_next/ledger.hpp": {
+      "sha256": "3775bee8afefa5f859764a055f5623211693987ed352f653939e7ba5c1126b47",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/ledger.hpp"
+    },
+    "include/nexus_next/manifest.hpp": {
+      "sha256": "aefaa3c68b5447b8ff92345a1623abbbdf40f757227d942da438da7ce1fda64a",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/manifest.hpp"
+    },
+    "include/nexus_next/model_source.hpp": {
+      "sha256": "40573bbdc8c66b4996a7cad0890bf3e7cb23c69292d29bba96609bb81e313867",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/model_source.hpp"
+    },
+    "include/nexus_next/pages.hpp": {
+      "sha256": "a3746604b255c832f1fb4b3341de98a7f8fffe8c8d3a3c6d9572a06158b7079f",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/pages.hpp"
+    },
+    "include/nexus_next/placement_receipt.hpp": {
+      "sha256": "e45a62e623747f11e3aee635e612c6a58a4749d6073b25ce9ba8bb7e9a8147bc",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/placement_receipt.hpp"
+    },
+    "include/nexus_next/routing.hpp": {
+      "sha256": "748a48dd48baecbede323f345b618e79c0f9828b13cf5e842c3f178aabc55d92",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/routing.hpp"
+    },
+    "include/nexus_next/rows_blocks.hpp": {
+      "sha256": "465885ed17c435259a024965705987675ffaf5d6472d4ab46767b84a32bf5205",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/rows_blocks.hpp"
+    },
+    "include/nexus_next/rows_threshold.hpp": {
+      "sha256": "913ea42f404c0cb78fff15728d4009a8543ad1fb8274584bb0be28b94f0641df",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/rows_threshold.hpp"
+    },
+    "include/nexus_next/scalar.hpp": {
+      "sha256": "b638f22b922a8a7a525fff9880bc3be91d75a6ad6513ceb5ce3e6f0ccd2f1ae6",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/scalar.hpp"
+    },
+    "include/nexus_next/session.hpp": {
+      "sha256": "93af13f449fcbe8cae386bc8acde1387c54d2b5b7c339d44d3e7f7c227140923",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/session.hpp"
+    },
+    "include/nexus_next/state.hpp": {
+      "sha256": "fc096d2c0a880ecb4aa4ac23101efd4202a853e6573f84beb1b5efe061120ff6",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/state.hpp"
+    },
+    "include/nexus_next/tail_accumulated.hpp": {
+      "sha256": "4c3e0714306fab055ca50add37bdcfefc87613ec18a21c384453aaada68649d8",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/tail_accumulated.hpp"
+    },
+    "include/nexus_next/tail_remaining.hpp": {
+      "sha256": "56dd767bec234c8ba4fb52ec01f80022583595af983d5f3bef384b9167aed6af",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/tail_remaining.hpp"
+    },
+    "include/nexus_next/text.hpp": {
+      "sha256": "3068990fa9a79ac586ed6041b66c0f31070f47227ca56cefe896c7cf6c2811c6",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/text.hpp"
+    },
+    "include/nexus_next/text_frame.hpp": {
+      "sha256": "4ac97db60ad9ff1f758a2492be3668b3409f834b214af91d455b07032a20eab7",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/text_frame.hpp"
+    },
+    "include/nexus_next/transport.hpp": {
+      "sha256": "23ef24a71cc60d4b8378e25e4854d19c6a556fbde786edb0a190a4576ea32655",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/transport.hpp"
+    },
+    "include/nexus_next/views.hpp": {
+      "sha256": "e07da7184c67fa4cdb63830839da1b44e5820023220097f3e683599e52c1b288",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/views.hpp"
+    },
+    "include/nexus_next/wire.hpp": {
+      "sha256": "2f4315ef501c7df3bc58345b47205b36229e7d6aeaf03a3add283c10f31738b3",
+      "source": "nexus_llama/nexus/core/titan/include/nexus_next/wire.hpp"
+    },
+    "modules.cmake": {
+      "sha256": "7bbd5a9dd11788a238e6dc1dab99caecfdb66b8ed4747414f835fd1ef12103d7",
+      "source": "nexus_llama/nexus/core/titan/modules.cmake"
+    },
+    "src/admission.cpp": {
+      "sha256": "ae807eb0135bb7834f90dbfcc565cd25e02c63f66eabe4dce481381cc596bc30",
+      "source": "nexus_llama/nexus/core/titan/src/admission.cpp"
+    },
+    "src/batch.cpp": {
+      "sha256": "44f78fde73a12d2515d395eab65c5c99018f704159067a93af7ada2f37a9bfa3",
+      "source": "nexus_llama/nexus/core/titan/src/batch.cpp"
+    },
+    "src/context.cpp": {
+      "sha256": "3b7283b0221063ad6338ef42bfdff9cdd782651204fc576f5f0a4bd8b0c0e44b",
+      "source": "nexus_llama/nexus/core/titan/src/context.cpp"
+    },
+    "src/decode.cpp": {
+      "sha256": "1557a35a6e5c6f09b77b61fa963a4947d08f26d9b349eb2256bff93b86d50dfb",
+      "source": "nexus_llama/nexus/core/titan/src/decode.cpp"
+    },
+    "src/execution.cpp": {
+      "sha256": "905e208818872b943d420d4cb2b7428fdf9a0af9f4be2b5af91e7cb907ff2c30",
+      "source": "nexus_llama/nexus/core/titan/src/execution.cpp"
+    },
+    "src/flow.cpp": {
+      "sha256": "065e4310ab57bb0ab54ac4e438f246c9bdbaa7d7189654b9ca20584a6d363b03",
+      "source": "nexus_llama/nexus/core/titan/src/flow.cpp"
+    },
+    "src/guard.cpp": {
+      "sha256": "d4830c24a446a7667d7223956913ff119915150f1fddaaa8fd81bd1060a77e31",
+      "source": "nexus_llama/nexus/core/titan/src/guard.cpp"
+    },
+    "src/history.cpp": {
+      "sha256": "b1f1d667c6026a0094643c8a493b44dcc67e15bbe15e5a87d53861f3edc5d34b",
+      "source": "nexus_llama/nexus/core/titan/src/history.cpp"
+    },
+    "src/layer_plan.cpp": {
+      "sha256": "93694951fd81e46e6a8e6806718012caf07731d4b52d5dcac33011fe8599504b",
+      "source": "nexus_llama/nexus/core/titan/src/layer_plan.cpp"
+    },
+    "src/ledger.cpp": {
+      "sha256": "4dca9c4d1d8d59c8bfeecb9fc4bdd7dbef73eea141f0b9d749a0448fa5f6c9da",
+      "source": "nexus_llama/nexus/core/titan/src/ledger.cpp"
+    },
+    "src/manifest.cpp": {
+      "sha256": "63767944e96ffae7b29f97127efd8fd5035174bbf68981127670057ab410f031",
+      "source": "nexus_llama/nexus/core/titan/src/manifest.cpp"
+    },
+    "src/model_source.cpp": {
+      "sha256": "79c10a1db26ba8e118539911f8611b1e504c5fabcb1dd0709e357aabe72ebd5d",
+      "source": "nexus_llama/nexus/core/titan/src/model_source.cpp"
+    },
+    "src/pages.cpp": {
+      "sha256": "6e09422176015dadcded87419a512a5600f3d80da2baf83085da46e5755e2c53",
+      "source": "nexus_llama/nexus/core/titan/src/pages.cpp"
+    },
+    "src/routing.cpp": {
+      "sha256": "07e383a24aaf1d70b5bb21c66541f0a1fa9ccaa8cd434e5ac6b1b3cee7019ca4",
+      "source": "nexus_llama/nexus/core/titan/src/routing.cpp"
+    },
+    "src/scalar.cpp": {
+      "sha256": "5cc1d1eb922d9257318220c4512f4f45473407fbdf7d5a9ed9645281f30d6406",
+      "source": "nexus_llama/nexus/core/titan/src/scalar.cpp"
+    },
+    "src/session.cpp": {
+      "sha256": "507c823ee2b1f91d36f39cbe328077d7cb1242e2471e20ba217a2dd44e1aefd6",
+      "source": "nexus_llama/nexus/core/titan/src/session.cpp"
+    },
+    "src/state.cpp": {
+      "sha256": "598f97afe3e89a7d86e970447ed7fd587310626e05ec3edfea3634aad2a36c2f",
+      "source": "nexus_llama/nexus/core/titan/src/state.cpp"
+    },
+    "src/text.cpp": {
+      "sha256": "bd82bbc49a8761d8d3070c6d8e31a53b4471e21b7b175210c0b41504ef42f683",
+      "source": "nexus_llama/nexus/core/titan/src/text.cpp"
+    },
+    "src/transport.cpp": {
+      "sha256": "6c640bf4c15cdd6b4c3181f8ade71488725277179f5fcc488c4ebd3f74331ce0",
+      "source": "nexus_llama/nexus/core/titan/src/transport.cpp"
+    },
+    "src/views.cpp": {
+      "sha256": "2f8b6d26d841058692a6189495493ccc7f794b349ae25e3e405fa9264abc68ac",
+      "source": "nexus_llama/nexus/core/titan/src/views.cpp"
+    },
+    "src/wire.cpp": {
+      "sha256": "141da9be4a6eb19e6f2009c11eeff5058974ae9dbf68c162b8a3bf888d07efdb",
+      "source": "nexus_llama/nexus/core/titan/src/wire.cpp"
+    },
+    "tests/admission.cpp": {
+      "sha256": "ffb62b29ca5622bc9d9121f6bdeeca4e4e5f2697239779af46a1230c624b1070",
+      "source": "nexus_llama/nexus/core/titan/tests/admission.cpp"
+    },
+    "tests/assertions.hpp": {
+      "sha256": "3d9dec478f28401264a705034a3658ce7a9382866341f35a1608d1340973788d",
+      "source": "nexus_llama/nexus/core/titan/tests/assertions.hpp"
+    },
+    "tests/batch.cpp": {
+      "sha256": "e54bdd126f32b9834842cb96c93c57627e20ad04d4aed583fee273a3fb4211fb",
+      "source": "nexus_llama/nexus/core/titan/tests/batch.cpp"
+    },
+    "tests/budget.cpp": {
+      "sha256": "56439628c52f4c40b3cbd9bc7571386bdd9689a8dd83bca0cf34cad167a8971c",
+      "source": "nexus_llama/nexus/core/titan/tests/budget.cpp"
+    },
+    "tests/context.cpp": {
+      "sha256": "1b884284b8a625d4d5123cb85c6e4574fa4c696ee58e42e37aeb8732a93ec195",
+      "source": "nexus_llama/nexus/core/titan/tests/context.cpp"
+    },
+    "tests/decode.cpp": {
+      "sha256": "537fa358574cd4b7fbcdfcc9861067bafa8bb1ce6686ff0feff898510f464b31",
+      "source": "nexus_llama/nexus/core/titan/tests/decode.cpp"
+    },
+    "tests/execution.cpp": {
+      "sha256": "da14cc917edb9dcf05307590235b8aeaa7c6e28eace34221e6aa67e90d5c1960",
+      "source": "nexus_llama/nexus/core/titan/tests/execution.cpp"
+    },
+    "tests/flow.cpp": {
+      "sha256": "390e12e994642cc2140e34fe8f3f1ad273f96117fad70149141092eedee43e9b",
+      "source": "nexus_llama/nexus/core/titan/tests/flow.cpp"
+    },
+    "tests/guard.cpp": {
+      "sha256": "6aae8d701884813782039ad8cafa5a5583d7c54bef1e0abbdeba8e9999a23f54",
+      "source": "nexus_llama/nexus/core/titan/tests/guard.cpp"
+    },
+    "tests/history.cpp": {
+      "sha256": "b0c1b60f61d4421607eaa5eb81d9aee517843a82e975296fddb9db886314b340",
+      "source": "nexus_llama/nexus/core/titan/tests/history.cpp"
+    },
+    "tests/history_fixture.hpp": {
+      "sha256": "2c28d886881fa0918f36da0f21babd5d29eee56c9ef57f0adbc0b2268792046e",
+      "source": "nexus_llama/nexus/core/titan/tests/history_fixture.hpp"
+    },
+    "tests/layers.cpp": {
+      "sha256": "bb8228aa20b49b5f42e5caec554a5b2bfae877638b159524cfa85e4dc5f42144",
+      "source": "nexus_llama/nexus/core/titan/tests/layers.cpp"
+    },
+    "tests/manifest.cpp": {
+      "sha256": "1d33e47dc51c29c174b026258b086cff5026e6ad74fba7b4501edf2f377ffe97",
+      "source": "nexus_llama/nexus/core/titan/tests/manifest.cpp"
+    },
+    "tests/ownership.cpp": {
+      "sha256": "c1fd7008de0472836cf65ba6c25fd0778ef1a8847c7aac922015102f16012c71",
+      "source": "nexus_llama/nexus/core/titan/tests/ownership.cpp"
+    },
+    "tests/pages.cpp": {
+      "sha256": "38fc086b3a1714e68f5a20e8be52d79ec52338e4f902ad1e2cdb1d112a7ef52d",
+      "source": "nexus_llama/nexus/core/titan/tests/pages.cpp"
+    },
+    "tests/routing.cpp": {
+      "sha256": "7ec9b7b6b5097db814e5c2c7fffb1a122e46ecad8fa20ee2ecb2cd33aa7a7612",
+      "source": "nexus_llama/nexus/core/titan/tests/routing.cpp"
+    },
+    "tests/scalar.cpp": {
+      "sha256": "70b4c323f1badf81ccf599a808143fb3ba9fe058ce0e4785d73211520c04a6be",
+      "source": "nexus_llama/nexus/core/titan/tests/scalar.cpp"
+    },
+    "tests/session.cpp": {
+      "sha256": "44d5fb59b43f2951660f3b04853d7547050df266383a0872d185b22bea31dbee",
+      "source": "nexus_llama/nexus/core/titan/tests/session.cpp"
+    },
+    "tests/state.cpp": {
+      "sha256": "f53abb65d4f03a1f05526757f817249660a775ee9a0c99a9ec4cc396cfa77d27",
+      "source": "nexus_llama/nexus/core/titan/tests/state.cpp"
+    },
+    "tests/text.cpp": {
+      "sha256": "2b3078a03acb6e0cc4ded81fafddfd44ea99241bfc77b78a7c9005c074988c2a",
+      "source": "nexus_llama/nexus/core/titan/tests/text.cpp"
+    },
+    "tests/transport.cpp": {
+      "sha256": "951d8ee7118239cd9dc804cdeb934b84bb637721bf65050d2ef8f882dbdcbf1a",
+      "source": "nexus_llama/nexus/core/titan/tests/transport.cpp"
+    },
+    "tests/views.cpp": {
+      "sha256": "61598c3e4ad9b94a77fd7ef0785397ba4a9b2f7c4932f486367a5a93cdf68054",
+      "source": "nexus_llama/nexus/core/titan/tests/views.cpp"
+    },
+    "tests/wire.cpp": {
+      "sha256": "247c02e4036fcbc2c53279ee1a930a6dc66aa97eb9101341adb58959ff2bc114",
+      "source": "nexus_llama/nexus/core/titan/tests/wire.cpp"
+    }
+  },
+  "snapshot_sha256": "856fb784b84836ea3286c9929e6926a4a186c63437b071f6cbc8d27027b2648c",
+  "source": "https://github.com/R3zeProjects/nexus/tree/b186f56ebfa73092489fc05a8303941909013586"
+}
