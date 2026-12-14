@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_titan_requires_explicit_isa(tmp_path):
     build = runpy.run_path(str(ROOT / "start.py"))["build"]
-    for isa in ("auto", "native", "avx", "avx2", "avx512"):
+    # The four canonical explicit tiers have a separate host admission matrix.
+    for isa in ("auto", "native", "avx512f", "unknown"):
         args = SimpleNamespace(isa=isa, jobs=1, build_dir=tmp_path / "out", titan_cpu=True)
         with pytest.raises(ValueError, match="requires --isa sse42"):
             build(args)

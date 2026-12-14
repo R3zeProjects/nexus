@@ -9,15 +9,11 @@ if(CMAKE_VERSION VERSION_LESS 3.20 OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
 endif()
 if(BUILD_SHARED_LIBS OR LLAMA_USE_SYSTEM_GGML OR GGML_BACKEND_DL OR GGML_CPU_ALL_VARIANTS
    OR NOT TARGET ggml-cpu OR NOT TARGET ggml-base OR NOT GGML_AVAILABLE_BACKENDS STREQUAL "ggml-cpu"
-   OR NOT GGML_OPENMP OR NOT GGML_SSE42 OR GGML_NATIVE OR GGML_BMI2 OR GGML_AVX OR GGML_AVX2
-   OR GGML_AVX512 OR GGML_AVX512_VBMI OR GGML_AVX512_VNNI OR GGML_AVX512_BF16 OR GGML_AVX_VNNI
-   OR GGML_FMA OR GGML_F16C OR GGML_LTO OR LLAMA_LTO OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-  message(FATAL_ERROR "NEXUS_TITAN_CPU requires static in-tree CPU-only SSE4.2 (OpenMP, no LTO); use start.py build --isa sse42 --titan-cpu")
+   OR NOT GGML_OPENMP OR GGML_NATIVE OR GGML_LTO OR LLAMA_LTO
+   OR CMAKE_INTERPROCEDURAL_OPTIMIZATION OR CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE)
+  message(FATAL_ERROR "NEXUS_TITAN_CPU requires a static in-tree CPU profile with OpenMP, no native flags or LTO")
 endif()
-get_target_property(titan_cpu_defs ggml-cpu COMPILE_DEFINITIONS)
-if(NOT "GGML_USE_OPENMP" IN_LIST titan_cpu_defs OR NOT "GGML_SSE42" IN_LIST titan_cpu_defs)
-  message(FATAL_ERROR "NEXUS_TITAN_CPU requires effective CPU OpenMP and SSE4.2 support")
-endif()
+include(isa.cmake)
 
 find_package(Threads REQUIRED)
 include(modules.cmake)
@@ -69,5 +65,12 @@ if(NEXUS_BUILD_TESTS)
     "-Wl,-Map=${CMAKE_CURRENT_BINARY_DIR}/nexus-engine-titan.map")
   add_test(NAME titan-cpu-devices COMMAND nexus-engine-titan --list-devices)
   set_tests_properties(titan-cpu-devices PROPERTIES TIMEOUT 20 PASS_REGULAR_EXPRESSION "CPU")
+  add_executable(test-titan-isa tests/isa.cpp)
+  target_compile_features(test-titan-isa PRIVATE cxx_std_23)
+  target_compile_definitions(test-titan-isa PRIVATE "$<TARGET_PROPERTY:ggml-cpu,COMPILE_DEFINITIONS>")
+  target_compile_options(test-titan-isa PRIVATE "$<TARGET_PROPERTY:ggml-cpu,COMPILE_OPTIONS>" -fno-fast-math)
+  target_link_libraries(test-titan-isa PRIVATE ggml)
+  add_test(NAME titan-cpu-isa COMMAND test-titan-isa "${NEXUS_TITAN_ISA}")
+  set_tests_properties(titan-cpu-isa PROPERTIES TIMEOUT 20)
   include("${titan_root}/nexus/titan/tests/placement.cmake")
 endif()

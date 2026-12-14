@@ -1,10 +1,15 @@
-# Nexus AI · Titan (`0.8.9`)
+# Nexus AI · Titan (`0.8.10`)
 
 > **Working branch, not a full release.** F08 adds an opt-in native CPU worker
 > alongside the existing `nexus-engine`. The original remains the default.
-> Build both from this checkout on Linux x86-64 with SSE4.2, GCC 13+ (C++23),
+> Build both from this checkout on Linux x86-64 with GCC 13+ (C++23),
 > CMake 3.20+ and OpenMP:
 > `python3 start.py build --build-dir build-titan --isa sse42 --titan-cpu`.
+> F09 supports explicit `sse42`, `avx`, `avx2` and `avx512` CPU profiles for
+> this opt-in build. The build front end checks the requirements of every
+> visible CPU before running tests. `--skip-tests` means build-only, not
+> verified execution. Recheck CPU support before moving either binary.
+> Automatic selection of existing release assets is unchanged.
 >
 > To select Titan, pass `--worker build-titan/bin/nexus-engine-titan` to
 > `start.py doctor`, `ask` or `verify`, or `--engine build-titan/bin/nexus-engine-titan`
@@ -60,7 +65,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.9-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.10-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
