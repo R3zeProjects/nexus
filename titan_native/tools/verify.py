@@ -1,4 +1,4 @@
-"""Reproduce S0 in a new private build root. No access to an old checkout is required."""
+"""Reproduce S0 and S1 in isolation. No access to an old checkout is required."""
 
 from __future__ import annotations
 
@@ -28,7 +28,8 @@ from audit import (
 )
 
 FLAGS = ["-G", "Unix Makefiles"]
-PUBLIC = ["arguments", "frames", "capacity", "live", "pipe"]
+PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
+PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 
 
 def run(argv, cwd, env, log, success=True, timeout=600):
@@ -102,16 +103,17 @@ def compile_one(source, build, jobs, env, *, tests=True, debug=False):
 
 def negative(source, build, work, env):
     work.mkdir()
-    case = work / "incomplete"
-    shutil.copytree(source, case, ignore=shutil.ignore_patterns("wire.cpp"))
-    missing = run(
-        configure(case, work / "broken-source", False, False),
-        work,
-        env,
-        work / "bad-source.log",
-        False,
-    )
-    require("src/wire.cpp" in missing, "wrong missing-source diagnosis")
+    for stem in ("wire", "catalog"):
+        case = work / ("incomplete-" + stem)
+        shutil.copytree(source, case, ignore=shutil.ignore_patterns(stem + ".cpp"))
+        missing = run(
+            configure(case, work / ("broken-" + stem), False, False),
+            work,
+            env,
+            work / ("bad-" + stem + ".log"),
+            False,
+        )
+        require("src/" + stem + ".cpp" in missing, "wrong missing-source diagnosis")
     for mode, flag in (
         ("bad-flags", "-DCMAKE_CXX_FLAGS_RELEASE=-I/nonexistent"),
         ("bad-libraries", "-DCMAKE_EXE_LINKER_FLAGS=-lforeign"),
@@ -128,25 +130,27 @@ def negative(source, build, work, env):
         require("External compiler and linker" in log, "wrong dependency override failure")
     cmd = check_link((build / "CMakeFiles/nexus-titan.dir/link.txt").read_text(encoding="utf-8"))
     # Re-link only isolated, verified inputs. Never touch the real source or target files.
-    for variant in ("missing", "changed"):
-        folder = work / variant
-        dst = folder / APP_OBJECT
-        dst.parent.mkdir(parents=True)
-        shutil.copyfile(build / APP_OBJECT, dst)
-        for lib in LINK_LIBS:
-            if lib != "libnext_wire.a":
-                shutil.copyfile(build / lib, folder / lib)
-        if variant == "changed":
-            (folder / "libnext_wire.a").write_bytes(b"not an archive\n")
-        output = run(cmd, folder, env, folder / "relink.log", False)
-        require(
-            "libnext_wire.a" in output and not (folder / "nexus-titan").exists(),
-            "unexpected archive resolution",
-        )
+    for omitted in ("libnext_wire.a", "libtitan_catalog.a"):
+        for variant in ("missing", "changed"):
+            folder = work / (omitted + "-" + variant)
+            dst = folder / APP_OBJECT
+            dst.parent.mkdir(parents=True)
+            shutil.copyfile(build / APP_OBJECT, dst)
+            for lib in LINK_LIBS:
+                if lib != omitted:
+                    shutil.copyfile(build / lib, folder / lib)
+            if variant == "changed":
+                (folder / omitted).write_bytes(b"not an archive\n")
+            output = run(cmd, folder, env, folder / "relink.log", False)
+            require(
+                omitted in output and not (folder / "nexus-titan").exists(),
+                "unexpected archive resolution",
+            )
     return {
         "source_absent": True,
         "archive_absent": True,
         "archive_changed": True,
+        "checked_modules": ["next_wire", "titan_catalog"],
         "overrides_rejected": 4,
     }
 
@@ -272,19 +276,19 @@ def installed(moved, out):
     env["TITAN_CANARY"] = str(workspace / "unexpected.flag")
     for label, search in (("empty", empty), ("traps", traps)):
         env["PATH"] = str(search)
-        for group in PUBLIC:
+        for area, group in PUBLIC:
             run(
                 [
                     sys.executable,
                     "-I",
                     "-B",
-                    ROOT / "tests/control/process.py",
+                    ROOT / "tests" / area / "process.py",
                     exe,
                     group,
                 ],
                 workspace,
                 env,
-                workspace / (label + "-" + group + ".log"),
+                workspace / f"{label}-{area}-{group}.log",
                 timeout=120,
             )
             require(
@@ -354,7 +358,7 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CONTROL_ONLY",
+        "scope": "INSTALLED_CATALOG_ONLY",
         "origin_sha256": ORIGIN,
         "inference": "NOT IMPLEMENTED",
         "windows": "NOT RUN",
@@ -382,7 +386,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S0 INSTALLED_CONTROL_ONLY: real process, no model support. All requested local gates passed.")
+    print("S1 INSTALLED_CATALOG_ONLY: real inspection, no inference. All requested local gates passed.")
 
 
 if __name__ == "__main__":

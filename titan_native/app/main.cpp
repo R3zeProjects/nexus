@@ -1,4 +1,5 @@
 #include "titan/control.hpp"
+#include "titan/catalog_service.hpp"
 
 #include <csignal>
 #include <iostream>
@@ -18,11 +19,17 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S0-dev");
+        api::wire::publish(out, "nexus-titan S1-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
         api::capabilities(out);
+        return 0;
+    }
+    if (operation == "--inspect-gguf" || operation == "--catalog-v1") {
+        if (argc != 3) return invalid(out);
+        if (operation == "--inspect-gguf") return titan::catalog::v1::once(out, argv[2]);
+        titan::catalog::v1::serve(*std::cin.rdbuf(), out, argv[2]);
         return 0;
     }
     if (operation == "--model" || operation == "--generate" || operation == "--gguf") {

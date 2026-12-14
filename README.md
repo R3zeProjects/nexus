@@ -1,14 +1,17 @@
-# Nexus AI · Titan (`0.8.11`)
+# Nexus AI · Titan (`0.8.12`)
 
-> **Working branch, not a full release.** S0 adds a separately installed
-> [native control process](titan_native/README.md) for Linux x86-64.
-> Its status is **INSTALLED_CONTROL_ONLY**. The `nexus-titan` binary runs
-> `--capabilities` and `--control-v1` without llama.cpp, ggml, Python or an
-> existing worker. It cannot load GGUF models or generate text. Model requests
-> return `not_implemented` without falling back. Do not select it as an inference
-> worker. It is not included in the Python wheel or installed by `start.py`.
-> See the linked guide to build and install into a fresh, separate prefix.
-> To revert, stop this process; the default executable and user data are unchanged.
+> **Working branch, not a full release.** S1 adds a separately installed
+> [GGUF catalog](titan_native/README.md) for Linux x86-64. Its scope is
+> **INSTALLED_CATALOG_ONLY**. Run `nexus-titan --inspect-gguf PATH` once, or
+> `nexus-titan --catalog-v1 PATH` for repeated JSONL `inspect` requests.
+> The native process reads metadata and tensor descriptors and checks their
+> ranges against the file size. It does not read weight data, run inference,
+> fall back to another engine or depend on llama.cpp, ggml or Python.
+> `--control-v1` and `--capabilities` still describe control mode only.
+> Keep using the separate inference workers for text generation. The catalog
+> is not part of the Python wheel or `start.py`. Install it in a fresh prefix
+> using the linked guide. To revert, stop this process; default worker selection
+> and user data are unchanged.
 >
 > F08 adds an opt-in hybrid CPU worker (`nexus-engine-titan`)
 > alongside the existing `nexus-engine`. The original remains the default.
@@ -76,7 +79,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.11-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.12-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

@@ -1,4 +1,4 @@
-"""S0 source, build and installed-image evidence. This verifies a control process only."""
+"""S0/S1 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -19,7 +19,12 @@ LINK_LIBS = [
     "libnext_wire.a",
     "libnext_session.a",
     "libnext_flow.a",
+    "libtitan_catalog.a",
+    "libnext_source.a",
+    "libnext_execution.a",
+    "libnext_manifest.a",
     "libnext_scalar.a",
+    "libnext_routing.a",
 ]
 SYSTEM = {
     "libc.so.6",
@@ -58,7 +63,7 @@ MODULES = {
     "views",
     "wire",
 }
-ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {"libtitan_control.a"}
+ARCHIVES = {"libnext_" + name + ".a" for name in MODULES} | {"libtitan_control.a", "libtitan_catalog.a"}
 
 
 class Rejected(RuntimeError):
@@ -182,6 +187,14 @@ def tree(root):
     expected = {name for name in inherited if name.endswith((".hpp", ".cpp"))}
     expected |= {
         "include/titan/control.hpp",
+        "include/titan/catalog.hpp",
+        "include/titan/catalog_layout.hpp",
+        "include/titan/catalog_service.hpp",
+        "src/catalog.cpp",
+        "src/catalog_source.cpp",
+        "src/catalog_layout.cpp",
+        "app/catalog_service.cpp",
+        "tests/catalog/unit.cpp",
         "app/control.cpp",
         "app/frame.cpp",
         "app/main.cpp",
@@ -292,7 +305,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         build / "nexus-titan",
         *sorted(f for f in build.glob("test_*") if f.is_file()),
     ]
-    require(len(programs) == (23 if tests else 1), "program inventory")
+    require(len(programs) == (24 if tests else 1), "program inventory")
     for path in libs + programs:
         check_dependency(text(["nm", "-C", path]))
     links = sorted(build.rglob("link.txt"))
@@ -308,6 +321,10 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "session::Scan::find",
         "session::ByLength::find",
         "control::v1::serve",
+        "titan::catalog::v1::serve(",
+        "titan::catalog::v1::scan(",
+        "titan::catalog::v1::inspect(",
+        "titan::catalog::v1::File::read(",
     ):
         require(symbol in linked, "missing real operational boundary")
     return {
@@ -327,6 +344,8 @@ def executions(root, xml):
     require(len(names) == 338, "unexpected baseline case count")
     names |= {"S0.C0" + str(n) for n in range(1, 7)}
     names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
+    names |= {f"S1.G{n:02}" for n in range(1, 16)}
+    names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(
