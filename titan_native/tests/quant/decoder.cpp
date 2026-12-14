@@ -13,8 +13,11 @@ using IDs=std::vector<std::uint32_t>;
 const IDs prompt{1,259,91};
 const IDs expected{260,260,260};
 std::string root;
-bool four=false;
-unsigned unit(d::View name) { return four && name!="mixed" ? 18U : 34U; }
+unsigned storage=8;
+unsigned unit(d::View name) {
+    if (name=="mixed" || storage==8) return 34U;
+    return storage==2 ? 18U : 20U;
+}
 
 w::Store model(const char* variant,std::uint64_t cap=1048576) {
     w::Options opts{};
@@ -47,9 +50,11 @@ void content() {
                 return total;
             };
             const bool mix=d::View(variant)=="mixed";
-            CHECK(count(2)==(four ? (mix ? 2U : 9U) : 0U));
-            CHECK(count(8)==(four ? (mix ? 2U : 0U) : (mix ? 2U : 9U)));
-            CHECK(count(0)+count(2)+count(8)==12);
+            const bool four=storage==2, affine=storage==3;
+            CHECK(count(2)==(four ? (mix ? 2U : 9U) : (affine && mix ? 2U : 0U)));
+            CHECK(count(3)==(affine ? (mix ? 2U : 9U) : 0U));
+            CHECK(count(8)==(storage==8 ? (mix ? 2U : 9U) : (mix ? 2U : 0U)));
+            CHECK(count(0)+count(2)+count(3)+count(8)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -88,6 +93,11 @@ void invalid() {
     auto broken=model("bad",unit("bad"));
     fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
     clear(broken);
+    if (storage==3) {
+        auto bias=model("bad-offset",unit("bad-offset"));
+        fails(d::run(bias,prompt,3),E::numeric,"nonfinite_weight");
+        clear(bias);
+    }
 }
 class Stop final : public d::TokenSinkV1 {
 public:
@@ -123,7 +133,9 @@ void group(int id) {
 int main(int argc,char** argv) {
     if (argc<2) return 2;
     root=argv[1];
-    four=argc>=3 && d::View(argv[2])=="q4";
-    const int skip=four ? 2 : 1;
+    const auto mode=argc>=3 ? d::View(argv[2]) : d::View{};
+    if (mode=="q4") storage=2;
+    if (mode=="q41") storage=3;
+    const int skip=storage==8 ? 1 : 2;
     return test::run(argc-skip,argv+skip,4,group);
 }

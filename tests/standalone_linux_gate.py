@@ -264,6 +264,12 @@ def test_q4_real_client(installed, tmp_path, profile, kind):
     _packed_real_client(installed, tmp_path, profile, kind, storage=2)
 
 
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q41_real_client(installed, tmp_path, profile, kind):
+    _packed_real_client(installed, tmp_path, profile, kind, storage=3)
+
+
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
@@ -281,7 +287,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
         result = session.generate("X", max_tokens=3)
         assert result.token_ids == (260,) * 3 and result.output == "AAA"
         assert result.kv_bytes == 1280 and result.workspace_bound_bytes == 6096
-        assert result.snapshot.peak_payload_bytes == (8874 if storage == 8 else 4698)
+        assert result.snapshot.peak_payload_bytes == {8: 8874, 2: 4698, 3: 5220}[storage]
         with pytest.raises(TitanRequestError) as refused:
             session.generate("A" * 256, max_tokens=3)
         assert refused.value.code == "context_exceeded"
@@ -304,30 +310,27 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     assert session.pid is None
 
 
-@pytest.mark.parametrize(
-    ("kind", "reason"),
-    (
-        ("bad", "nonfinite_weight"),
-        ("shape", "invalid_tensor"),
-        ("norm", "unsupported_layout"),
-        ("other", "unsupported_layout"),
-    ),
+_BAD_MATRICES = (
+    ("bad", "nonfinite_weight"),
+    ("shape", "invalid_tensor"),
+    ("norm", "unsupported_layout"),
+    ("other", "unsupported_layout"),
 )
+
+
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES)
 def test_q8_schema_failures_are_explicit(installed, tmp_path, kind, reason):
     _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=8)
 
 
-@pytest.mark.parametrize(
-    ("kind", "reason"),
-    (
-        ("bad", "nonfinite_weight"),
-        ("shape", "invalid_tensor"),
-        ("norm", "unsupported_layout"),
-        ("other", "unsupported_layout"),
-    ),
-)
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES)
 def test_q4_schema_failures_are_explicit(installed, tmp_path, kind, reason):
     _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=2)
+
+
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES + (("bad-offset", "nonfinite_weight"),))
+def test_q41_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=3)
 
 
 def _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, *, storage):

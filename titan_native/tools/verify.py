@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S13 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S14 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ PUBLIC += [("checkpoint", item) for item in ("restore", "quotas", "rejection", "
 PUBLIC += [("delta", item) for item in ("restore", "quotas", "rejection", "active")]
 PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active")]
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
-PUBLIC += [("q4", item) for item in ("behavior", "rejection", "active")]
+PUBLIC += [(kind, item) for kind in ("q4", "q41") for item in ("behavior", "rejection", "active")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
 
@@ -122,6 +122,7 @@ def negative(source, build, work, env):
         "numeric",
         "q8",
         "q4",
+        "q4_1",
         "decoder",
         "decoder_schema",
         "prefix",
@@ -376,7 +377,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q8_0_NAMED_CHAT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q8_0_NAMED_CHAT",
     }
 
 
@@ -419,9 +420,10 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_Q4_0_Q8_0_MATRICES",
+        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q8_0_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
+        "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q8_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
@@ -458,7 +460,7 @@ def main():
     tree(ROOT)
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
-    print("S13 INSTALLED_CPU_Q4_0_Q8_0_MATRICES: synthetic fixture. All requested local gates passed.")
+    print("S14 INSTALLED_CPU_Q4_0_Q4_1_Q8_0_MATRICES: synthetic fixture. All requested local gates passed.")
 
 
 if __name__ == "__main__":
