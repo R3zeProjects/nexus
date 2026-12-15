@@ -1,4 +1,4 @@
-# Nexus AI · engine (`0.8.46`)
+# Nexus AI · engine (`0.8.58`)
 
 > **Engine candidate, not a release.** `nexus --version` reports the Python
 > package version. Use a separate environment from Titan: both distributions
@@ -21,6 +21,10 @@
 > operations with the residual addition. It requires the caller's hidden state
 > for each position and returns a new explicit convolution history. This is
 > not Qwen4Exp inference.
+> [HC-init](titan_native/docs/Qwen4Exp-hc-init.ru.md) starts four F32
+> residual streams before layer 0 from one explicit token ID. It reads
+> one verified Q5_K row. It does not compute layer 0 or the hidden
+> input for PLE at layer 1.
 > No speed or model quality claim.
 >
 > **Earlier checkpoints (limitations below refer to those versions):**
@@ -293,7 +297,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/engine-0.8.46-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/engine-0.8.58-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

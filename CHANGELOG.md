@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.58] - engine-a candidate (unreleased)
+
+- Add opt-in `nexus-titan --qwen4-hc-init`: one Q5_K token row yields
+  four F32 input streams for layer 0. No automatic route, tokenizer,
+  attention, change to S25, or full Qwen4Exp inference.
+- Verify initial-state bits on an identical synthetic input against
+  the CPU GET_ROWS and REPEAT graph in Hero 0.7.4. No speed or model
+  quality comparison was run.
+- Update the Python package and CLI version. Install the independently
+  hashed Linux worker separately, without mixing the Titan wheel in
+  the same environment.
+
 ## [0.8.46] - engine-a candidate (unreleased)
 
 - Add one public CPU PLE position step and its ordered F32 residual helper.
