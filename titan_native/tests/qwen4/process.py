@@ -109,6 +109,11 @@ def rejection(exe, model):
     ask(exe, args, b"x", 6, "truncated_gguf_weights")
     model.write_bytes(fixture())
     ask(exe, ["--qwen2-encode", model], b"x", 6, "unsupported_tokenizer")
+    ask(exe, ["--qwen2-decode-text", model, "--steps", "1"], b"x", 6, "unsupported_tokenizer")
+    ask(exe, ["--qwen2-decode-ids", model, "--steps", "1", "--ids", "1"], code=6,
+        reason="unsupported_architecture")
+    ask(exe, ["--qwen4-decode-ids", model, "--steps", "1", "--ids", "1"], code=2,
+        reason="invalid_arguments")
     require(encode(exe, model, b"abc")["token_ids"] == [257], "recovery")
     model.write_bytes(s22["fixture"]())
     ask(exe, args, b"abc", 6, "unsupported_tokenizer")
