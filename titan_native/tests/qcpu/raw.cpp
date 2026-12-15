@@ -246,12 +246,71 @@ void prefix() {
     }
     CHECK(valid==2);
 }
+class CancelOnProjection final : public cc::SourceV1 {
+    Bytes data_;
+    U first_,end_;
+public:
+    std::stop_source* cancel{};
+    bool hit=false;
+    CancelOnProjection(Bytes bytes,U first,U end):data_(std::move(bytes)),first_(first),end_(end) {}
+    U extent() const noexcept override { return data_.size(); }
+    cc::Error verify() const noexcept override { return cc::Error::ok; }
+    cc::Error read(U pos,std::span<B> out) noexcept override {
+        const auto info=cc::Memory(data_).read(pos,out);
+        if (cancel && pos<end_ && out.size()>0 && pos+out.size()>first_) {
+            hit=true;
+            cancel->request_stop();
+        }
+        return info;
+    }
+};
+void projection_pair() {
+    Tiny model;model.nonzero();
+    q::Options parallel{2};parallel.projection_workers=2;
+    const auto run=[&](const Tiny& fixture) {
+        auto s=wt::Store::attach(std::make_shared<Source>(fixture.bytes),{1024,2});
+        CHECK(s);
+        auto result=dt::observe(*s,pair,parallel,{},nullptr);
+        CHECK(!s->stats().live && !s->stats().slots && s->stats().peak<=1024);
+        return result;
+    };
+    auto baseline=model.open(1024);
+    const auto a=q::run(baseline,pair,{2}),b=run(model);
+    CHECK(a && b && a->ids==b->ids);
+    CHECK(std::ranges::equal(std::as_bytes(std::span(a->logits)),std::as_bytes(std::span(b->logits))));
+    CHECK(a->stats.prefill==b->stats.prefill && a->stats.decode==b->stats.decode &&
+          a->stats.history==b->stats.history && a->stats.kv_rows==b->stats.kv_rows &&
+          a->stats.outputs==b->stats.outputs && a->budget.work_bytes==b->budget.work_bytes);
+    rejected(dt::observe(baseline,pair,parallel,{},nullptr),E::invalid_projection_workers);
+    rejected(q::run(baseline,pair,parallel),E::invalid_projection_workers);
+    CHECK(q::run_text(baseline,"abc",parallel).error()=="invalid_projection_workers");
+
+    // Gate has precedence even when up also fails on a different arithmetic error.
+    Tiny faulty;faulty.nonzero();
+    faulty.put("blk.0.ffn_up.weight",0,Limits::max());
+    numeric(run(faulty),n::Error::output_overflow);
+    faulty.put("blk.0.ffn_gate.weight",1,Limits::infinity());
+    numeric(run(faulty),n::Error::nonfinite_weight);
+
+    const auto* up=model.m->tensor("blk.0.ffn_up.weight");
+    CHECK(up);
+    auto source=std::make_shared<CancelOnProjection>(model.bytes,up->start,up->start+up->bytes);
+    auto concurrent=wt::Store::attach(source,{1024,2});
+    CHECK(concurrent);
+    std::stop_source stop;source->cancel=&stop;
+    rejected(dt::observe(*concurrent,pair,parallel,stop.get_token(),nullptr),E::cancelled);
+    CHECK(source->hit && !concurrent->stats().live && !concurrent->stats().slots);
+    source->cancel=nullptr;
+    auto recovered=dt::observe(*concurrent,pair,parallel,{},nullptr);
+    CHECK(recovered && recovered->ids==a->ids && recovered->logits==a->logits);
+}
 void group(int i) {
     switch (i) {
     case 1:zeros();break;case 2:exact();break;case 3:inputs();break;case 4:quotas();break;
     case 5:bad_weights();break;case 6:recovery();break;case 7:prefix();break;
+    case 8:projection_pair();break;
     default:CHECK(false);
     }
 }
 } // namespace
-int main(int n,char**v){return test::run(n,v,7,group);}
+int main(int n,char**v){return test::run(n,v,8,group);}

@@ -1,5 +1,6 @@
 """S26 worker: explicit ChatML framing, two EOS IDs and unchanged literal S25."""
 
+import os
 import runpy
 import struct
 import sys
@@ -116,10 +117,36 @@ def rejects(exe, model):
     require(ask(exe, base, b"a") == byte, "a refusal cannot affect later turns")
 
 
+def parallel(exe, path):
+    path.write_bytes(fixture())
+    base = [MODE, path, "--steps", "2", "--output", "text", "--window-bytes", "512"]
+    flag = ["--projection-workers", "2"]
+    cpus = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, {min(cpus)})
+        ask(exe, [*base, *flag], b"abc", 6, "projection_affinity")
+        serial = ask(exe, base, b"abc")
+        require(ask(exe, [*base, "--projection-workers", "1"], b"abc") == serial, "one worker unchanged")
+        for value in ("0", "3", "02", "-1"):
+            ask(exe, [*base, "--projection-workers", value], b"abc", 2, "invalid_arguments")
+        ask(exe, [*base, *flag, *flag], b"abc", 2, "invalid_arguments")
+        ask(exe, ["--qwen2-decode-text", path, "--steps", "2", *flag], b"abc", 2, "invalid_arguments")
+        if len(cpus) >= 2:
+            os.sched_setaffinity(0, set(sorted(cpus)[:2]))
+            parallel = ask(exe, [*base, *flag], b"abc")
+            require(parallel["peak_payload_bytes"] <= 512 and parallel["live_payload_bytes"] == 0,
+                    "both workers share the original payload limit")
+            parallel.pop("peak_payload_bytes")
+            serial.pop("peak_payload_bytes")
+            require(parallel == serial and parallel["text"] == "AA", "exact 2-worker S26 frame")
+    finally:
+        os.sched_setaffinity(0, cpus)
+
+
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve(strict=True)
     group = sys.argv[2]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "HIDDEN веса.gguf"
-        {"behavior": behavior, "stopping": stopping, "rejects": rejects}[group](binary, path)
+        {"behavior": behavior, "stopping": stopping, "rejects": rejects, "parallel": parallel}[group](binary, path)
     print("S26", group, "PASS")
