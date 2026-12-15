@@ -91,7 +91,7 @@ struct Cases {
         auto src=matrix(code,{cols,rows},sample.packed);
         F input(cols);
         for (U i=0;i<cols;++i) input[i]=float(int(i*41%97)-48)/17.F;
-        for (U cap:{width,width+1,2*width-1,2*width,2*width+1,(width<127 ? 127U : 511U),8192U}) {
+        for (U cap:{width,width+1,2*width-1,2*width,2*width+1,(width<127 && code!=11 ? 127U : 511U),8192U}) {
             auto q=open(src,cap);
             num::Options opt;
             const auto mul=[&](){ return num::matvec(q,"w",input,opt); };
@@ -134,7 +134,7 @@ struct Cases {
     static void numbers() {
         for (U field=1;field<=(affine ? 3U : 1U);field+=2) {
             Both broken(4);
-            constexpr U first_half=code==14 ? 208U : 0U;
+            constexpr U first_half=code==11 || code==14 ? width-2U : 0U;
             broken.packed[3*width+first_half+field]=B{0x7c};
             auto late=open(matrix(code,{2*columns,2},broken.packed),2*width);
             const float inf=std::numeric_limits<float>::infinity();

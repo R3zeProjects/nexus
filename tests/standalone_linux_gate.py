@@ -300,6 +300,12 @@ def test_q5k_real_client(installed, tmp_path, profile, kind):
     _packed_real_client(installed, tmp_path, profile, kind, storage=13)
 
 
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q3k_real_client(installed, tmp_path, profile, kind):
+    _packed_real_client(installed, tmp_path, profile, kind, storage=11)
+
+
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
@@ -317,7 +323,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
         result = session.generate("X", max_tokens=3)
         assert result.token_ids == (260,) * 3 and result.output == "AAA"
         assert result.kv_bytes == 1280 and result.workspace_bound_bytes == (
-            11472 if storage in (12, 13, 14) else 6096
+            11472 if storage in (11, 12, 13, 14) else 6096
         )
         expected = {
             8: 8874,
@@ -325,6 +331,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
             3: 5220,
             6: 5742,
             7: 6264,
+            11: 8704 if kind == "mixed" else 33408,
             12: 8704 if kind == "mixed" else 33408,
             13: 8704 if kind == "mixed" else 33408,
             14: 8704 if kind == "mixed" else 33408,
@@ -559,3 +566,37 @@ def test_q5k_high_plane_is_data(installed, tmp_path, truncate):
     with TitanSession(worker=worker, sha256=pin, model=path) as client:
         assert client.generate("X", max_tokens=1).generator_calls == 1
     assert client.pid is None
+
+    data[-140:-138] = b"\x00\x7c"
+    path.write_bytes(data)
+    with TitanSession(worker=worker, sha256=pin, model=path) as client:
+        assert client.generate("X", max_tokens=1).generator_calls == 1
+    assert client.pid is None
+
+
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES)
+def test_q3k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=11)
+
+
+@pytest.mark.parametrize("truncate", (False, True))
+def test_q3k_scale_is_the_last_half(installed, tmp_path, truncate):
+    from nexus_simple.standalone import TitanProcessError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    data = bytearray(fixture("quant", storage=11))
+    assert data[-14:] == bytes([0x11, 0xFF] * 4 + [0xAA, 0x55] * 2) + b"\x00\x34"
+    path = tmp_path / "Signed scales.gguf"
+    worker, pin = installed
+    if truncate:
+        path.write_bytes(data[:-1])
+        reason = "truncated_gguf_weights"
+    else:
+        data[-2:] = b"\x00\x7c"
+        path.write_bytes(data)
+        reason = "nonfinite_weight"
+    with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+        raise AssertionError("invalid trailing scale reached ready")
+    assert refused.value.code == reason

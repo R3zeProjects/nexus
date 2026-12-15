@@ -1,4 +1,4 @@
-"""S12–S19: installed CLI, dense control, malformed matrices and a live cancellation."""
+"""S12–S20: installed CLI, dense control, malformed matrices and a live cancellation."""
 
 import fcntl
 import runpy
@@ -19,10 +19,10 @@ def behavior(exe, path, *, storage=8):
     path.write_bytes(fixture("dense", storage=storage))
     ref = ask(exe, path)
     check(ref["output"] == "AAA" and ref["token_ids"] == [260] * 3, ref)
-    scratch = 5968 + (4 * 6 * (256 - 32) if storage in (12, 13, 14) else 0)
+    scratch = 5968 + (4 * 6 * (256 - 32) if storage in (11, 12, 13, 14) else 0)
     check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == scratch, ref)
     for kind in ("quant", "mixed"):
-        if storage in (12, 13, 14):
+        if storage in (11, 12, 13, 14):
             peak = 256 * 34 if kind == "mixed" else 261 * 32 * 4
         else:
             peak = 261 * {2: 18, 3: 20, 6: 22, 7: 24, 8: 34}[storage]
@@ -47,6 +47,11 @@ def rejection(exe, path, *, storage=8):
     if storage in (3, 7, 12, 13):
         path.write_bytes(fixture("bad-offset", storage=storage))
         check(ask(exe, path, code=6) == {"event": "error", "reason": "nonfinite_weight"}, "bad-offset")
+    if storage == 11:
+        packed = fixture(storage=storage)
+        for length in (110 - 31, 110 - 95, 110 - 107):
+            path.write_bytes(packed[:-length])
+            check(ask(exe, path, code=6)["reason"] == "truncated_gguf_weights", length)
     if storage == 13:
         packed = fixture(storage=storage)
         for length in (176 - 48, 176 - 16, 176 - 4):

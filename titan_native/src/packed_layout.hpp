@@ -1,5 +1,6 @@
 #pragma once
 
+#include "titan/q3_k.hpp"
 #include "titan/q4.hpp"
 #include "titan/q4_1.hpp"
 #include "titan/q4_k.hpp"
@@ -14,6 +15,7 @@
 namespace titan::numeric::v1::packed {
 using Block=q4::Block;
 inline constexpr Count values=q4::values; // logical values in one scratch block
+static_assert(std::is_same_v<Block,q3_k::Block> && values*q3_k::segments==q3_k::values);
 static_assert(std::is_same_v<Block,q4_k::Block> && values*q4_k::segments==q4_k::values);
 static_assert(std::is_same_v<Block,q5_k::Block> && values*q5_k::segments==q5_k::values);
 static_assert(std::is_same_v<Block,q6_k::Block> && values*q6_k::segments==q6_k::values);
@@ -59,6 +61,10 @@ inline constexpr Layout formats[]{
      },
      [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q8::decode(b,o.blocks,stop);
+     }},
+    {11,q3_k::bytes,q3_k::segments,valid_nibbles,
+     [](Bytes b,Count segment,const Options& o,std::stop_token stop) noexcept {
+         return q3_k::decode(b,segment,o.nibbles,stop);
      }},
     {12,q4_k::bytes,q4_k::segments,valid_nibbles,
      [](Bytes b,Count segment,const Options& o,std::stop_token stop) noexcept {
