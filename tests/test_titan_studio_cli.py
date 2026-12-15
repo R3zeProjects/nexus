@@ -43,3 +43,36 @@ def test_other_import_failure_does_not_blame_extras(monkeypatch, capsys):
     assert main(["--no-browser"]) == 1
     error = capsys.readouterr().err
     assert "nexus_studio.server" in error and "pip install" not in error
+
+
+def test_unified_commands_minimal_help_and_errors(tmp_path):
+    for alias in ("studio", "code"):
+        result = minimal("nexus_simple.nexus_cli", alias, "--help")
+        assert result.returncode == 0 and f"nexus {alias}" in result.stdout
+        assert "--no-browser" in result.stdout
+        refused = minimal("nexus_simple.nexus_cli", alias, "--no-browser", "--data-dir", str(tmp_path))
+        assert refused.returncode == 1 and "python -m pip install" in refused.stderr
+        assert "Traceback" not in refused.stderr and " -e " not in refused.stderr
+        invalid = minimal("nexus_simple.nexus_cli", alias, "--port", "x")
+        assert invalid.returncode == 2 and "--port" in invalid.stderr
+    assert not list(tmp_path.iterdir())
+
+
+def test_unified_python_caller_keeps_argv(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from nexus_simple import nexus_cli
+
+    received = []
+    server = SimpleNamespace(serve_forever=lambda: None)
+
+    def start(cfg):
+        received.append(cfg)
+        return server
+
+    monkeypatch.setitem(sys.modules, "nexus_studio.server", SimpleNamespace(create_server=start))
+    monkeypatch.setattr(sys, "argv", ["caller"])
+    caller = sys.argv
+    assert nexus_cli.main(["code", "--no-browser", "--port", "9321", "--data-dir", str(tmp_path)]) == 0
+    assert sys.argv is caller
+    assert len(received) == 1 and received[0].port == 9321

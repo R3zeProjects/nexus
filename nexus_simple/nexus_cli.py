@@ -552,14 +552,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             studio_main = importlib.import_module("nexus_studio.__main__")
         except ImportError as exc:
-            print(
-                f"nexus_studio is not available: {exc}\nInstall extras: pip install -e '.[studio]'",
-                file=sys.stderr,
-            )
+            print(f"Nexus Studio is not available: {exc}", file=sys.stderr)
             return 1
-        sys.argv = ["nexus-studio", *raw[1:]]
-        res = studio_main.main()
-        return int(res) if isinstance(res, int) else 0
+        return studio_main.main(raw[1:], prog=f"nexus {raw[0]}")
     if raw and raw[0] == "engine":
         start_py = Path(__file__).resolve().parents[1] / "start.py"
         if not start_py.is_file():

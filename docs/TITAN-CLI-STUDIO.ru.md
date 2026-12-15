@@ -1,6 +1,6 @@
 # Справка Studio из установленного пакета
 
-`nexus-studio --help`, `nexus-code --help` и `python -m nexus_studio --help`
+`nexus studio --help`, `nexus code --help`, `nexus-studio --help`, `nexus-code --help` и `python -m nexus_studio --help`
 работают и без мультимедийных библиотек. Для проверки аргументов не
 создаются каталог данных, конфигурация, сервер или окно браузера.
 
@@ -16,5 +16,8 @@ nexus-studio --no-browser --workspace . --data-dir ./studio-data
 возвращает 1 с причиной и подсказкой. Сбой импорта приложения не следует
 лечить переустановкой сторонних пакетов: для него выводится сама ошибка.
 Эта проверка не заменяет запуск с моделью.
+
+При вызове из Python `nexus_simple.nexus_cli.main(["studio", "--no-browser"])`
+передаёт аргументы напрямую, не меняя `sys.argv` вызывающей программы.
 
 Проверка: `python -m pytest -q tests/test_titan_studio_cli.py`.
