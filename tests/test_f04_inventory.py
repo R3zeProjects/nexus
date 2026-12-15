@@ -317,3 +317,67 @@ class InventoryChecks(unittest.TestCase):
                 entries,
                 check=allow,
             )
+
+    def test_locked_catalogue_or_archive_then_retry(self):
+        entries = self.series()
+        no_wait = ArchiveBridge(
+            PreparedStore.open(self.source, SCOPE, expected_store_id=self.p2.store_id, timeout_ms=0),
+            ColdArchive.open(self.path, SCOPE.namespace, timeout_ms=0),
+            expected_archive_id=self.cold.store_id,
+            authority_revision=lambda: self.revision,
+        )
+        for path in (self.source / "catalog.sqlite", self.path):
+            with self.subTest(path=path.name), closing(sqlite3.connect(path)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                with self.assertRaises(sqlite3.OperationalError):
+                    verify_inventory(no_wait, entries, check=allow)
+                self.assertTrue(db.in_transaction)
+                db.rollback()
+                self.assertEqual(verify_inventory(no_wait, entries, check=allow).batches, 3)
+
+    def test_archive_rollback_after_confirmation_is_not_repaired(self):
+        # Both handles are closed between calls. Restore an older coherent copy.
+        before = self.path.read_bytes()
+        entries = self.series()
+        self.path.write_bytes(before)
+        with self.assertRaises(ArchiveMismatch):
+            self.observe(entries)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.cold.audit(allowed=True).batches, 0)
+
+    def test_source_rollback_after_confirmation_is_not_repaired(self):
+        first = self.save(plan("first", "a"))
+        index = self.source / "catalog.sqlite"
+        before = index.read_bytes()
+        last = self.save(plan("last", "b"))
+        index.write_bytes(before)
+        with self.assertRaises(PreparedError):
+            self.observe((first, last))
+        self.assertEqual(index.read_bytes(), before)
+        self.assertEqual(self.cold.audit(allowed=True).batches, 2)
+
+    def test_same_size_wrong_archive_ledger_is_not_a_match(self):
+        # Keep the original generation and counts, but persist a different batch.
+        before = self.path.read_bytes()
+        first = self.save(plan("first", "a"))
+        self.path.write_bytes(before)
+        self.cold.write("other", plan("first", "a").snapshot, retain=True)
+        self.assertEqual(self.cold.audit(allowed=True).positions, 2)
+        with self.assertRaises(ArchiveMismatch):
+            self.observe((first,))
+
+    def test_maximum_plan_count_checked_before_policy_or_storage(self):
+        from nexus_f04.bounds import QuotaError
+        from nexus_f04.prepared import PreparedLimits
+
+        source = PreparedStore.create(self.root / "empty", SCOPE, limits=PreparedLimits(max_plans=0))
+        pair = replace(self.bridge, prepared_store=source)
+        with self.assertRaises(QuotaError):
+            verify_inventory(pair, self.series(), check=lambda _: self.fail("unexpected check"))
+
+    def test_closed_policy_source_is_not_seen_as_an_empty_ledger(self):
+        def unavailable():
+            raise OSError("owner unavailable")
+
+        with self.assertRaises(OSError):
+            verify_inventory(replace(self.bridge, authority_revision=unavailable), (), check=allow)
