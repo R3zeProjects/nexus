@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.46] - engine-a candidate (unreleased)
+
+- Add one public CPU PLE position step and its ordered F32 residual helper.
+  Hidden, token history and convolution history are explicit, independent inputs.
+  The resulting hidden is for the same position, not the next token.
+- Scalar 0.7.4 PLE stages match on pinned synthetic inputs. Full inference
+  and speed or model quality comparisons were not run.
+- Keep existing wire protocols and the independent worker build identifier.
+
 ## [0.8.45] - engine-a candidate (unreleased)
 
 - Add one-position direct F32 causal PLE convolution, scalar SiLU and

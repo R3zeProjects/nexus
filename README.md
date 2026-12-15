@@ -1,4 +1,4 @@
-# Nexus AI · engine (`0.8.45`)
+# Nexus AI · engine (`0.8.46`)
 
 > **Engine candidate, not a release.** `nexus --version` reports the Python
 > package version. Use a separate environment from Titan: both distributions
@@ -16,7 +16,11 @@
 > require the hidden state of one position. The
 > [causal PLE convolution](titan_native/docs/Qwen4Exp-ple-conv.ru.md)
 > consumes the resulting normalized state with explicit nine-position history
-> and returns an updated history. This is not Qwen4Exp inference.
+> and returns an updated history. The
+> [public PLE step](titan_native/docs/Qwen4Exp-ple-step.ru.md) now connects these
+> operations with the residual addition. It requires the caller's hidden state
+> for each position and returns a new explicit convolution history. This is
+> not Qwen4Exp inference.
 > No speed or model quality claim.
 >
 > **Earlier checkpoints (limitations below refer to those versions):**
@@ -289,7 +293,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/engine-0.8.45-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/engine-0.8.46-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
