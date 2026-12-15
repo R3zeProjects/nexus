@@ -1,4 +1,12 @@
-# Nexus AI · Titan (`0.8.39`)
+# Nexus AI · Titan / titan-a (`0.8.41`)
+
+> **Downstream verification candidate, not a release.** This package inherits
+> the Titan runtime at `6bac2a4f`. Its version identifies this verification
+> build, not a new native worker, protocol or storage format. The
+> [offline migration rehearsal](docs/TITAN-MIGRATION-GATE.ru.md) compares
+> a clean v0.7.4 installation with a separately installed Titan wheel using
+> only synthetic data. Earlier feature notes describe the upstream runtime.
+
 
 > **Working branch, not a full release.** F04 S08-P3 adds an opt-in bridge
 > from a prepared plan to a cold archive. Protect both stores: neither
@@ -289,7 +297,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.38-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.41-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

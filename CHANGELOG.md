@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.41] - 2026-12-15 (titan-a verification candidate)
+
+- Distinguish the downstream Python package and CLI from upstream Titan.
+  No new runtime features, native binaries or default backend changes.
+- Add an offline migration and rollback rehearsal against two pinned,
+  independently installed wheels on synthetic copies. This is not a
+  production backup command or a full release qualification.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)
