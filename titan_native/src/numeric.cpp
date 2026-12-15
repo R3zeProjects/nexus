@@ -5,6 +5,7 @@
 #include <bit>
 #include <cfenv>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <xmmintrin.h>
@@ -15,6 +16,7 @@ using E=Error;
 using Bytes=std::span<const std::byte>;
 static_assert(sizeof(float)==4 && sizeof(double)==8 && std::numeric_limits<float>::is_iec559 &&
               std::numeric_limits<double>::is_iec559);
+static_assert(std::endian::native==std::endian::little); // S0: native x86-64.
 static_assert(4*max_values*max_values<=std::numeric_limits<Count>::max());
 
 auto reject(E e) noexcept { return std::unexpected(Failure{e}); }
@@ -67,6 +69,7 @@ struct Request final {
 struct Plan final {
     Word code;
     Count size,chunk,cols,rows;
+    bool ordered_f32;
 };
 
 Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) noexcept {
@@ -95,14 +98,16 @@ Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) no
     for (float val:req.input) {
         if (!finite_bits(std::bit_cast<Word>(val))) return reject(E::nonfinite_input);
     }
-    return Plan{tensor->code,size,chunk,k,m};
+    const bool direct=req.multiply && tensor->code==0 && opts.reduce==ordered &&
+                      catalog->profile().architecture=="llama";
+    return Plan{tensor->code,size,chunk,k,m,direct};
 }
 
 Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return reject(E::cancelled);
     const auto spec=plan_for(store,req,opts);
     if (!spec) return std::unexpected(spec.error());
-    const auto [code,size,chunk,cols,rows]=*spec;
+    const auto [code,size,chunk,cols,rows,direct]=*spec;
     const auto* quant=packed::find(code);
     const Count units=quant ? cols/quant->columns() : cols;
     const Count length=req.multiply ? rows*units : units;
@@ -111,6 +116,13 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
         Vector result(req.multiply ? rows : cols);
         Count column=0, out=0;
         double sum=0;
+        auto finish_row=[&]() -> Result<void> {
+            if (std::abs(sum)>std::numeric_limits<float>::max()) return reject(E::output_overflow);
+            result[out++]=static_cast<float>(sum);
+            column=0;
+            sum=0;
+            return {};
+        };
         auto consume=[&](float weight) -> Result<void> {
             if (!req.multiply) {
                 result[out++]=weight;
@@ -118,12 +130,7 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
             }
             sum=opts.reduce(sum,weight,req.input[column]);
             if (!std::isfinite(sum)) return reject(E::nonfinite_accumulator);
-            if (++column==cols) {
-                if (std::abs(sum)>std::numeric_limits<float>::max()) return reject(E::output_overflow);
-                result[out++]=static_cast<float>(sum);
-                column=0;
-                sum=0;
-            }
+            if (++column==cols) return finish_row();
             return {};
         };
         for (Count at=0;at<length;) {
@@ -134,6 +141,29 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
                 return std::unexpected(Failure{E::storage,window.error()});
             }
             const auto payload=window->bytes();
+            if (direct) {
+                // Preserve column order, including partial rows across windows.
+                // Two finite binary32 factors and <=2^20 terms cannot overflow binary64.
+                for (Count i=0;i<n;) {
+                    if (!(i%1024) && stop.stop_requested()) return reject(E::cancelled);
+                    const Count count=std::min({n-i,cols-column,1024-i%1024});
+                    const auto* src=payload.data()+i*sizeof(Word);
+                    const auto* x=req.input.data()+column;
+                    for (Count j=0;j<count;++j) {
+                        Word bits;
+                        std::memcpy(&bits,src+j*sizeof(Word),sizeof(Word));
+                        if (!finite_bits(bits)) return reject(E::nonfinite_weight);
+                        sum=ordered(sum,std::bit_cast<float>(bits),x[j]);
+                    }
+                    i+=count;
+                    column+=count;
+                    if (column==cols) {
+                        if (const auto r=finish_row(); !r) return std::unexpected(r.error());
+                    }
+                }
+                at+=n;
+                continue;
+            }
             for (Count i=0;i<n;++i) {
                 if (!(i%1024) && stop.stop_requested()) return reject(E::cancelled);
                 if (quant) {
