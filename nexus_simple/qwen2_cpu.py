@@ -241,6 +241,8 @@ def _once(
     ]
     if chat and system_bytes is not None:
         args += ["--system-bytes", str(system_bytes)]
+    if chat and spec.projection_workers == 2:
+        args += ["--projection-workers", "2"]
     try:
         with worker.open("rb") as image, tempfile.TemporaryDirectory(prefix="nexus-qwen2-") as directory:
             fd = image.fileno()
@@ -282,8 +284,11 @@ class Qwen2CPU:
     window_bytes: int = 1 << 20
     work_bytes: int = 128 << 20
     weight_bytes: int = 1 << 40
+    projection_workers: int = 1
 
     def __post_init__(self) -> None:
+        if type(self.projection_workers) is not int or self.projection_workers not in (1, 2):
+            raise ValueError("projection_workers must be 1 or 2")
         if self.sha256 is not None and (
             type(self.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", self.sha256)
         ):
@@ -301,6 +306,8 @@ class Qwen2CPU:
         self, prompt: str, *, max_tokens: int = 16, stop: str = "eos", output: str = "text"
     ) -> Qwen2Generation:
         """Pass literal UTF-8. Choose stop='length' for exact steps or output='bytes' for raw bytes."""
+        if self.projection_workers != 1:
+            raise ValueError("projection_workers is only supported by chat")
         deadline = io.after(self.timeout_ms)
         if type(prompt) is not str or not 1 <= len(prompt) <= 65536:
             raise ValueError("invalid prompt")
