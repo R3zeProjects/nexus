@@ -17,8 +17,10 @@
 > a checked lock. Use `nexus joined` or `JoinedEngine`; default routes are unchanged.
 >
 > [Explicit S26 route for `nexus native`](docs/TITAN-NATIVE-S26.ru.md): opt in
-> to one pinned local Qwen2.5 CPU turn. Existing native defaults, chat and ask
-> are unchanged. The previous native worker can still be selected explicitly.
+> to one pinned local Qwen2.5 CPU turn. Engine 0.8.57 optionally runs the
+> independent gate/up projections on two eligible CPUs; one worker remains
+> the default for this kit. Existing native defaults, chat and ask are
+> unchanged. The previous native worker can still be selected explicitly.
 >
 > **Earlier checkpoints (limitations below refer to those versions):**
 >
