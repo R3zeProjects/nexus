@@ -20,9 +20,10 @@ struct Options final {
     Word steps=1;
     Count work_bytes=schema::Request{}.work_bytes,weight_bytes=schema::max_weight;
     Method method=Method::ordered;
+    Word projection_workers=1;
 };
 enum class Error : std::uint8_t {
-    cancelled,invalid_prompt,invalid_id,invalid_steps,invalid_method,
+    cancelled,invalid_prompt,invalid_id,invalid_steps,invalid_method,invalid_projection_workers,
     numeric,layout,arithmetic,allocation_failed,internal_error
 };
 struct Failure final { Error code; schema::Failure layout{}; num::Failure numeric{}; };

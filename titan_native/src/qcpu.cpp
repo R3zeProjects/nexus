@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <new>
 
@@ -64,6 +65,7 @@ struct Context final {
     num::Options math;
     std::stop_token stop;
     detail::Observer* observer;
+    const wt::Store* projection_pair;
 
     View name(R role,Word layer) const {
         const auto slot=model.slot(role,layer);
@@ -187,8 +189,21 @@ void feed_forward(const Context& c,Location at,Vector& x) {
     const Word l=at.layer;
     const auto h=c.norm(R::ffn_norm,l,x);
     c.trace(at,S::ffn_norm,h);
-    auto gate=c.linear(R::gate,l,h);
-    const auto up=c.linear(R::up,l,h);
+    Vector gate,up;
+    if (const auto* pair=c.projection_pair) {
+        // Both views are bounded by half the original shared window. Matvec
+        // still checks its own FP environment and uses the same ordered rows.
+        // Consume gate first; the last async future joins even if gate throws.
+        // The helper never touches KV, observer, residuals or any published result.
+        auto right=std::async(std::launch::async,[&] {
+            return take(num::matvec(*pair,c.name(R::up,l),h,c.math,c.stop));
+        });
+        gate=take(num::matvec(*pair,c.name(R::gate,l),h,c.math,c.stop));
+        up=right.get();
+    } else {
+        gate=c.linear(R::gate,l,h);
+        up=c.linear(R::up,l,h);
+    }
     c.trace(at,S::ffn_gate,gate);
     c.trace(at,S::ffn_up,up);
     for (Count j=0;j<gate.size();++j) {
@@ -238,6 +253,14 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
         ensure(!ids.empty() && ids.size()<=schema::max_positions,E::invalid_prompt);
         ensure(o.steps && o.steps<=max_steps,E::invalid_steps);
         ensure(o.method==Method::ordered || o.method==Method::fused,E::invalid_method);
+        ensure(o.projection_workers==1 || o.projection_workers==2,E::invalid_projection_workers);
+        std::optional<wt::Store> pair;
+        if (o.projection_workers==2) {
+            ensure(s.window_slots()>=2,E::invalid_projection_workers);
+            auto view=s.bounded_view(s.capacity()/2);
+            ensure(view.has_value(),E::invalid_projection_workers);
+            pair.emplace(std::move(*view));
+        }
         if (!num::environment_ok()) throw Failure{E::numeric,{},{num::Error::floating_environment}};
         const schema::Request req{ids.size()+o.steps-1,o.work_bytes,o.weight_bytes};
         auto plan=schema::evaluate(s,req,false,stop);
@@ -248,7 +271,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
         for (auto id:ids) ensure(id<plan->model->shape().axes.vocab,E::invalid_id);
         poll(stop);
         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
-        const Context c{s,*plan->model,math,stop,observer};
+        const Context c{s,*plan->model,math,stop,observer,pair ? &*pair : nullptr};
         auto r=execute(c,ids,plan->budget,o.steps,{eos,endoftext});
         if (auto verify=s.verify(stop);!verify) {
             poll(stop);
@@ -261,6 +284,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
       catch (...) {return std::unexpected(Failure{E::internal_error});}
 }
 Result run(const wt::Store& store,Prompt ids,Options o,std::stop_token stop) noexcept {
+    if (o.projection_workers!=1) return std::unexpected(Failure{E::invalid_projection_workers});
     return detail::observe(store,ids,o,stop,nullptr);
 }
 namespace {
@@ -279,6 +303,7 @@ TextResult render(const wt::Store& store,const bpe::Vocabulary& vocab,Prompt ids
 TextResult run_text(const wt::Store& store,View text,Options o,Stop policy,
                     std::stop_token stop) noexcept {
     if (stop.stop_requested()) return std::unexpected(View{"cancelled"});
+    if (o.projection_workers!=1) return std::unexpected(View{"invalid_projection_workers"});
     if (policy!=Stop::length && policy!=Stop::eos) return std::unexpected(View{"invalid_policy"});
     if (text.empty()) return std::unexpected(View{"invalid_prompt"});
     if (text.size()>bpe::max_input) return std::unexpected(View{"input_limit"});
@@ -313,6 +338,7 @@ View reason(Failure f) noexcept {
     case E::invalid_id:return "invalid_id";
     case E::invalid_steps:return "invalid_steps";
     case E::invalid_method:return "invalid_method";
+    case E::invalid_projection_workers:return "invalid_projection_workers";
     case E::numeric:return num::reason(f.numeric);
     case E::layout:return schema::reason(f.layout);
     case E::arithmetic:return "arithmetic";
