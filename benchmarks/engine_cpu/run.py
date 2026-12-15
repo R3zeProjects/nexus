@@ -107,13 +107,13 @@ def validate(row, cpu, mode, inputs, expected, vocab):
     return row
 
 
-def summary(rows):
+def summary(rows, metrics=METRICS):
     result = {}
     for role in "AB":
         result[role] = {}
         for mode in ("cold", "warm"):
             subset = [r for r in rows if r["role"] == role and r["mode"] == mode]
-            result[role][mode] = {key: stats(row[key] for row in subset) for key in METRICS}
+            result[role][mode] = {key: stats(row[key] for row in subset) for key in metrics}
     return result
 
 
@@ -164,22 +164,38 @@ def checked(argv):
     return subprocess.check_output(argv, timeout=180, text=True)
 
 
-def build_probe(build, worker, output):
-    """Compile against the same Release archive closure as the native test_decoder target."""
+def identify(build, worker=None, *, stock=False):
     build = build.resolve(strict=True)
     cache = {}
     for line in (build / "CMakeCache.txt").read_text().splitlines():
-        if line.startswith("CMAKE_") and "=" in line:
+        if line.startswith(("CMAKE_", "GGML_")) and "=" in line:
             key, value = line.split("=", 1)
             cache[key.split(":")[0]] = value
     if cache["CMAKE_BUILD_TYPE"] != "Release":
         raise ValueError("use a clean native Release build")
     home = Path(cache["CMAKE_HOME_DIRECTORY"]).resolve(strict=True)
-    binary = build / "nexus-titan"
+    binary = build / ("bin/nexus-engine" if stock else "nexus-titan")
     target = (worker or binary).resolve(strict=True)
     pin = digest(binary)
     if digest(target) != pin:
         raise ValueError("installed worker does not match the specified build")
+    identity = {
+        "checkout_head": checked(["git", "-C", home, "rev-parse", "HEAD"]).strip(),
+        "native_tree": checked(["git", "-C", home, "rev-parse", "HEAD:./"]).strip(),
+        "native_dirty": bool(checked(["git", "-C", home, "status", "--porcelain", "--", "."])),
+        "worker": str(target),
+        "worker_sha256": pin,
+    }
+    if stock:
+        identity["ggml"] = {
+            key: cache[key] for key in ("GGML_NATIVE", "GGML_AVX2", "GGML_AVX512", "GGML_VULKAN")
+        }
+    return target, identity, home, cache
+
+
+def build_probe(build, worker, output):
+    """Compile against the same Release archive closure as the native test_decoder target."""
+    target, identity, home, cache = identify(build, worker)
     libs = (
         "titan_decoder titan_numeric titan_weights titan_catalog next_source "
         "next_execution next_manifest next_routing next_ledger next_scalar"
@@ -193,17 +209,14 @@ def build_probe(build, worker, output):
     if not compiler or not Path(compiler).samefile(cache["CMAKE_CXX_COMPILER"]):
         raise ValueError("use the compiler of the native build")
     checked([compiler, *flags.split(), "-I", home / "include", HERE / "probe.cpp", *archives, "-o", output])
-    identity = {
-        "checkout_head": checked(["git", "-C", home, "rev-parse", "HEAD"]).strip(),
-        "native_tree": checked(["git", "-C", home, "rev-parse", "HEAD:./"]).strip(),
-        "native_dirty": bool(checked(["git", "-C", home, "status", "--porcelain", "--", "."])),
-        "worker": str(target),
-        "worker_sha256": pin,
-        "probe_sha256": digest(output),
-        "archives_sha256": {file.name: digest(file) for file in archives},
-        "compiler": checked([compiler, "--version"]).splitlines()[0],
-        "flags": flags,
-    }
+    identity.update(
+        {
+            "probe_sha256": digest(output),
+            "archives_sha256": {file.name: digest(file) for file in archives},
+            "compiler": checked([compiler, "--version"]).splitlines()[0],
+            "flags": flags,
+        }
+    )
     return {"probe": output, "worker": target, "identity": identity}
 
 
