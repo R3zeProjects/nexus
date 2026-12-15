@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.54] - 2026-12-15 (engine candidate, unreleased)
+
+- Add one opt-in Qwen2.5 chat turn through `nexus-titan --qwen2-chat` and
+  `Qwen2CPU.chat()` on the supported Linux CPU profile. The known ChatML
+  formats keep caller markers literal, reject unknown templates and recognize
+  the Instruct stop pair. The existing literal S25 API and default routing
+  are unchanged. See [the standalone chat contract](titan_native/docs/S26-qwen2-chat.ru.md)
+  and [the measured comparison](docs/benchmarks/2026-12-15-engine-qwen2-chat.ru.md).
+
 ## [0.8.52] - 2026-12-15 (engine candidate, unreleased)
 
 - Integrate the checked literal Qwen2.5 Linux CPU input path
