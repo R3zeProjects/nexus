@@ -1,6 +1,18 @@
-# Nexus AI · Titan (`0.8.38`)
+# Nexus AI · Titan (`0.8.39`)
 
-> **Working branch, not a full release.** F04 S08-P2 adds opt-in storage
+> **Working branch, not a full release.** F04 S08-P3 adds an opt-in bridge
+> from a prepared plan to a cold archive. Protect both stores: neither
+> encrypts its contents. The bridge keeps no third persistent copy.
+> Separate grants cover each read and archive retention. One shared
+> policy revision must stay valid through return. Reading an earlier
+> receipt never repairs missing data. Tests cover process exits, not
+> physical power loss. This does not confirm delivery to other systems
+> or change the default memory path.
+> [Archive bridge API and checks](docs/TITAN-F04-BRIDGE.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S08-P2 adds opt-in storage
 > for transfer plans before delivery. Use a separate, protected local
 > directory. **Contents are not encrypted.** A small SQLite catalogue
 > holds metadata only. The original text stays in private files. Access
@@ -8,8 +20,6 @@
 > process exits before and after commit, not physical power loss.
 > A receipt confirms preparation only. No default writer has changed.
 > [Prepared store API and checks](docs/TITAN-F04-PREPARED.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S08-P1 adds opt-in
 > multipart transfer planning. The plan keeps original source positions,
