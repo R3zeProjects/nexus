@@ -226,6 +226,48 @@ void ordered_windows() {
     fail(matvec(open(matrix(0,{k,3},data),32768),"w",x),E::output_overflow);
 }
 
+constexpr V head_name="output.weight";
+
+std::shared_ptr<Source> head_source(U cols,U rows,const F& data) {
+    Writer w;
+    w.head();
+    w.text(head_name);
+    w.put(W{2}); w.put(cols); w.put(rows);
+    w.put(W{0}); w.put(U{0}); w.align();
+    for (float val:data) w.put(val);
+    return std::make_shared<Source>(std::move(w.raw));
+}
+
+void head_order() {
+    constexpr U rows=13;
+    std::stop_source stoppable;
+    for (U cols:{3U,17U,257U,1027U}) {
+        F x(cols,1),data(rows*cols);
+        for (U r=0;r<rows;++r) {
+            const auto start=r*cols;
+            data[start]=0x1p54F;
+            data[start+1]=1;
+            data[start+2]=-0x1p54F;
+            if (cols>3) data[start+cols-1]=(r%2 ? -1.F : 1.F)*(r<2 ? small : float(r)/4.F);
+        }
+        // Open on both sides of the four-row threshold and split rows at
+        // different columns. The stoppable call forces the old scalar path.
+        for (U cap:{U{4},4*cols*3-1,4*cols*4,4*cols*4+7,4*cols*rows}) {
+            auto s=open(head_source(cols,rows,data),cap);
+            const auto fast=matvec(s,head_name,x);
+            const auto slow=matvec(s,head_name,x,{},stoppable.get_token());
+            const auto alt=matvec(s,head_name,x,{cols>rows ? cols : rows,fused});
+            CHECK(fast && slow && alt && fast->size()==rows && slow->size()==rows && alt->size()==rows);
+            for (U r=0;r<rows;++r) {
+                const float expected=cols>3 ? data[(r+1)*cols-1] : 0.F;
+                CHECK(bits((*fast)[r])==bits(expected));
+                CHECK(bits((*fast)[r])==bits((*slow)[r]) && bits((*fast)[r])==bits((*alt)[r]));
+            }
+            CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=cap);
+        }
+    }
+}
+
 void run(int group) {
     switch (group) {
     case 1: exhaustive(1); break;
@@ -238,7 +280,7 @@ void run(int group) {
     case 8: bad_numbers(); break;
     case 9: recovery(); break;
     case 10: environment(); break;
-    case 11: swap(); ordered_windows(); break;
+    case 11: swap(); ordered_windows(); head_order(); break;
     default: CHECK(false);
     }
 }
