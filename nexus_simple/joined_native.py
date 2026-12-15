@@ -20,6 +20,7 @@ from .standalone import TitanError
 __all__ = ["JoinedNative", "JoinedNativeError", "JoinedNativeResult"]
 
 _S26_ENGINE = "6a25f2a6809f20261a377686a2b72dad4fc3807b"
+_S26_PARALLEL_ENGINE = "8175e0536a0b1937db8d7352c8e7cae49e9f0ceb"
 _S26_SOURCE = Path(__file__).with_name("_joined_s26") / "_engine_source.txt"
 _SHA256 = re.compile("[0-9a-f]{64}")
 _PROTOCOL = "titan-qwen2-chat/1"
@@ -36,7 +37,7 @@ def _bounded(value: int, maximum: int, name: str) -> None:
 
 
 def _client(engine_commit: str):
-    if engine_commit != _S26_ENGINE:
+    if engine_commit not in (_S26_ENGINE, _S26_PARALLEL_ENGINE):
         raise JoinedNativeError("native_s26_engine_unsupported")
     try:
         source = _S26_SOURCE.read_text(encoding="ascii")
@@ -124,6 +125,7 @@ class JoinedNative:
     Keep the local model in a trusted, stable directory. It is checked against
     the caller's SHA-256 and checked for changes, not downloaded or modified.
     The timeout covers model verification and the one-shot engine exchange.
+    Two projection workers require the accepted 0.8.57 kit and two eligible CPUs.
     """
 
     lock: PathArg
@@ -133,6 +135,7 @@ class JoinedNative:
     timeout_ms: int = 120000
     window_bytes: int = 1 << 20
     work_bytes: int = 128 << 20
+    projection_workers: int = 1
     _engine: JoinedEngine = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -141,6 +144,8 @@ class JoinedNative:
         _bounded(self.timeout_ms, _MAX_TIME, "timeout_ms")
         _bounded(self.window_bytes, 64 << 20, "window_bytes")
         _bounded(self.work_bytes, 1 << 30, "work_bytes")
+        if type(self.projection_workers) is not int or self.projection_workers not in (1, 2):
+            raise ValueError("projection_workers must be 1 or 2")
         object.__setattr__(self, "_engine", JoinedEngine(lock=self.lock, lock_sha256=self.lock_sha256))
 
     def generate(
@@ -151,7 +156,13 @@ class JoinedNative:
         if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
             raise JoinedNativeError("unsupported_platform")
         deadline = monotonic_ns() + self.timeout_ms * 1_000_000
-        client, engine_error = _client(self._engine.engine_commit)
+        engine_commit = self._engine.engine_commit
+        client, engine_error = _client(engine_commit)
+        parallel = {}
+        if self.projection_workers == 2:
+            if engine_commit != _S26_PARALLEL_ENGINE:
+                raise JoinedNativeError("native_s26_projection_unsupported")
+            parallel["projection_workers"] = 2
         with _verified_model(self.model, self.model_sha256, deadline) as model:
             try:
                 reply = client(
@@ -161,6 +172,7 @@ class JoinedNative:
                     window_bytes=self.window_bytes,
                     work_bytes=self.work_bytes,
                     timeout_ms=_time_left(deadline),
+                    **parallel,
                 ).chat(prompt, system=system, max_tokens=max_tokens)
             except engine_error as error:
                 raise JoinedNativeError(error.code) from None
