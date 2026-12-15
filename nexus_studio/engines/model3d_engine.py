@@ -341,6 +341,13 @@ def _export_obj(path: Path, verts: np.ndarray, faces: np.ndarray) -> None:
     path.write_text("# Exported by Nexus Code 3D Studio\n" + "\n".join(v_lines + f_lines), encoding="utf-8")
 
 
+def _require_export_pair(glb_path: Path, obj_path: Path) -> None:
+    """Не регистрировать сетку, если один из файлов не создан."""
+    for path in (glb_path, obj_path):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise FileNotFoundError(f"3D export missing or empty: {path.name}")
+
+
 def _make_mobius(n_u: int = 96, n_v: int = 8, radius: float = 1.0, halfwidth: float = 0.3):
     """Physics R&D v2: Welded Mobius strip mesh (Euler chi = 0, 1 boundary loop, orientation conflict = True)."""
     verts = []
@@ -582,6 +589,7 @@ class Model3DStudioEngine:
 
         obj_path = glb_path.with_suffix(".obj")
         _export_obj(obj_path, verts, faces)
+        _require_export_pair(glb_path, obj_path)
 
         asset = self.assets.register(
             kind="model3d",
@@ -1066,6 +1074,9 @@ class Model3DStudioEngine:
             lu = _compute_uvs(lv, ln, "box")
             p = self.assets.new_path("model3d", "glb", prefix=f"{name}")
             _export_glb(p, lv, lf, ln, _hex_to_rgb(entry["color"]), entry["metallic"], entry["roughness"], uvs=lu)
+            obj_path = p.with_suffix(".obj")
+            _export_obj(obj_path, lv, lf)
+            _require_export_pair(p, obj_path)
             lods[name] = self.assets.register(
                 "model3d", p, title=f"3D {name.upper()} ({len(lf)} tris)",
                 parent_ids=[asset_id],
