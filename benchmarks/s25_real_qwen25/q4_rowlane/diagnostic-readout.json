@@ -1,0 +1,69 @@
+{
+  "scope": "Descriptive resampling of all rejected CPU pairs. No confidence coverage, PASS, or inferred p95; whole pairs retained.",
+  "shapes": [
+    {
+      "tensor": "blk.0.attn_q.weight",
+      "paired_positive": 16,
+      "pairs": 16,
+      "median_paired_cpu_reduction": 0.4586692493142909,
+      "descriptive_bootstrap_percentiles_2_5_97_5": [
+        0.39526676730224575,
+        0.5870352156886721
+      ],
+      "thread_cpu_observed_max_ms": {
+        "a": 9.72912375,
+        "b": 6.32822475
+      },
+      "near_rank_p95_equals_observed_max_for_n_16": true,
+      "inferential_ci_and_p95": "NOT RUN: prereg A/A controls failed; diagnostic only"
+    },
+    {
+      "tensor": "blk.0.attn_k.weight",
+      "paired_positive": 12,
+      "pairs": 16,
+      "median_paired_cpu_reduction": 0.39164659976911875,
+      "descriptive_bootstrap_percentiles_2_5_97_5": [
+        0.022055997421151496,
+        0.5958439551855682
+      ],
+      "thread_cpu_observed_max_ms": {
+        "a": 1.42969025,
+        "b": 1.27774825
+      },
+      "near_rank_p95_equals_observed_max_for_n_16": true,
+      "inferential_ci_and_p95": "NOT RUN: prereg A/A controls failed; diagnostic only"
+    },
+    {
+      "tensor": "blk.0.ffn_gate.weight",
+      "paired_positive": 15,
+      "pairs": 16,
+      "median_paired_cpu_reduction": 0.3651314644474238,
+      "descriptive_bootstrap_percentiles_2_5_97_5": [
+        0.23473599992425953,
+        0.4932644381467568
+      ],
+      "thread_cpu_observed_max_ms": {
+        "a": 47.08533275,
+        "b": 53.03488375
+      },
+      "near_rank_p95_equals_observed_max_for_n_16": true,
+      "inferential_ci_and_p95": "NOT RUN: prereg A/A controls failed; diagnostic only"
+    },
+    {
+      "tensor": "blk.0.ffn_down.weight",
+      "paired_positive": 14,
+      "pairs": 16,
+      "median_paired_cpu_reduction": 0.40624503253524064,
+      "descriptive_bootstrap_percentiles_2_5_97_5": [
+        0.2601204447318979,
+        0.45942329722216757
+      ],
+      "thread_cpu_observed_max_ms": {
+        "a": 44.592263,
+        "b": 44.0251885
+      },
+      "near_rank_p95_equals_observed_max_for_n_16": true,
+      "inferential_ci_and_p95": "NOT RUN: prereg A/A controls failed; diagnostic only"
+    }
+  ]
+}
