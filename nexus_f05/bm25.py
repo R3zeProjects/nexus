@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from array import array
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from heapq import nsmallest
 from threading import Lock
 
 from .lexical import LexicalAnalyzer, LexicalLimit, LexicalProfile, _text, sentence_ranges
@@ -31,9 +33,13 @@ class BM25Index:
         *,
         max_bytes: int = 32 * 1024 * 1024,
         max_sentences: int = 100_000,
+        order: str = "stable",
     ) -> None:
         if type(analyzer) is not LexicalAnalyzer:
             raise TypeError("expected an S02 lexical analyzer")
+        if type(order) is not str or order not in ("stable", "compat"):
+            raise ValueError("choose stable or compat query order")
+        self._order = order
         self._analyzer = analyzer
         self._max_bytes = _integer(max_bytes)
         self._max_sentences = _integer(max_sentences)
@@ -114,3 +120,33 @@ class BM25Index:
                 raise
             self._total, self._used = total, used
             return len(spans)
+
+    def search(self, text: str, top_k: int = 3) -> list[BM25Hit]:
+        """Return at most 100 matches by score, then insertion order for exact ties."""
+        _text(text)
+        if _integer(top_k) > 100:
+            raise ValueError("top_k must be in 1..100")
+        with self._lock:
+            n = len(self._docs)
+            if not n:
+                return []
+            terms = set(self._analyzer.tokens(text))
+            # The legacy set order reproduces binary64 sums for the same hash seed.
+            keys = sorted(terms) if self._order == "stable" else terms
+            rows = [self._postings[t] for t in keys if t in self._postings]
+            if not rows:
+                return []
+            avg = max(1.0, self._total / n)
+            best = self._score(rows, n, avg, top_k)
+            return [replace(self._docs[i], score=score) for i, score in best]
+
+    def _score(self, rows, n, avg, top_k):
+        scores: dict[int, float] = {}
+        for posting in rows:
+            df = len(posting) // 2
+            idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
+            pairs = iter(posting)
+            for i, tf in zip(pairs, pairs):
+                norm = 1.2 * (0.25 + 0.75 * self._lengths[i] / avg)
+                scores[i] = scores.get(i, 0.0) + idf * tf * 2.2 / (tf + norm)
+        return nsmallest(top_k, scores.items(), key=lambda pair: (-pair[1], pair[0]))

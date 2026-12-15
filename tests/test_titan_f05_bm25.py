@@ -1,11 +1,14 @@
 """F05.S03: synthetic labels, standalone CPU ranking, and v0.7.4 differential checks."""
 
+import json
 import unittest
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, astuple
+from pathlib import Path
 from unittest.mock import patch
 
 from nexus_f05 import BM25Hit, BM25Index, CapacityError
 from nexus_f05.lexical import LexicalAnalyzer
+from nexus_simple import EvidenceIndex
 from nexus_simple.lexical_data import LEXICAL_RULES
 
 
@@ -30,7 +33,9 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(index.profile, self.analyzer.profile)
         self.assertEqual(index.add("ru/en", text), 2)
         self.assertEqual(index.used, charge)
-        self.assertEqual(index.docs, (BM25Hit("ru/en", 0, 8, "🍎 Лампа."), BM25Hit("ru/en", 10, 23, "Signal amber.")))
+        self.assertEqual(
+            index.docs, (BM25Hit("ru/en", 0, 8, "🍎 Лампа."), BM25Hit("ru/en", 10, 23, "Signal amber."))
+        )
         with self.assertRaises(ValueError):
             index.add("ru/en", "copy")
         with patch.object(LexicalAnalyzer, "tokens", side_effect=AssertionError):
@@ -47,11 +52,15 @@ class IndexTests(unittest.TestCase):
         index = BM25Index(self.analyzer)
         self.assertEqual(index.add("first", "green"), 1)
         before = index.docs, index.used
-        with patch.object(LexicalAnalyzer, "tokens", side_effect=[("green", "red"), MemoryError]):
-            with self.assertRaises(MemoryError):
-                index.add("new", "green red. fail.")
+        with (
+            patch.object(LexicalAnalyzer, "tokens", side_effect=[("green", "red"), MemoryError]),
+            self.assertRaises(MemoryError),
+        ):
+            index.add("new", "green red. fail.")
         self.assertEqual((index.docs, index.used), before)
         self.assertEqual(index.add("new", "blue"), 1)
+        self.assertEqual(index.search("red"), [])
+        self.assertEqual([h.source for h in index.search("green")], ["first"])
 
     def test_b04_bad_inputs(self):
         for bad in (-1, 0, True, 1.0, None, 2**63):
@@ -70,3 +79,46 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(index.used, 5)
         with self.assertRaises(ValueError):
             index.add("key", "no reuse")
+
+    def test_b05_labeled_offsets_and_ties(self):
+        path = Path(__file__).parent / "fixtures" / "titan_f05" / "bm25.json"
+        corpus = json.loads(path.read_text(encoding="utf-8"))
+        sources = dict(corpus["sources"])
+        legacy = EvidenceIndex()
+        index = BM25Index(self.analyzer)
+        for name, text in sources.items():
+            self.assertEqual(index.add(name, text), legacy.add(name, text))
+        for query, want in corpus["labels"].items():
+            hits = index.search(query, 100)
+            self.assertEqual(
+                [(h.source, h.start) for h in hits], [(f"turn_{tid}", start) for tid, start in want]
+            )
+            self.assertEqual(list(map(astuple, hits)), list(map(astuple, legacy.search(query, 100))))
+            for hit in hits:
+                self.assertEqual(sources[hit.source][hit.start : hit.end], hit.text)
+            self.assertEqual(index.search(query, 1), hits[:1])
+            self.assertEqual(index.search(query + " " + query), hits[:3])
+
+    def test_b06_orders_and_limits(self):
+        stable = BM25Index(self.analyzer)
+        compat = BM25Index(self.analyzer, order="compat")
+        legacy = EvidenceIndex()
+        text = "\n".join(f"amber {'blue ' * (i % 3)}jade brass salt fox {i}." for i in range(120))
+        for idx in (stable, compat, legacy):
+            idx.add("src", text)
+        words = "amber blue jade brass salt fox"
+        for q in (words, " ".join(reversed(words.split())), words + " " + words, ""):
+            for k in (1, 3, 100):
+                self.assertEqual(
+                    list(map(astuple, compat.search(q, k))), list(map(astuple, legacy.search(q, k)))
+                )
+                if q:
+                    self.assertEqual(stable.search(q, k), stable.search(words, k))
+        for bad in (0, -1, True, 1.0, 101):
+            with self.assertRaises((ValueError, TypeError)):
+                stable.search("amber", bad)
+        with self.assertRaises(ValueError):
+            BM25Index(self.analyzer, order="typo")
+        with self.assertRaises(TypeError):
+            stable.search(None)
+        self.assertEqual(BM25Index(self.analyzer).search("nothing"), [])
