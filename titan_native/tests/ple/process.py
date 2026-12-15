@@ -1,4 +1,4 @@
-"""Address arithmetic only. All synthetic payloads are deliberately interchangeable."""
+"""Address-only and selected-row public contracts on a tiny synthetic GGUF."""
 
 import json
 import struct
@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 MODE = "--qwen4-ple-index"
+READ = "--qwen4-ple-read"
 MULTIPLIERS = (2**64 - 17, 211, 37)
 
 
@@ -52,9 +53,9 @@ def fixture(*, pre=b"qwen4", sizes=(13,) * 16):
     return prefix + bytes(-len(prefix) % 32), 208 * 96
 
 
-def invoke(exe, model, args, code=0, reason=None):
-    p = subprocess.run([exe, MODE, model, *args], input=b"", capture_output=True, timeout=20, check=False)
-    require(p.returncode == code and not p.stderr, "exit status")
+def invoke(exe, model, args, code=0, reason=None, *, mode=MODE):
+    p = subprocess.run([exe, mode, model, *args], input=b"", capture_output=True, timeout=20, check=False)
+    require(p.returncode == code and not p.stderr, f"exit status {p.returncode}, expected {code}")
     require(p.stdout.endswith(b"\n") and p.stdout.count(b"\n") == 1 and b"PRIVATE" not in p.stdout, "frame")
     frame = json.loads(p.stdout)
     if code:
@@ -153,11 +154,133 @@ def reject(exe, model):
     require(invoke(exe, model, base)["rows"] == oracle([1]), "recovery")
 
 
+def payload():
+    """Generate Q5_1 blocks and a separate little-endian float32 oracle before packing."""
+    raw, decoded = bytearray(), bytearray()
+    scales = (
+        (0.5, -1.0),
+        (-1.75, 0.25),
+        (2**-24, -0.5),
+        (1.0, 1.0),
+        (0.25, 16.0),
+        (0.0, -2.5),
+        (-0.0, -0.0),
+        (65504.0, -2048.0),
+    )
+    for block in range(208 * 4):
+        step, offset = scales[(block + block // 4) % len(scales)]
+        codes = [(j * 19 + block * 13 + block // 17 + 3) % 32 for j in range(32)]
+        decoded.extend(struct.pack("<32f", *(step * code + offset for code in codes)))
+        high = sum((code >> 4) << j for j, code in enumerate(codes))
+        raw.extend(struct.pack("<eeI", step, offset, high))
+        raw.extend((codes[j] & 15) | ((codes[j + 16] & 15) << 4) for j in range(16))
+    return bytes(raw), bytes(decoded)
+
+
+def select(data, rows, width):
+    return b"".join(data[row * width : (row + 1) * width] for row in rows)
+
+
+def read_frame(exe, model, tokens, window=None, *, bits=False):
+    args = ["--id", str(tokens[-1])]
+    if tokens[:-1]:
+        args.extend(["--history", csv(tokens[:-1])])
+    if window is not None:
+        args.extend(["--window-bytes", str(window)])
+    if bits:
+        args.insert(0, "--bits")
+    frame = invoke(exe, model, args, mode=READ)
+    values = frame.pop("values_u32") if bits else []
+    size = 96 if window is None else window
+    blocks = min(4, size // 24)
+    require(
+        frame
+        == {
+            "event": "result",
+            "protocol": "titan-qwen4-ple-read/1",
+            "backend": "cpu",
+            "type": "q5_1",
+            "generation": False,
+            "heads": 16,
+            "width": 128,
+            "window_bytes": size,
+            "windows": 16 * ((4 + blocks - 1) // blocks),
+            "payload_bytes": 1536,
+            "peak_payload_bytes": 24 * blocks,
+            "live_payload_bytes": 0,
+            "rows": oracle(tokens)[-1],
+        },
+        "selected row contract",
+    )
+    return struct.pack("<2048I", *values) if bits else None
+
+
+def read(exe, model):
+    prefix, size = fixture()
+    raw, decoded = payload()
+    require(len(raw) == size and len(decoded) == 208 * 512, "payload dimensions")
+    model.write_bytes(prefix + raw)
+    for tokens in ((0,), (1, 4), (0, 1, 3), (4, 2, 1), (2, 2, 2)):
+        read_frame(exe, model, tokens)
+        expected = select(decoded, oracle(tokens)[-1], 512)
+        for window in (24, 47, 48, 72, 95, 96, 1 << 20, 1 << 26):
+            actual = read_frame(exe, model, tokens, window, bits=True)
+            require(actual == expected, "independent dequantization oracle")
+
+
+def errors(exe, model):
+    prefix, size = fixture()
+    raw, decoded = payload()
+    model.write_bytes(prefix + raw)
+    base = ["--id", "3"]
+    for args in (
+        [],
+        ["--id"],
+        ["--bits"],
+        ["--ids", "1"],
+        ["--id", "00"],
+        ["--id", "-1"],
+        ["--id", "0,1"],
+        ["--id", "4294967296"],
+        ["--id", ""],
+        [*base, *base],
+        [*base, "--bits", "--bits"],
+        [*base, "--history", "1,2,3"],
+        [*base, "--history", "1", "--history", "2"],
+        [*base, "--history", "0,"],
+        [*base, "--prefix-file-bytes", str(len(prefix) + size)],
+        [*base, "--window-bytes", "24", "--window-bytes", "48"],
+        *([*base, "--window-bytes", n] for n in ("0", "024", "-1", "67108865", "abcdef")),
+    ):
+        invoke(exe, model, args, 2, "invalid_arguments", mode=READ)
+    invoke(exe, model, [*base, "--window-bytes", "23"], 6, "window_too_small", mode=READ)
+    for args in (["--id", "5"], [*base, "--history", "5,2"]):
+        invoke(exe, model, args, 6, "invalid_id", mode=READ)
+    for data in (prefix, prefix + raw[:-1]):
+        model.write_bytes(data)
+        invoke(exe, model, base, 6, "truncated_gguf_weights", mode=READ)
+    rows = oracle([3])[-1]
+    expected = select(decoded, rows, 512)
+    # NaN in an unselected block cannot affect a read. Inf/NaN in the final
+    # selected block must produce a single rejection, not a partial vector.
+    changed = bytearray(raw)
+    unselected = next(i for i in range(208) if i not in rows)
+    struct.pack_into("<H", changed, unselected * 96, 0x7E01)
+    model.write_bytes(prefix + changed)
+    require(read_frame(exe, model, (3,), bits=True) == expected, "unselected rows ignored")
+    for d, m in ((0x7C00, 0), (0, 0xFE01)):
+        struct.pack_into("<HH", changed, rows[-1] * 96 + 72, d, m)
+        model.write_bytes(prefix + changed)
+        invoke(exe, model, [*base, "--bits"], 6, "nonfinite_weight", mode=READ)
+    model.write_bytes(prefix + raw)
+    require(read_frame(exe, model, (3,), bits=True) == expected, "read recovery")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
         group = sys.argv[2]
-        {"behavior": behavior, "header": header, "reject": reject}[group](
+        {"behavior": behavior, "header": header, "reject": reject, "read": read, "errors": errors}[group](
             binary, Path(tmp) / "PRIVATE модель.gguf"
         )
     print("PLE", group, "PASS")

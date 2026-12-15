@@ -1,9 +1,10 @@
 #include "titan/ple_service.hpp"
-#include "titan/ple.hpp"
+#include "titan/ple_read.hpp"
 #include "nexus_next/model_source.hpp"
 #include "nexus_next/wire.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <optional>
 
@@ -54,6 +55,43 @@ std::optional<Request> parse(int argc,char** argv) noexcept {
     if (!r.count) return {};
     if (r.history==1) r.tokens[1]=r.tokens[0];
     return r;
+}
+
+struct ReadRequest final {
+    Id token{};
+    std::array<Id,2> previous{};
+    std::size_t history{};
+    Count window{};
+    bool bits{};
+};
+std::optional<ReadRequest> parse_read(int argc,char** argv) noexcept {
+    if (argc<5 || argc>10 || View(argv[2]).empty()) return {};
+    ReadRequest r;
+    bool token=false;
+    for (int i=3;i<argc;++i) {
+        const View key(argv[i]);
+        if (key=="--bits" && !r.bits) {
+            r.bits=true;
+            continue;
+        }
+        if (++i==argc) return {};
+        const View value(argv[i]);
+        if (key=="--id" && !token) {
+            if (!decimal(value,r.token)) return {};
+            token=true;
+        } else if (key=="--history") {
+            if (!ids(value,r.previous,r.history)) return {};
+        } else if (key=="--window-bytes" && !r.window) {
+            if (!decimal(value,r.window) || !r.window || r.window>weights::v1::max_bytes) return {};
+        } else return {};
+    }
+    if (!token) return {};
+    if (!r.window) r.window=96;
+    return r;
+}
+
+void number(std::string& frame,View key,Count n) {
+    frame.append(",\"").append(key).append("\":").append(std::to_string(n));
 }
 
 // The original extent is used only to validate descriptors, never to extend readable bytes.
@@ -120,6 +158,52 @@ int once(std::streambuf& out,int argc,char** argv) {
         }
         frame.append("]}");
         if (const auto error=source.verify();error!=cc::Error::ok) return reject(out,cc::reason(error));
+        nx::wire::publish(out,frame);
+        return 0;
+    } catch (const std::bad_alloc&) {
+        return reject(out,"allocation_failed");
+    }
+}
+
+int read_once(std::streambuf& out,int argc,char** argv) {
+    const auto r=parse_read(argc,argv);
+    if (!r) {
+        nx::wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
+        return 2;
+    }
+    try {
+        namespace wt=titan::weights::v1;
+        auto store=wt::Store::open(argv[2],{r->window,1});
+        if (!store) return reject(out,wt::reason(store.error()));
+        const auto result=read(*store,r->token,std::span(r->previous).first(r->history));
+        if (!result) return reject(out,result.error());
+        const auto stats=store->stats();
+        if (stats.live || stats.slots || !stats.peak || stats.peak>r->window ||
+            result->payload_bytes!=16*96) return reject(out,"internal_error");
+        std::string frame{R"({"event":"result","protocol":"titan-qwen4-ple-read/1","generation":false,)"};
+        frame.append(R"("backend":"cpu","type":"q5_1","heads":16,"width":128)");
+        number(frame,"window_bytes",r->window);
+        number(frame,"windows",result->windows);
+        number(frame,"payload_bytes",result->payload_bytes);
+        number(frame,"peak_payload_bytes",stats.peak);
+        number(frame,"live_payload_bytes",stats.live);
+        frame.append(",\"rows\":[");
+        for (std::size_t i=0;i<result->rows.size();++i) {
+            if (i) frame.push_back(',');
+            frame.append(std::to_string(result->rows[i]));
+        }
+        frame.push_back(']');
+        if (r->bits) {
+            frame.append(",\"values_u32\":[");
+            for (std::size_t i=0;i<result->values.size();++i) {
+                if (i) frame.push_back(',');
+                frame.append(std::to_string(std::bit_cast<Id>(result->values[i])));
+            }
+            frame.push_back(']');
+        }
+        frame.push_back('}');
+        if (const auto ok=store->verify();!ok) return reject(out,wt::reason(ok.error()));
+        store->reset();
         nx::wire::publish(out,frame);
         return 0;
     } catch (const std::bad_alloc&) {
