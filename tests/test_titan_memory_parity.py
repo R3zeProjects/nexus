@@ -10,6 +10,7 @@ import pytest
 
 from scripts import _titan_cli_probe as probe
 from scripts import verify_titan_compact as compact
+from scripts import verify_titan_isa as isa
 from scripts import verify_titan_memory_cli as gate
 
 
@@ -122,7 +123,7 @@ def test_bad_prerequisite_returns_not_run_instead_of_pass(capsys, monkeypatch):
     assert report["result"] == "NOT RUN" and report["reason"] == "wheel_hash_mismatch"
 
 
-@pytest.mark.parametrize("checker", [gate, compact])
+@pytest.mark.parametrize("checker", [gate, compact, isa])
 def test_probe_resolves_same_sibling_without_import_path_mutation(checker, tmp_path, monkeypatch):
     (tmp_path / "_titan_cli_probe.py").write_text("raise AssertionError('not the sibling')")
     monkeypatch.chdir(tmp_path)
@@ -136,7 +137,7 @@ def test_probe_resolves_same_sibling_without_import_path_mutation(checker, tmp_p
     assert sorted(p.name for p in tmp_path.iterdir()) == ["_titan_cli_probe.py"]
 
 
-@pytest.mark.parametrize("checker", [gate, compact])
+@pytest.mark.parametrize("checker", [gate, compact, isa])
 @pytest.mark.parametrize("kind", ["missing", "directory", "symlink", "archive"])
 def test_probe_refuses_non_source_sibling(checker, kind, tmp_path, monkeypatch):
     scripts = tmp_path / "scripts"
