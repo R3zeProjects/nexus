@@ -1,4 +1,4 @@
-# Nexus AI · Titan (`0.8.44`)
+# Nexus AI · Titan (`0.8.48`)
 
 > **Working branch, not a full release.** S24 adds **QWEN2_RAW_IDS_CPU**
 > to the standalone Linux x86-64 worker. Specify
@@ -270,7 +270,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.44-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.48-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
