@@ -12,6 +12,10 @@
 > User and system text stay literal inside their roles; unsupported templates fail closed.
 > S25 literal generation and all default routing are unchanged.
 >
+> [Optional two-CPU gate/up scheduling](titan_native/docs/S26-gateup.ru.md)
+> is available for S26 chat. It keeps existing quantized kernels, checks,
+> and a shared weight window; no default path changes.
+>
 > S25 adds explicit literal UTF-8 generation for the supported dense Qwen2.5
 > profile on Linux x86-64 CPU. Use `nexus-titan --qwen2-decode-text` or
 > [the installed `Qwen2CPU` client](titan_native/docs/S25-python.ru.md) with
