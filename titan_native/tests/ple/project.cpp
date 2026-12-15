@@ -13,7 +13,7 @@ constexpr U table=160003584ULL*96, matrix=8192*1408, total=10240*1408;
 struct Model final : cc::SourceV1 {
     Bytes header;
     U bytes{},calls{},next{},stage{},fault{},cancel{},mutate{};
-    bool nan{};
+    bool nan{},rounding{};
     std::stop_source stop;
     explicit Model(V change={}) : header(ple_fixture::header(change,160003584-176,true).raw) {}
     U extent() const noexcept override {return header.size()+table+total+32;}
@@ -29,6 +29,10 @@ struct Model final : cc::SourceV1 {
         std::ranges::fill(out,B{0});
         if (pos<table) {
             if (pos%96 || out.size()!=96 || calls>16) return cc::Error::invalid_offset;
+            if (rounding) {
+                out[0]=B{1};out[1]=B{0x3c};out[8]=out[9]=B{9};
+                return cc::Error::ok;
+            }
             const B hi=pos/96%2?B{0x3c}:B{0x40}; // row constant: 1 or 2
             for (U j=0;j<96;j+=24) out[j+3]=hi;
         } else {
@@ -39,6 +43,13 @@ struct Model final : cc::SourceV1 {
             // The Store may split its logical window across physical reads mid-block.
             auto put=[&](U at,B b){if (at>=pos && at<next) out[at-pos]=b;};
             for (U at=pos/176*176;at<next;at+=176) {
+                if (rounding) {
+                    if (at%1408==0) {
+                        put(at,B{1});put(at+1,B{0x3c});put(at+4,B{63});
+                        put(at+48,B{1});put(at+49,B{2});
+                    }
+                    continue;
+                }
                 const U row=at/1408;
                 put(at+1,nan && at+176==total ? B{0x7c}:B{0x3c});
                 if (at/176%8==(row+(at<matrix?0U:3U))%8) {
@@ -108,10 +119,30 @@ void failures() {
     src=std::make_shared<Model>();store=attach(src,total);
     src->nan=true;refused(p::project(store,1),"nonfinite_weight");free_slots(store);
 }
+void arithmetic() {
+    using A=p::Arithmetic;
+    auto bad=std::make_shared<Model>();auto rejected=attach(bad);
+    refused(p::project(static_cast<A>(255),rejected,1),"invalid_ple_arithmetic");
+    refused(p::project(A::scalar074,rejected,1,{},p::projection_bytes-1),"weight_limit");
+    CHECK(!bad->calls);free_slots(rejected);
+    // x=(1025/1024)*9; w=(1025/1024)*63*[1,2]. Rounding each product
+    // before addition raises the nearest output by one binary32 ULP.
+    for (int i=0;i<3;++i) {
+        auto src=std::make_shared<Model>();src->rounding=true;auto store=attach(src);
+        const auto mode=i==2?A::scalar074:A::ordered64;
+        const auto out=i?p::project(mode,store,1):p::project(store,1);
+        CHECK(out && out->arithmetic==mode);
+        const float expected=i==2?1704.323974609375F:1704.3238525390625F;
+        CHECK(std::ranges::all_of(out->key,[=](float v){return v==expected;}));
+        CHECK(std::ranges::all_of(out->value,[=](float v){return v==expected;}));
+        CHECK(out->payload_bytes==src->bytes);free_slots(store);
+    }
+}
 void group(int id) {
     switch (id) {
-    case 1:values();break;case 2:admission();break;case 3:failures();break;default:CHECK(false);
+    case 1:values();break;case 2:admission();break;case 3:failures();break;
+    case 4:arithmetic();break;default:CHECK(false);
     }
 }
 } // namespace
-int main(int argc,char** argv) { return test::run(argc,argv,3,group); }
+int main(int argc,char** argv) { return test::run(argc,argv,4,group); }

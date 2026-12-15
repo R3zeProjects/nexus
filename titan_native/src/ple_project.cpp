@@ -11,6 +11,9 @@ constexpr Count width=2048,streams=4;
 static_assert(num::q5_k::values==256 && num::q5_k::bytes==176);
 static_assert(projection_bytes==14419456);
 
+double scalar074(double sum,float w,float x) noexcept {
+    return sum+static_cast<double>(w*x);
+}
 bool matches(const cc::Catalog& c,View name,Count rows) noexcept {
     const auto* tensor=c.tensor(name);
     return tensor && tensor->rank==2 && tensor->code==13 && tensor->extent[0]==width &&
@@ -39,7 +42,18 @@ bool profile(const cc::Catalog& c) noexcept {
 
 ProjectResult project(const weights::v1::Store& store,Id token,std::span<const Id> previous,
                       Count weight_bytes,std::stop_token stop) noexcept {
+    return project(Arithmetic::ordered64,store,token,previous,weight_bytes,stop);
+}
+
+ProjectResult project(Arithmetic arithmetic,const weights::v1::Store& store,Id token,
+                      std::span<const Id> previous,Count weight_bytes,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return std::unexpected("cancelled");
+    num::Options options;
+    switch (arithmetic) {
+    case Arithmetic::ordered64:options.reduce=num::ordered;break;
+    case Arithmetic::scalar074:options.reduce=scalar074;break;
+    default:return std::unexpected("invalid_ple_arithmetic");
+    }
     const auto* catalog=store.catalog();
     if (!catalog) return std::unexpected("store_closed");
     if (!profile(*catalog)) return std::unexpected("invalid_ple_projection");
@@ -47,13 +61,13 @@ ProjectResult project(const weights::v1::Store& store,Id token,std::span<const I
     if (store.capacity()<num::q5_k::bytes) return std::unexpected("window_too_small");
     const auto input=read(store,token,previous,stop);
     if (!input) return std::unexpected(input.error());
-    auto k=num::matvec(store,key,input->values,{},stop);
+    auto k=num::matvec(store,key,input->values,options,stop);
     if (!k) return std::unexpected(num::reason(k.error()));
-    auto v=num::matvec(store,value,input->values,{},stop);
+    auto v=num::matvec(store,value,input->values,options,stop);
     if (!v) return std::unexpected(num::reason(v.error()));
     if (k->size()!=streams*width || v->size()!=width || input->payload_bytes!=16*96)
         return std::unexpected("internal_error");
     if (const auto ok=store.verify(stop);!ok) return std::unexpected(weights::v1::reason(ok.error()));
-    return Projection{input->rows,std::move(*k),std::move(*v),projection_bytes};
+    return Projection{input->rows,std::move(*k),std::move(*v),projection_bytes,arithmetic};
 }
 } // namespace titan::ple::v1
