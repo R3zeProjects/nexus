@@ -16,6 +16,7 @@ std::string root;
 unsigned storage=8;
 unsigned unit(d::View name) {
     if (name=="mixed" || storage==8) return 34U;
+    if (storage==7) return 24U;
     return storage==6 ? 22U : storage==2 ? 18U : 20U;
 }
 
@@ -53,10 +54,11 @@ void content() {
             const auto want=[&](unsigned code) {
                 if (!mix) return code==storage ? 9U : 0U;
                 if (code==8) return 2U;
+                if (code==6 && storage==7) return 1U;
                 return code<=storage && storage!=8 ? 2U : 0U;
             };
-            for (auto type:{2U,3U,6U,8U}) CHECK(count(type)==want(type));
-            CHECK(count(0)+count(2)+count(3)+count(6)+count(8)==12);
+            for (auto type:{2U,3U,6U,7U,8U}) CHECK(count(type)==want(type));
+            CHECK(count(0)+count(2)+count(3)+count(6)+count(7)+count(8)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -95,7 +97,7 @@ void invalid() {
     auto broken=model("bad",unit("bad"));
     fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
     clear(broken);
-    if (storage==3) {
+    if (storage==3 || storage==7) {
         auto bias=model("bad-offset",unit("bad-offset"));
         fails(d::run(bias,prompt,3),E::numeric,"nonfinite_weight");
         clear(bias);
@@ -139,6 +141,7 @@ int main(int argc,char** argv) {
     if (mode=="q4") storage=2;
     if (mode=="q41") storage=3;
     if (mode=="q5") storage=6;
+    if (mode=="q51") storage=7;
     const int skip=storage==8 ? 1 : 2;
     return test::run(argc-skip,argv+skip,4,group);
 }

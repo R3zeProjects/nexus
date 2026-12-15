@@ -1,6 +1,15 @@
-# Nexus AI · Titan (`0.8.27`)
+# Nexus AI · Titan (`0.8.28`)
 
-> **Working branch, not a full release.** S15 adds Q5_0 matrix weights to the
+> **Working branch, not a full release.** S16 adds Q5_1 matrix weights to the
+> standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_MATRICES**:
+> dense llama/SPM, an explicitly installed worker, float activations and KV.
+> Q5_1 rows must be multiples of 32. Norms remain dense. Each block has
+> both a step and an offset. This is not Q5_K. No GPU or implicit fallback.
+> Quantized results can differ from the source F32 and other CPU paths.
+> To roll back, start S15 with supported weights. See
+> [S16](titan_native/docs/S16-contract.ru.md).
+>
+> S15 adds Q5_0 matrix weights to the
 > standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q8_0_MATRICES**:
 > same dense llama/SPM profile, explicit worker, float activations and KV.
 > Q5_0 row widths must be multiples of 32. Norms remain dense.
@@ -187,7 +196,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.27-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.28-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

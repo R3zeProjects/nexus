@@ -16,10 +16,10 @@ using F=num::Vector;
 // Independent test encoder for supported layouts sharing a low-nibble plane.
 template<W Format>
 struct Cases {
-    static_assert(Format==2 || Format==3 || Format==6);
+    static_assert(Format==2 || Format==3 || Format==6 || Format==7);
     static constexpr W code=Format;
-    static constexpr bool affine=code==3, five=code==6;
-    static constexpr unsigned width=five ? 22U : affine ? 20U : 18U;
+    static constexpr bool affine=code==3 || code==7, five=code==6 || code==7;
+    static constexpr unsigned width=18U+(five ? 4U : 0U)+(affine ? 2U : 0U);
     static constexpr int bias=five ? 16 : 8;
     static constexpr float first=affine ? 3.F : -float(bias);
 
@@ -108,7 +108,7 @@ struct Cases {
         fail(num::read_row(open(matrix(code,{32},Both(1).packed),width),"w",0),E::unsupported_layout);
         fail(num::matvec(open(matrix(code,{32,1,2},Both(2).packed),width),"w",F(32)),E::invalid_rank);
         fail(num::matvec(open(matrix(9,{32,1},Bytes(36)),36),"w",F(32)),E::unsupported_layout);
-        fail(num::matvec(open(matrix(7,{32,1},Bytes(24)),24),"w",F(32)),E::unsupported_layout);
+        fail(num::matvec(open(matrix(20,{32,1},Bytes(18)),18),"w",F(32)),E::unsupported_layout);
         CHECK(!s.stats().peak);
         CHECK(!wt::Store::attach(matrix(code,{31,1},Bytes(width))));
         CHECK(!wt::Store::attach(matrix(code,{33,1},Bytes(2*width))));

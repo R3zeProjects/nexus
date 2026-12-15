@@ -276,6 +276,12 @@ def test_q5_real_client(installed, tmp_path, profile, kind):
     _packed_real_client(installed, tmp_path, profile, kind, storage=6)
 
 
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q51_real_client(installed, tmp_path, profile, kind):
+    _packed_real_client(installed, tmp_path, profile, kind, storage=7)
+
+
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
@@ -293,7 +299,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
         result = session.generate("X", max_tokens=3)
         assert result.token_ids == (260,) * 3 and result.output == "AAA"
         assert result.kv_bytes == 1280 and result.workspace_bound_bytes == 6096
-        assert result.snapshot.peak_payload_bytes == {8: 8874, 2: 4698, 3: 5220, 6: 5742}[storage]
+        assert result.snapshot.peak_payload_bytes == {8: 8874, 2: 4698, 3: 5220, 6: 5742, 7: 6264}[storage]
         with pytest.raises(TitanRequestError) as refused:
             session.generate("A" * 256, max_tokens=3)
         assert refused.value.code == "context_exceeded"
@@ -339,6 +345,11 @@ def test_q41_schema_failures_are_explicit(installed, tmp_path, kind, reason):
     _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=3)
 
 
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES + (("bad-offset", "nonfinite_weight"),))
+def test_q51_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=7)
+
+
 @pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES)
 def test_q5_schema_failures_are_explicit(installed, tmp_path, kind, reason):
     _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=6)
@@ -363,6 +374,38 @@ def test_q5_schema_upper_plane_is_not_a_half(installed, tmp_path, truncate):
         with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
             raise AssertionError("truncated upper plane reached ready")
         assert refused.value.code == "truncated_gguf_weights"
+    path.write_bytes(data)
+    with TitanSession(worker=worker, sha256=pin, model=path) as session:
+        answer = session.generate("X", max_tokens=1)
+        assert len(answer.token_ids) == answer.generator_calls == 1
+    assert session.pid is None
+
+
+@pytest.mark.parametrize("truncate", (False, True))
+def test_q51_schema_offset_precedes_upper_plane(installed, tmp_path, truncate):
+    from nexus_simple.standalone import TitanProcessError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    worker, pin = installed
+    data = bytearray(fixture("quant", storage=7))
+    # The final block now has two half fields. A scale and a finite offset
+    # are followed by the plane, where the same bits are ordinary flags.
+    assert data[-24:-16] == b"\x00\x34\x80\xc3\x00\x00\x00\x80"
+    path = tmp_path / "Offset.gguf"
+    if truncate:
+        path.write_bytes(data[:-17])  # Only three of four upper-plane bytes.
+        reason = "truncated_gguf_weights"
+    else:
+        data[-22:-20] = b"\x00\x7c"
+        path.write_bytes(data)
+        reason = "nonfinite_weight"
+    with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+        raise AssertionError("invalid affine block reached ready")
+    assert refused.value.code == reason
+    data[-22:-20] = b"\x80\xc3"
+    data[-20:-18] = b"\x00\x7c"
     path.write_bytes(data)
     with TitanSession(worker=worker, sha256=pin, model=path) as session:
         answer = session.generate("X", max_tokens=1)

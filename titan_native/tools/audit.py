@@ -1,4 +1,4 @@
-"""S0–S15 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S16 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -232,6 +232,9 @@ def tree(root):
         "src/q4.cpp",
         "include/titan/q5.hpp",
         "src/q5.cpp",
+        "include/titan/q5_1.hpp",
+        "src/q5_1.cpp",
+        "src/q5_codes.hpp",
         "src/packed_layout.hpp",
         "tests/q4/block.cpp",
         "tests/q4/matrix.cpp",
@@ -240,6 +243,8 @@ def tree(root):
         "tests/q41/matrix.cpp",
         "tests/q5/block.cpp",
         "tests/q5/matrix.cpp",
+        "tests/q51/block.cpp",
+        "tests/q51/matrix.cpp",
         "tests/quant/block.cpp",
         "tests/quant/matrix.cpp",
         "tests/quant/decoder.cpp",
@@ -445,6 +450,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "q41_matrix",
                 "q5_block",
                 "q5_matrix",
+                "q51_block",
+                "q51_matrix",
                 "quant_block",
                 "quant_matrix",
                 "quant_decoder",
@@ -496,6 +503,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::numeric::v1::q4::decode(",
         "titan::numeric::v1::q4_1::decode(",
         "titan::numeric::v1::q5::decode(",
+        "titan::numeric::v1::q5_1::decode(",
         "titan::numeric::v1::q8::decode(",
         "titan::decoder::v1::detail::admit(",
         "titan::decoder::v1::run(",
@@ -598,7 +606,7 @@ def executions(root, xml):
     names |= {f"S10.A0{n}" for n in range(1, 6)}
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
-    for stage in ("S12", "S13", "S14", "S15"):
+    for stage in ("S12", "S13", "S14", "S15", "S16"):
         names |= {f"{stage}.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
         names |= {f"{stage}.C0{n}" for n in range(1, 5)}
         names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}

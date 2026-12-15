@@ -167,6 +167,7 @@ def main(*, code=8, encode=quantize, packed_sha=PACKED, dense_sha=EXPANDED, case
         2: ("Q4_0", "rollback_s12"),
         3: ("Q4_1", "rollback_s13"),
         6: ("Q5_0", "rollback_s14"),
+        7: ("Q5_1", "rollback_s15"),
     }[code]
     if not (__debug__ and sys.flags.isolated and sys.platform == "linux" and "PYTHONPATH" not in os.environ):
         raise RuntimeError("requires an isolated Linux python -I outside the checkout without PYTHONPATH")

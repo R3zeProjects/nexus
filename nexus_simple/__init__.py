@@ -117,7 +117,7 @@ if TYPE_CHECKING:
         LongQueryBackend,
     )
 
-__version__ = "0.8.27"
+__version__ = "0.8.28"
 
 __all__ = [
     "EngineError",
