@@ -100,6 +100,7 @@ class NativeConfig:
     dense_policy: str = "legacy"
     decode_policy: str = "legacy"
     experts_active: int = 0
+    experts_active_mid: int = 0
     ram_cap_mib: int = 0
     moe_promote_crf: float = 0.0
     hybrid_expert_window_mib: int = 0
@@ -130,14 +131,14 @@ class NativeConfig:
     ):
         """Ready-to-use Qwen4-35B-A3B preset (no weight re-quantization, <=3 GiB VRAM default)."""
         presets = {
-            "exact": (0, 2750),        # 8/8 routed experts, 10/10 exact quality
-            "balanced": (4, 2750),     # 4/8 routed experts, ~9.5/10 quality, <=3 GiB VRAM
-            "turbo": (3, 2750),        # 3/8 routed experts, ~8.5/10 quality, <=3 GiB VRAM
-            "performance": (4, 11000), # 4/8 routed experts, 11 GiB VRAM (23+ tok/s on 16 GB GPU)
+            "exact": (0, 0, 2750),        # 8/8 routed experts on all 41 layers, 10/10 exact quality
+            "balanced": (0, 4, 2750),     # 8/8 outer layers (0..3, 37..40) + 4/8 middle, ~9.5/10 RU/EN/math/code
+            "turbo": (0, 3, 2750),        # 8/8 outer layers + 3/8 middle, ~8.5/10 quality, <=3 GiB VRAM
+            "performance": (0, 4, 12200), # 8/8 outer + 4/8 middle, ~12 GiB VRAM (21-23+ tok/s on 16 GB GPU)
         }
         if preset not in presets:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
-        exp_active, default_vram = presets[preset]
+        exp_active, exp_active_mid, default_vram = presets[preset]
         gpu_budget = default_vram if vram_mib is None else int(vram_mib)
         merged = {
             "weight_only": "off",
@@ -154,6 +155,7 @@ class NativeConfig:
             "ram_reserve_mib": 1024,
             "ram_cap_mib": int(ram_cap_mib),
             "experts_active": exp_active,
+            "experts_active_mid": exp_active_mid,
             "context": int(context),
             "threads": int(threads),
             "threads_batch": int(threads),

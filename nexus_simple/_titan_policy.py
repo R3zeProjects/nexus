@@ -84,7 +84,7 @@ _BOUNDS = (
     (("answers_mib", "snapshots_mib"), 0, 4096, "invalid cache limit"),
     (("expert_window_mib",), 0, 1048576, "invalid expert view limit"),
     (("dense_window_mib",), 0, 1048576, "invalid dense view limit"),
-    (("experts_active",), 0, 256, "invalid active expert count"),
+    (("experts_active", "experts_active_mid"), 0, 256, "invalid active expert count"),
     (("ram_cap_mib",), 0, 1048576, "invalid RAM cap limit"),
     (("hybrid_expert_window_mib",), 0, 1048576, "invalid hybrid expert view limit"),
 )
@@ -280,6 +280,7 @@ _EXTRA = (
     ("repack", True),
     ("split_experts", False),
     ("experts_active", 0),
+    ("experts_active_mid", 0),
     ("ram_cap_mib", 0),
     ("moe_promote_crf", 0.0),
     ("hybrid_expert_window_mib", 0),

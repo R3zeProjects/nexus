@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.64] - 2026-12-15
+
+### Merged, Optimized & Verified (Unified Titan + Hero Branch Cleanup)
+- **Merged remaining upstream fixes & gates into `Titan`:** merged `codex/t-f15-lod-qa`
+  (3D LOD `.glb`/`.obj` export pair verification & QA tests) and `titan-a` (9 parity,
+  compatibility, ISA, migration, Studio wheel, and performance acceptance suites), with
+  cross-platform Windows test fixes (**301 passed, 0 failed** across 28 pytest suites +
+  **360/360** Windows Vulkan CTests + **825/825** WSL2 `titan_native` CTests).
+- **Layer-Aware Qwen4-35B-A3B Presets (`--experts-active-mid`):** upgraded `balanced`
+  (`K=8` on outer layers `0..3, 37..40` + `K=4` on middle layers `4..36`), `turbo`
+  (`K=8` outer + `K=3` middle), and `performance` (`K=8` outer + `K=4` middle, `12200 MiB`
+  VRAM), restoring spotless Russian/Math/C++ quality while reaching **`12.22 tok/s` (`exact`)**,
+  **`14.89 tok/s` (`balanced`)**, **`17.13 tok/s` (`turbo`)** at **`2.56 GiB VRAM`**, and
+  **`24.04 tok/s` (`performance`)** — verified live with `NexusMemory` unlimited context
+  (`BPCN` + SQLite cold retrieval + grounded 40.88 GB Qwen4 answer).
+- **Windows Non-ASCII MSVC Build Fix (`start.py`):** fixed `_windows_msvc_env()` to use
+  `vswhere -utf8` and `chcp 65001` so `python start.py build` works on Cyrillic Windows
+  Visual Studio paths.
+
 ## [0.8.63] - 2026-12-15 (Titan product release candidate, local)
 
 - Qwen4-35B-A3B (40.88 GB, zero weight re-quantization) engine & product optimizations:

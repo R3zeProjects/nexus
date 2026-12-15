@@ -57,22 +57,21 @@ def _windows_msvc_env() -> dict[str, str] | None:
     if not vswhere.is_file():
         return None
     try:
-        install = subprocess.check_output(
-            [str(vswhere), "-all", "-products", "*", "-latest", "-property", "installationPath"],
-            text=True,
+        raw_install = subprocess.check_output(
+            [str(vswhere), "-utf8", "-all", "-products", "*", "-latest", "-property", "installationPath"],
             timeout=10,
-        ).strip()
+        )
+        install = raw_install.decode("utf-8", errors="replace").strip()
     except (OSError, subprocess.SubprocessError):
         return None
     vcvars = Path(install) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
     if not install or not vcvars.is_file():
         return None
-    raw = subprocess.check_output(
-        f'cmd.exe /c "call "{vcvars}" >nul && set"',
-        text=True,
-        errors="replace",
+    raw_env = subprocess.check_output(
+        f'cmd.exe /c "chcp 65001 >nul && call "{vcvars}" >nul && set"',
         timeout=30,
     )
+    raw = raw_env.decode("utf-8", errors="replace")
     env = dict(os.environ)
     for line in raw.splitlines():
         if "=" in line:
@@ -305,6 +304,7 @@ def make_config(args):
         working_mib=args.working_mib, ram_reserve_mib=args.reserve_mib, expert_window_mib=args.expert_window_mib,
         split_experts=bool(getattr(args, "split_experts", False)),
         experts_active=int(getattr(args, "experts_active", 0) or 0),
+        experts_active_mid=int(getattr(args, "experts_active_mid", 0) or 0),
         ram_cap_mib=int(getattr(args, "ram_cap_mib", 0) or 0),
     )
 
@@ -469,7 +469,9 @@ def main():
         p.add_argument("--split-experts", action="store_true",
                        help="Keep dense Qwen4Exp trunk on GPU while streaming cold MoE experts from host")
         p.add_argument("--experts-active", type=int, default=0,
-                       help="Cap active routed experts per token (0 = model default, e.g. 4 for balanced, 3 for turbo)")
+                       help="Cap active routed experts on all layers (0 = model default)")
+        p.add_argument("--experts-active-mid", type=int, default=0,
+                       help="Cap active routed experts on middle layers 4..N-5 while keeping outer layers exact (e.g. 4 or 3)")
         p.add_argument("--ram-cap-mib", type=int, default=0,
                        help="Trim working set after turns when RSS exceeds this MiB cap (0 disables)")
         p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")

@@ -1,0 +1,582 @@
+{
+  "hero_0_7_5": {
+    "nexus_version": "0.7.5",
+    "executable": "C:\\hero-win-vulkan\\bin\\nexus-engine.exe",
+    "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+    "model_gib": 38.07,
+    "timestamp": "2026-12-15 21:59:48",
+    "results": [
+      {
+        "preset": "exact",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2691,
+        "warm_median_tps": 8.38,
+        "warm_max_tps": 10.39,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 2142.7,
+            "decode_tps": 3.55,
+            "working_mib_after": 7617.47,
+            "peak_worker_mib": 7617.47,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 64,
+            "ttft_ms": 5254.4,
+            "decode_tps": 7.41,
+            "working_mib_after": 14059.12,
+            "peak_worker_mib": 14059.13,
+            "output": "**Total distance: 300 km**\n\n**Steps:**\n1. First leg: 60 km/h × 3 h = **180 km**\n2. Second leg: 80 km/h × 1.5 h = **120 km**\n3. Total"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 3868.1,
+            "decode_tps": 8.38,
+            "working_mib_after": 16810.33,
+            "peak_worker_mib": 16810.33,
+            "output": "**KV-кэш** — это механизм запоминания вычисленных ключей (Keys) и значений (Values) из внимания (attention), чтобы не пересчитывать их заново на каждом шаге генерации. Это значительно ускоряет работу модели и снижает вычислительные затраты при ген"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 4158.6,
+            "decode_tps": 10.39,
+            "working_mib_after": 19008.03,
+            "peak_worker_mib": 19008.03,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "balanced",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2690,
+        "warm_median_tps": 12.15,
+        "warm_max_tps": 13.37,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 1318.4,
+            "decode_tps": 4.61,
+            "working_mib_after": 5907.06,
+            "peak_worker_mib": 5907.07,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 3282.8,
+            "decode_tps": 11.52,
+            "working_mib_after": 10881.04,
+            "peak_worker_mib": 10881.04,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 2233.9,
+            "decode_tps": 13.37,
+            "working_mib_after": 13576.5,
+            "peak_worker_mib": 13576.5,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели пришлось бы на каждом ша"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 2553.5,
+            "decode_tps": 12.15,
+            "working_mib_after": 15866.4,
+            "peak_worker_mib": 15866.41,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": {
+          "bpcn_active": true,
+          "facts_stored": 0,
+          "exact_bypass_path": "cold",
+          "exact_bypass_calls": 1,
+          "exact_bypass_output": "The user asks: \"What is my name?\" Reference facts include a chronological memory with turn_1: \"My name",
+          "context_mode": "vector",
+          "grounded_output": "Low-level thinking required — this requires combining two facts from the reference data.\n\nThe project codename is **Vulkan** and the VRAM budget is **2.52 GiB** (split-experts).",
+          "grounded_ok": false
+        }
+      },
+      {
+        "preset": "turbo",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2689,
+        "warm_median_tps": 11.72,
+        "warm_max_tps": 14.3,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 12,
+            "ttft_ms": 1138.6,
+            "decode_tps": 9.78,
+            "working_mib_after": 6263.77,
+            "peak_worker_mib": 6263.78,
+            "output": "Evaluating: Reasoning effort ~0.5 ("
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 64,
+            "ttft_ms": 3245.0,
+            "decode_tps": 11.72,
+            "working_mib_after": 10574.01,
+            "peak_worker_mib": 10574.02,
+            "output": "**Step 1:** Distance = Speed × Time\n\n- Leg 1: 60 × 3 = 180 km\n- Leg 2: 80 × 1.5 = 120 km\n\n**Step 2:** Total distance = 180 + 1"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 1845.6,
+            "decode_tps": 14.3,
+            "working_mib_after": 12688.09,
+            "peak_worker_mib": 12688.09,
+            "output": "**Что такое KV-кэш** — KV-кэш (key-value cache) — это способ быстро вычислять внимание в LLM, сохраняя ключи и значения для всех уже просуммированных токенов.\n\n**Зачем он нужен:** при генциации каждой новой токены не нужны"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 2470.0,
+            "decode_tps": 11.69,
+            "working_mib_after": 14673.16,
+            "peak_worker_mib": 14673.16,
+            "output": "```\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++)\n        if (n % i == 0) return false;\n    return true;\n}\n```\n\n**"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "performance",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 12098.7,
+        "gpu_all_mib": 12427.5,
+        "vram_delta_mib": 12484,
+        "warm_median_tps": 19.37,
+        "warm_max_tps": 19.69,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 906.9,
+            "decode_tps": 7.3,
+            "working_mib_after": 14082.41,
+            "peak_worker_mib": 14082.41,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 1738.9,
+            "decode_tps": 18.03,
+            "working_mib_after": 16735.31,
+            "peak_worker_mib": 16735.32,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 1431.0,
+            "decode_tps": 19.37,
+            "working_mib_after": 18481.46,
+            "peak_worker_mib": 18481.47,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели приходилось бы перес"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 1441.4,
+            "decode_tps": 19.69,
+            "working_mib_after": 19562.77,
+            "peak_worker_mib": 19562.77,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "balanced_trim",
+        "ram_cap_mib": 2800,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2724,
+        "warm_median_tps": 9.2,
+        "warm_max_tps": 9.52,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 1395.3,
+            "decode_tps": 1.01,
+            "working_mib_after": 2.02,
+            "peak_worker_mib": 5907.34,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 4169.2,
+            "decode_tps": 9.52,
+            "working_mib_after": 2.27,
+            "peak_worker_mib": 7841.88,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 3468.0,
+            "decode_tps": 9.2,
+            "working_mib_after": 2.27,
+            "peak_worker_mib": 7841.88,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели пришлось бы на каждом ша"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 4053.7,
+            "decode_tps": 9.15,
+            "working_mib_after": 2.28,
+            "peak_worker_mib": 8290.81,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": {
+          "bpcn_active": true,
+          "facts_stored": 0,
+          "exact_bypass_path": "cold",
+          "exact_bypass_calls": 1,
+          "exact_bypass_output": "The user asks: \"What is my name?\" Reference facts include a chronological memory with turn_1: \"My name",
+          "context_mode": "vector",
+          "grounded_output": "Low-level thinking required — this requires combining two facts from the reference data.\n\nThe project codename is **Vulkan** and the VRAM budget is **2.52 GiB** (split-experts).",
+          "grounded_ok": false
+        }
+      }
+    ]
+  },
+  "titan_0_8_64": {
+    "nexus_version": "0.8.64",
+    "executable": "C:\\titan-win-vulkan\\bin\\nexus-engine-titan.exe",
+    "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+    "model_gib": 38.07,
+    "timestamp": "2026-12-15 22:05:43",
+    "results": [
+      {
+        "preset": "exact",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2843,
+        "warm_median_tps": 12.05,
+        "warm_max_tps": 12.22,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 1806.6,
+            "decode_tps": 2.01,
+            "working_mib_after": 7617.11,
+            "peak_worker_mib": 7617.11,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 64,
+            "ttft_ms": 4185.7,
+            "decode_tps": 9.9,
+            "working_mib_after": 14024.76,
+            "peak_worker_mib": 14024.77,
+            "output": "**Total distance: 300 km**\n\n**Steps:**\n1. First leg: 60 km/h × 3 h = **180 km**\n2. Second leg: 80 km/h × 1.5 h = **120 km**\n3. Total"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 2957.7,
+            "decode_tps": 12.22,
+            "working_mib_after": 16768.3,
+            "peak_worker_mib": 16768.31,
+            "output": "**KV-кэш** — это механизм запоминания вычисленных ключей (Keys) и значений (Values) из внимания (attention), чтобы не пересчитывать их заново на каждом шаге генерации. Это значительно ускоряет работу модели и снижает вычислительные затраты при ген"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 3302.8,
+            "decode_tps": 12.05,
+            "working_mib_after": 18964.98,
+            "peak_worker_mib": 18964.98,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "balanced",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2685,
+        "warm_median_tps": 14.21,
+        "warm_max_tps": 14.89,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 1361.8,
+            "decode_tps": 2.65,
+            "working_mib_after": 5906.9,
+            "peak_worker_mib": 5906.91,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 2840.4,
+            "decode_tps": 12.8,
+            "working_mib_after": 10881.6,
+            "peak_worker_mib": 10881.6,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 2001.6,
+            "decode_tps": 14.89,
+            "working_mib_after": 13576.86,
+            "peak_worker_mib": 13576.87,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели пришлось бы на каждом ша"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 2303.6,
+            "decode_tps": 14.21,
+            "working_mib_after": 15887.77,
+            "peak_worker_mib": 15887.77,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": {
+          "bpcn_active": true,
+          "facts_stored": 0,
+          "context_mode": "vector",
+          "context_has_codename": true,
+          "grounded_output": "The project codename is Hyperion-7742, and the target VRAM budget is 2.52 GiB Vulkan split-experts.",
+          "grounded_ok": true
+        }
+      },
+      {
+        "preset": "turbo",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2679,
+        "warm_median_tps": 16.27,
+        "warm_max_tps": 17.13,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 12,
+            "ttft_ms": 1018.9,
+            "decode_tps": 11.72,
+            "working_mib_after": 6264.19,
+            "peak_worker_mib": 6264.2,
+            "output": "Evaluating: Reasoning effort ~0.5 ("
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 64,
+            "ttft_ms": 2422.1,
+            "decode_tps": 13.86,
+            "working_mib_after": 10576.19,
+            "peak_worker_mib": 10576.2,
+            "output": "**Step 1:** Distance = Speed × Time\n\n- Leg 1: 60 × 3 = 180 km\n- Leg 2: 80 × 1.5 = 120 km\n\n**Step 2:** Total distance = 180 + 1"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 1844.8,
+            "decode_tps": 16.27,
+            "working_mib_after": 12653.61,
+            "peak_worker_mib": 12653.62,
+            "output": "**Что такое KV-кэш** — KV-кэш (key-value cache) — это способ быстро вычислять внимание в LLM, сохраняя ключи и значения для всех уже просуммированных токенов.\n\n**Зачем он нужен:** при генциации каждой новой токены не нужны"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 2027.0,
+            "decode_tps": 17.13,
+            "working_mib_after": 14630.49,
+            "peak_worker_mib": 14630.49,
+            "output": "```\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++)\n        if (n % i == 0) return false;\n    return true;\n}\n```\n\n**"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "performance",
+        "ram_cap_mib": 0,
+        "backend": "Vulkan",
+        "gpu_model_mib": 12098.7,
+        "gpu_all_mib": 12427.5,
+        "vram_delta_mib": 12492,
+        "warm_median_tps": 23.17,
+        "warm_max_tps": 24.04,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 942.1,
+            "decode_tps": 8.38,
+            "working_mib_after": 14084.7,
+            "peak_worker_mib": 14084.71,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 1533.4,
+            "decode_tps": 21.29,
+            "working_mib_after": 16741.04,
+            "peak_worker_mib": 16741.04,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 1249.2,
+            "decode_tps": 23.17,
+            "working_mib_after": 18487.62,
+            "peak_worker_mib": 18487.62,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели приходилось бы перес"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 1259.6,
+            "decode_tps": 24.04,
+            "working_mib_after": 19567.14,
+            "peak_worker_mib": 19567.14,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": null
+      },
+      {
+        "preset": "balanced_trim",
+        "ram_cap_mib": 2800,
+        "backend": "Vulkan",
+        "gpu_model_mib": 2288.7,
+        "gpu_all_mib": 2617.5,
+        "vram_delta_mib": 2683,
+        "warm_median_tps": 10.62,
+        "warm_max_tps": 10.64,
+        "turns": [
+          {
+            "tag": "warmup",
+            "input_tokens": 26,
+            "generated_tokens": 2,
+            "ttft_ms": 1243.7,
+            "decode_tps": 0.95,
+            "working_mib_after": 2.07,
+            "peak_worker_mib": 5908.6,
+            "output": "OK."
+          },
+          {
+            "tag": "math",
+            "input_tokens": 62,
+            "generated_tokens": 59,
+            "ttft_ms": 3623.8,
+            "decode_tps": 10.58,
+            "working_mib_after": 2.29,
+            "peak_worker_mib": 7813.51,
+            "output": "**Step 1:** 60 × 3 = 180 km\n**Step 2:** 80 × 1.5 = 120 km\n**Step 3:** 180 + 120 = **300 km**"
+          },
+          {
+            "tag": "ru",
+            "input_tokens": 48,
+            "generated_tokens": 64,
+            "ttft_ms": 3174.6,
+            "decode_tps": 10.62,
+            "working_mib_after": 2.28,
+            "peak_worker_mib": 7813.51,
+            "output": "**KV-кэш** — это буфер в памяти, который хранит пары «ключ–значение» (key–value) из механизма внимания (self-attention), чтобы не вычислять их заново на каждом шаге генетического токена.\n\nБез него модели пришлось бы на каждом ша"
+          },
+          {
+            "tag": "code",
+            "input_tokens": 52,
+            "generated_tokens": 64,
+            "ttft_ms": 3880.8,
+            "decode_tps": 10.64,
+            "working_mib_after": 2.32,
+            "peak_worker_mib": 8276.34,
+            "output": "```cpp\nbool is_prime(int n) {\n    if (n <= 1) return false;\n    for (int i = 2; i * i <= n; i++) {\n        if (n % i == 0) return false;\n    }\n    return true;"
+          }
+        ],
+        "memory_e2e": {
+          "bpcn_active": true,
+          "facts_stored": 0,
+          "context_mode": "vector",
+          "context_has_codename": true,
+          "grounded_output": "The project codename is Hyperion-7742, and the target VRAM budget is 2.52 GiB Vulkan split-experts.",
+          "grounded_ok": true
+        }
+      }
+    ]
+  }
+}
