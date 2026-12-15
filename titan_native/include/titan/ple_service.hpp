@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include <streambuf>
 
 namespace titan::ple::v1 {
@@ -8,4 +9,6 @@ namespace titan::ple::v1 {
 [[nodiscard]] int read_once(std::streambuf& out,int argc,char** argv);
 /// One raw projected key and shared value. No generated text or state.
 [[nodiscard]] int project_once(std::streambuf& out,int argc,char** argv);
+/// One explicit 4x2048 little-endian float32 hidden state, with EOF immediately after it.
+[[nodiscard]] int gate_once(std::FILE*,std::streambuf& out,int argc,char** argv);
 } // namespace titan::ple::v1

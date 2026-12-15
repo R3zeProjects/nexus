@@ -1,6 +1,7 @@
 """Public PLE contracts on deterministic, synthetic GGUF inputs."""
 
 import json
+import math
 import struct
 import subprocess
 import sys
@@ -10,7 +11,9 @@ from pathlib import Path
 MODE = "--qwen4-ple-index"
 READ = "--qwen4-ple-read"
 PROJECT = "--qwen4-ple-project"
+GATE = "--qwen4-ple-gate"
 PROJECTION_BYTES = 14_419_456
+GATE_BYTES = PROJECTION_BYTES + 3 * 8192 * 4
 MULTIPLIERS = (2**64 - 17, 211, 37)
 
 
@@ -19,7 +22,7 @@ def require(ok, label):
         raise AssertionError(label)
 
 
-def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False):
+def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False, gate=False):
     def raw(fmt, *data):
         return struct.pack("<" + fmt, *data)
 
@@ -56,12 +59,18 @@ def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False):
         keys.append(entry(b"qwen4exp.hyper_connection.count", 4, raw("I", 4)))
         table += label(b"blk.1.ple_key.weight") + raw("IQQIQ", 2, 2048, 8192, 13, 208 * 96)
         table += label(b"blk.1.ple_value.weight") + raw("IQQIQ", 2, 2048, 2048, 13, 208 * 96 + 8192 * 1408)
-    prefix = b"GGUF" + raw("IQQ", 3, 3 if projection else 1, len(keys)) + b"".join(keys) + table
+    if gate:
+        keys.append(entry(b"qwen4exp.attention.layer_norm_rms_epsilon", 6, raw("f", 1.0e-6)))
+        for i, role in enumerate((b"key", b"query", b"conv")):
+            table += label(b"blk.1.ple_norm_" + role + b".weight")
+            table += raw("IQIQ", 1, 8192, 0, 208 * 96 + 10240 * 1408 + i * 32768)
+    count = 6 if gate else 3 if projection else 1
+    prefix = b"GGUF" + raw("IQQ", 3, count, len(keys)) + b"".join(keys) + table
     return prefix + bytes(-len(prefix) % 32), 208 * 96
 
 
-def invoke(exe, model, args, code=0, reason=None, *, mode=MODE):
-    p = subprocess.run([exe, mode, model, *args], input=b"", capture_output=True, timeout=20, check=False)
+def invoke(exe, model, args, code=0, reason=None, *, mode=MODE, stdin=b""):
+    p = subprocess.run([exe, mode, model, *args], input=stdin, capture_output=True, timeout=20, check=False)
     require(p.returncode == code and not p.stderr, f"exit status {p.returncode}, expected {code}")
     require(p.stdout.endswith(b"\n") and p.stdout.count(b"\n") == 1 and b"PRIVATE" not in p.stdout, "frame")
     frame = json.loads(p.stdout)
@@ -309,8 +318,8 @@ def q5k_pattern(seed):
     return bytes(packed), original
 
 
-def projection_data():
-    prefix, size = fixture(projection=True)
+def projection_data(*, gate=False):
+    prefix, size = fixture(projection=True, gate=gate)
     table, decoded = payload()
     patterns = [q5k_pattern(i) for i in range(29)]
     order = [(i * 37 + i // 31 + (7 if i >= 8192 else 0)) % len(patterns) for i in range(10240)]
@@ -433,6 +442,161 @@ def arithmetic(exe, model):
         invoke(exe, model, [*base, "scalar074", flag, limit], 6, why, mode=PROJECT)
 
 
+def norm_data():
+    values = [(i % 23 + 1) / 32 for i in range(8192)]
+    values.extend((i % 31 + 1) / 16 for i in range(8192))
+    values.extend(((17 * i + i // 43) % 191 - 95) / 64 for i in range(8192))
+    return struct.pack("<24576f", *values)
+
+
+def hidden_data(seed):
+    if not seed:
+        return struct.pack("<8192f", *([0.0] * 2048 + [1.0e-14] * 2048 + [-1.0e-14] * 2048 + [-1.0] * 2048))
+    return struct.pack(
+        "<8192f", *((((i + seed) * (31 + seed) + i // 43) % 277 - 138) / 64 for i in range(8192))
+    )
+
+
+def gate_oracle(projection, hidden, norms):
+    """Separate elementary formula, not a byte-exact libm reference."""
+
+    def f(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    def reduce_row(row):
+        total = 0.0
+        for val in row:
+            total += val
+        return total
+
+    eps = f(1.0e-6)
+
+    def norm(x, w):
+        mean = f(reduce_row(f(v * v) for v in x) / 2048)
+        scale = f(1.0 / f(math.sqrt(f(mean + eps))))
+        return [f(f(v * scale) * a) for v, a in zip(x, w, strict=True)]
+
+    projected = struct.unpack("<10240f", projection)
+    h = struct.unpack("<8192f", hidden)
+    weights = struct.unpack("<24576f", norms)
+    gates, gated, normalized = [], [], []
+    for i in range(0, 8192, 2048):
+        k = norm(projected[i : i + 2048], weights[i : i + 2048])
+        q = norm(h[i : i + 2048], weights[8192 + i : 10240 + i])
+        dot = f(reduce_row(f(a * b) for a, b in zip(k, q, strict=True)))
+        score = f(dot * f(1 / f(math.sqrt(2048))))
+        arg = ((score > 0) - (score < 0)) * f(math.sqrt(max(abs(score), eps)))
+        factor = f(1 / f(1 + f(math.exp(-arg))))
+        gates.append(factor)
+        stream = [f(value * factor) for value in projected[8192:]]
+        gated.extend(stream)
+        normalized.extend(norm(stream, weights[16384 + i : 18432 + i]))
+    return gates + gated + normalized
+
+
+def gate_frame(exe, model, tokens, hidden, window=None, *, bits=False, arithmetic=None):
+    args = ["--hidden-f32le", "--id", str(tokens[-1])]
+    if tokens[:-1]:
+        args.extend(["--history", csv(tokens[:-1])])
+    if window is not None:
+        args.extend(["--window-bytes", str(window), "--weight-bytes", str(GATE_BYTES)])
+    if bits:
+        args.insert(0, "--bits")
+    if arithmetic is not None:
+        args.extend(["--arithmetic", arithmetic])
+    frame = invoke(exe, model, args, mode=GATE, stdin=hidden)
+    if bits:
+        gates = struct.pack("<4I", *frame.pop("gates_u32"))
+        gated = struct.pack("<8192I", *frame.pop("gated_u32"))
+        normalized = struct.pack("<8192I", *frame.pop("normalized_u32"))
+    limit = (1 << 20) if window is None else window
+    require(
+        frame
+        == {
+            "event": "result",
+            "protocol": "titan-qwen4-ple-gate/1",
+            "backend": "cpu",
+            "hidden": "f32le",
+            "arithmetic": arithmetic or "ordered64",
+            "generation": False,
+            "streams": 4,
+            "width": 2048,
+            "weight_bytes": GATE_BYTES,
+            "window_bytes": limit,
+            "payload_bytes": GATE_BYTES,
+            "peak_payload_bytes": max(min(limit // 176, 8192 * 8) * 176, min(limit // 4, 8192) * 4),
+            "live_payload_bytes": 0,
+            "rows": oracle(tokens)[-1],
+        },
+        "gate frame",
+    )
+    return gates + gated + normalized if bits else None
+
+
+def gate(exe, model):
+    prefix, table, decoded, matrices, patterns, order = projection_data(gate=True)
+    norms = norm_data()
+    model.write_bytes(prefix + table + matrices + norms)
+    gate_frame(exe, model, (3,), hidden_data(0))
+    for i, (tokens, window, mode) in enumerate(
+        (((0,), 176, None), ((1, 4), 1407, "ordered64"), ((1, 4, 0), 1 << 20, "scalar074"))
+    ):
+        hidden = hidden_data(i)
+        actual = gate_frame(exe, model, tokens, hidden, window, bits=True, arithmetic=mode)
+        projection = projection_oracle(tokens, decoded, patterns, order, scalar=mode == "scalar074")
+        expected = gate_oracle(projection, hidden, norms)
+        if i == 0:
+            require(expected[0] == 0.5 and expected[1] > 0.5 > expected[2], "clamp and zero")
+        require(
+            all(
+                math.isclose(x, y, rel_tol=1.0e-6, abs_tol=1.0e-7)
+                for x, y in zip(expected, struct.unpack("<16388f", actual), strict=True)
+            ),
+            "independent gate formula",
+        )
+
+
+def gate_errors(exe, model):
+    prefix, table, _, matrices, _, _ = projection_data(gate=True)
+    norms = norm_data()
+    hidden = hidden_data(1)
+    model.write_bytes(prefix + table + matrices + norms)
+    args = ["--id", "3", "--hidden-f32le"]
+    for invalid in (
+        args[:2],
+        [*args, "--hidden-f32le"],
+        [*args, "--bits", "--bits"],
+        [*args, "--arithmetic", "auto"],
+        [*args, "--prefix-file-bytes", "1"],
+        [*args, "--hidden-f32le", "PRIVATE"],
+    ):
+        invoke(exe, model, invalid, 2, "invalid_arguments", mode=GATE, stdin=hidden)
+    for mode in (PROJECT, READ):
+        invoke(exe, model, args, 2, "invalid_arguments", mode=mode)
+    invoke(exe, model, ["--ids", "1", "--hidden-f32le"], 2, "invalid_arguments")
+    for value in (b"", hidden[:-1], hidden + b"\x00", hidden + b"\n"):
+        invoke(exe, model, args, 6, "invalid_ple_hidden", mode=GATE, stdin=value)
+    for value in (float("nan"), float("inf"), -float("inf")):
+        bad = hidden[:-4] + struct.pack("<f", value)
+        invoke(exe, model, args, 6, "nonfinite_input", mode=GATE, stdin=bad)
+    for flag, limit, why in (
+        ("--window-bytes", "175", "window_too_small"),
+        ("--weight-bytes", str(GATE_BYTES - 1), "weight_limit"),
+        ("--history", "5", "invalid_id"),
+    ):
+        invoke(exe, model, [*args, flag, limit], 6, why, mode=GATE, stdin=hidden)
+    for header in (
+        prefix.replace(b"ple_norm_key", b"ple_norm_bad"),
+        prefix.replace(struct.pack("<f", 1.0e-6), struct.pack("<f", 1.0e-4)),
+    ):
+        model.write_bytes(header + table + matrices + norms)
+        invoke(exe, model, args, 6, "invalid_ple_norm", mode=GATE, stdin=hidden)
+    model.write_bytes(prefix + table + matrices + norms[:-4] + struct.pack("<f", float("nan")))
+    invoke(exe, model, [*args, "--bits"], 6, "nonfinite_weight", mode=GATE, stdin=hidden)
+    model.write_bytes(prefix + table + matrices + norms)
+    gate_frame(exe, model, (3,), hidden, arithmetic="scalar074")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
@@ -446,5 +610,7 @@ if __name__ == "__main__":
             "project": project,
             "limits": limits,
             "arithmetic": arithmetic,
+            "gate": gate,
+            "gate_errors": gate_errors,
         }[group](binary, Path(tmp) / "PRIVATE модель.gguf")
     print("PLE", group, "PASS")

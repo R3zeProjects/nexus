@@ -31,7 +31,18 @@ FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
 PUBLIC += [
     ("ple", item)
-    for item in ("behavior", "header", "reject", "read", "errors", "project", "limits", "arithmetic")
+    for item in (
+        "behavior",
+        "header",
+        "reject",
+        "read",
+        "errors",
+        "project",
+        "limits",
+        "arithmetic",
+        "gate",
+        "gate_errors",
+    )
 ]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
