@@ -70,8 +70,16 @@ def local_path(value: str | Path) -> Path:
     return path
 
 
+def live_file(path: Path) -> os.stat_result:
+    """Stat only. Opening and closing a live SQLite file outside SQLite can drop POSIX locks."""
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_size >= 100)
+    return info
+
+
 def header(path: Path) -> tuple[int, int]:
-    require(stat.S_ISREG(path.lstat().st_mode))
+    """Only for the stationary offline v0.7.4 copy, never a live database."""
+    live_file(path)
     with path.open("rb") as stream:
         data = stream.read(100)
     require(len(data) == 100 and data[:16] == b"SQLite format 3\0")
@@ -103,10 +111,19 @@ def _transaction(path: Path, timeout: int, write: bool):
     with closing(conn):
         conn.execute("PRAGMA trusted_schema=OFF")
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA synchronous=FULL")
-        require(conn.execute("PRAGMA foreign_keys").fetchone() == (1,))
-        require(conn.execute("PRAGMA synchronous").fetchone() == (2,))
-        require(conn.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+        try:
+            conn.execute("PRAGMA synchronous=FULL")
+            require(conn.execute("PRAGMA foreign_keys").fetchone() == (1,))
+            require(conn.execute("PRAGMA synchronous").fetchone() == (2,))
+            require(conn.execute("PRAGMA journal_mode").fetchone() == ("delete",))
+        except sqlite3.DatabaseError as exc:
+            # sqlite_errorname was added in Python 3.11. Never reclassify BUSY, FULL or IOERR.
+            name = getattr(exc, "sqlite_errorname", "")
+            if name in {"SQLITE_NOTADB", "SQLITE_CORRUPT"} or str(exc) in {
+                "file is not a database", "database disk image is malformed",
+            }:
+                raise ArchiveFormatError("invalid SQLite archive") from None
+            raise
         if not write:
             conn.execute("PRAGMA query_only=ON")
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -130,7 +147,7 @@ def initialize(value, namespace, timeout_ms, limits: ArchiveLimits | None) -> Ha
             raise TypeError("limits must be ArchiveLimits")
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
     else:
-        require(header(path) == (APP, VERSION))
+        live_file(path)  # _metadata verifies application_id and user_version in the transaction
     with _transaction(path, timeout_ms, create) as db:
         if create:
             db.execute(f"PRAGMA application_id={APP}")
@@ -147,7 +164,7 @@ def initialize(value, namespace, timeout_ms, limits: ArchiveLimits | None) -> Ha
 
 @contextmanager
 def access(handle: Handle, *, write=False):
-    require(header(handle.path) == (APP, VERSION))
+    live_file(handle.path)
     with _transaction(handle.path, handle.timeout_ms, write) as db:
         store, limits = _metadata(db)
         if store != handle.store_id or limits != handle.limits:
