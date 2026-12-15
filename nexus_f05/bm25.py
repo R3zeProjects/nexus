@@ -170,3 +170,40 @@ class BM25Index:
             selected.difference_update(self._deleted)
             self._deleted = self._deleted | selected
             return len(selected)
+
+    def compact(self) -> int:
+        """Purge hidden sentences without retokenising; preserve survivors' original charges."""
+        with self._lock:
+            if not self._deleted:
+                return 0
+            docs = []
+            lengths = array(self._width)
+            sources = {}
+            used = 0
+            remap: list[int | None] = [None] * len(self._docs)
+            for source, (ids, charge) in self._sources.items():
+                if source in self._deleted:
+                    continue
+                start = len(docs)
+                for i in ids:
+                    remap[i] = len(docs)
+                    docs.append(self._docs[i])
+                    lengths.append(self._lengths[i])
+                sources[source] = range(start, len(docs)), charge
+                used += charge
+            postings = {}
+            for term, rows in self._postings.items():
+                kept = array(self._width)
+                pairs = iter(rows)
+                for i, tf in zip(pairs, pairs):
+                    if (new_id := remap[i]) is not None:
+                        kept.extend((new_id, tf))
+                if kept:
+                    postings[term] = kept
+            # Publish only after every replacement has been built successfully.
+            purged = len(self._docs) - len(docs)
+            self._total = sum(lengths)
+            self._docs, self._lengths, self._postings = docs, lengths, postings
+            self._sources, self._used = sources, used
+            self._deleted.clear()
+            return purged

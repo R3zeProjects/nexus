@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from array import array
 from dataclasses import FrozenInstanceError, astuple
 from pathlib import Path
 from unittest.mock import patch
@@ -159,3 +160,51 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(index.delete_sources(iter(["old"])), 1)
         self.assertEqual(index.search("photon"), [])
         self.assertEqual(index.docs, ())
+
+    def test_b09_compaction_preserves_source_budgets_and_ties(self):
+        survivor = "🍎 Signal amber.\n\nSignal amber."
+        charge = len(("t1" + survivor).encode())
+        index = BM25Index(self.analyzer, max_sentences=4)
+        index.add("t3", "Signal green.")
+        index.add("t1", survivor)
+        index.add("t2", "Signal amber.")
+        index.add("blank", "  ")
+        index.delete_sources(["t3", "blank"])
+        with self.assertRaises(CapacityError):
+            index.add("new", "test")
+        with patch.object(LexicalAnalyzer, "tokens", side_effect=AssertionError):
+            self.assertEqual(index.compact(), 1)
+        self.assertEqual(index.compact(), 0)
+        self.assertEqual(index.used, charge + len("t2Signal amber."))
+        rebuilt = BM25Index(self.analyzer)
+        for idx in (rebuilt, index):
+            if idx is rebuilt:
+                idx.add("t1", survivor)
+                idx.add("t2", "Signal amber.")
+            idx.add("t3", "Signal amber.")
+        self.assertEqual(index.search("green"), [])
+        self.assertEqual(index.search("signal", 100), rebuilt.search("signal", 100))
+        self.assertEqual([h.source for h in index.search("signal", 100)], ["t1", "t1", "t2", "t3"])
+        self.assertEqual(index.delete_sources(["t1", "t2", "t3"]), 3)
+        self.assertEqual(index.compact(), 4)
+        self.assertEqual((index.used, index.docs, index.search("amber")), (0, (), []))
+        self.assertEqual(index.add("blank", ""), 0)
+        self.assertEqual(index.delete_sources(["blank"]), 1)
+        self.assertEqual(index.compact(), 0)
+        self.assertEqual(index.used, 0)
+
+    def test_b10_failed_compaction_keeps_tombstones_and_live_rows(self):
+        index = BM25Index(self.analyzer)
+        index.add("old", "Photon amber.")
+        index.add("fresh", "Photon blue.")
+        index.delete_sources(["old"])
+        before = index.docs, index.used, index.search("photon")
+        with (
+            patch("nexus_f05.bm25.array", side_effect=[array("I"), MemoryError]),
+            self.assertRaises(MemoryError),
+        ):
+            index.compact()
+        self.assertEqual((index.docs, index.used, index.search("photon")), before)
+        self.assertEqual(index.search("amber"), [])
+        self.assertEqual(index.compact(), 1)
+        self.assertEqual(index.search("amber"), [])
