@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.49] - 2026-12-15 (Titan working candidate)
+
+- Fixed [verified frequency retunes](docs/TITAN-RETUNE-FREQUENCY.ru.md) expressed
+  with a bounded ordinal-run suffix. A trusted, permitted update now changes
+  the direct fact value and revision rather than appearing only in prompt
+  evidence. Other fact keys, ingestion order, storage and retrieval are unchanged.
+
 ## [0.8.47] - 2026-12-15 (Titan combined working candidate)
 
 - Added opt-in [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md)
