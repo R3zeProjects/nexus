@@ -1,4 +1,4 @@
-"""S0–S22 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S23 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -216,6 +216,18 @@ def tree(root):
         "src/catalog_layout.cpp",
         "app/catalog_service.cpp",
         "tests/catalog/unit.cpp",
+        "include/titan/dense.hpp",
+        "include/titan/dense_service.hpp",
+        "app/dense_service.cpp",
+        "src/dense_detail.hpp",
+        "src/dense_schema.cpp",
+        "src/dense_budget.cpp",
+        "src/dense_scan.cpp",
+        "src/weight_crc.hpp",
+        "tests/dense/fixture.hpp",
+        "tests/dense/schema.cpp",
+        "tests/dense/budget.cpp",
+        "tests/dense/scan.cpp",
         "include/titan/qwen2.hpp",
         "include/titan/qwen2_service.hpp",
         "app/qwen2_service.cpp",
@@ -500,6 +512,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "qwen2_lex",
                 "qwen2_index",
                 "qwen2_bpe",
+                "dense_schema",
+                "dense_budget",
+                "dense_scan",
                 "quant_block",
                 "quant_matrix",
                 "quant_decoder",
@@ -608,6 +623,10 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::live::v1::Channel::marker(",
         "nexus::next::v1::guard::Gate::poll(",
         "nexus::next::v1::timeout_ms(",
+        "titan::dense::v1::layout(",
+        "titan::dense::v1::bind(",
+        "titan::dense::v1::budget(",
+        "titan::dense::v1::evaluate(",
         "titan::qwen2::v1::once(",
         "titan::qwen2::v1::load(",
         "titan::qwen2::v1::boundaries(",
@@ -670,6 +689,9 @@ def executions(root, xml):
         names |= {f"{stage}.C0{n}" for n in range(1, 5)}
         names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}
     names |= {f"S22.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 7)}
+    names |= {f"S23.{group}0{n}" for group in ("A", "C") for n in range(1, 7)}
+    names |= {f"S23.B0{n}" for n in range(1, 5)}
+    names |= {"S23.process." + name for name in ("plan", "scan", "rejection", "isolation")}
     names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")

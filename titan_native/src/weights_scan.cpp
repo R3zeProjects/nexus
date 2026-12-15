@@ -1,20 +1,8 @@
 #include "titan/weights.hpp"
 #include <algorithm>
-#include <array>
+#include "weight_crc.hpp"
 
 namespace titan::weights::v1 {
-namespace {
-constexpr auto table = [] {
-    std::array<std::uint32_t,256> values{};
-    for (std::uint32_t i=0;i<values.size();++i) {
-        std::uint32_t r=i;
-        for (int j=0;j<8;++j) r = (r >> 1) ^ ((r & 1U) ? 0xedb88320U : 0U);
-        values[i]=r;
-    }
-    return values;
-}();
-} // namespace
-
 Result<Report> scan(const Store& store, Count chunk, std::stop_token stop) noexcept {
     const auto* catalog=store.catalog();
     if (!catalog) return std::unexpected(Failure{Error::store_closed});
@@ -31,7 +19,7 @@ Result<Report> scan(const Store& store, Count chunk, std::stop_token stop) noexc
             while (!bytes.empty()) {
                 if (stop.stop_requested()) return std::unexpected(Failure{Error::cancelled});
                 const auto part=bytes.first(std::min<std::size_t>(bytes.size(),64U<<10));
-                for (auto b:part) crc=(crc >> 8) ^ table[(crc ^ std::to_integer<unsigned>(b)) & 0xffU];
+                crc=detail::update(crc,part);
                 bytes=bytes.subspan(part.size());
             }
             // All ranges are disjoint and within one file. Windows consume >= 1 byte.

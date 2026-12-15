@@ -75,7 +75,8 @@ add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
-add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answers.cpp src/chat.cpp)
+add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answers.cpp src/chat.cpp
+            src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
 
@@ -88,7 +89,8 @@ target_link_libraries(titan_resident PUBLIC next_wire next_session next_admissio
 next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
-            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp)
+            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
+            app/dense_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
@@ -192,6 +194,26 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen2/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S22.process.${part} PROPERTIES LABELS S22 TIMEOUT 90)
+    endforeach()
+    foreach(unit IN ITEMS schema budget scan)
+        add_executable(test_dense_${unit} tests/dense/${unit}.cpp)
+        target_link_libraries(test_dense_${unit} PRIVATE titan_completion Threads::Threads)
+        next_target(test_dense_${unit})
+    endforeach()
+    foreach(id RANGE 1 6)
+        add_test(NAME S23.A0${id} COMMAND test_dense_schema ${id})
+        add_test(NAME S23.C0${id} COMMAND test_dense_scan ${id})
+        set_tests_properties(S23.A0${id} S23.C0${id} PROPERTIES LABELS S23 TIMEOUT 90)
+    endforeach()
+    foreach(id RANGE 1 4)
+        add_test(NAME S23.B0${id} COMMAND test_dense_budget ${id})
+        set_tests_properties(S23.B0${id} PROPERTIES LABELS S23 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS plan scan rejection isolation)
+        add_test(NAME S23.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/dense/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S23.process.${part} PROPERTIES LABELS S23 TIMEOUT 90)
     endforeach()
     add_executable(test_tokenizer tests/tokenizer/unit.cpp)
     target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)
