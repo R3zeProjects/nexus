@@ -1,14 +1,21 @@
-# Nexus AI · Titan (`0.8.36`)
+# Nexus AI · Titan (`0.8.37`)
 
-> **Working branch, not a full release.** F04 S07 adds opt-in dialogue
+> **Working branch, not a full release.** F04 S08-P1 adds opt-in
+> multipart transfer planning. The plan keeps original source positions,
+> checks returned text and links, and rejects missing or duplicate replies.
+> It does not write data, grant permission, or enable joint delivery.
+> The default memory path is unchanged.
+> [Transfer API and checks](docs/TITAN-F04-TRANSFER.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S07 adds opt-in dialogue
 > memory. Recent excerpts retain exact links to their originals, and
 > a source turn number is distinct from a local row ID. A document can
 > update the topic without adding a reply. English and Russian follow-up
 > cues are heuristics, not proof of understanding. This does not change
 > the default chat path or create facts or pinned instructions.
 > [Dialogue API and checks](docs/TITAN-F04-DIALOGUE.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S06 adds an opt-in
 > registry of active user instructions. Unpinning a rule leaves its
@@ -263,7 +270,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.36-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.37-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
