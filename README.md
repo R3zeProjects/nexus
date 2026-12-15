@@ -3,6 +3,10 @@
 > **Working branch, not a full release.** The [explicit Qwen4Exp PLE step](titan_native/docs/Qwen4Exp-ple-step.ru.md)
 > tests one CPU step with caller-supplied hidden values and history. It does not generate text.
 >
+> The [Qwen4Exp vocabulary profile](titan_native/docs/Qwen4Exp-vocab.ru.md)
+> adds two explicit tokenizer commands, `--qwen4-encode` and `--qwen4-render`.
+> They handle text IDs and bytes without loading tensor data or generating text.
+>
 > S26 adds [one explicit Qwen2.5 chat turn](titan_native/docs/S26-qwen2-chat.ru.md)
 > on the supported Linux CPU profile. Use `Qwen2CPU.chat()` or `nexus-titan --qwen2-chat`.
 > User and system text stay literal inside their roles; unsupported templates fail closed.
