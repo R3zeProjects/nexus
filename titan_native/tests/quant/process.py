@@ -1,4 +1,4 @@
-"""S12–S17: installed CLI, dense control, malformed matrices and a live cancellation."""
+"""S12–S18: installed CLI, dense control, malformed matrices and a live cancellation."""
 
 import fcntl
 import runpy
@@ -19,10 +19,10 @@ def behavior(exe, path, *, storage=8):
     path.write_bytes(fixture("dense", storage=storage))
     ref = ask(exe, path)
     check(ref["output"] == "AAA" and ref["token_ids"] == [260] * 3, ref)
-    scratch = 5968 + (4 * 6 * (256 - 32) if storage == 12 else 0)
+    scratch = 5968 + (4 * 6 * (256 - 32) if storage in (12, 14) else 0)
     check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == scratch, ref)
     for kind in ("quant", "mixed"):
-        if storage == 12:
+        if storage in (12, 14):
             peak = 256 * 34 if kind == "mixed" else 261 * 32 * 4
         else:
             peak = 261 * {2: 18, 3: 20, 6: 22, 7: 24, 8: 34}[storage]

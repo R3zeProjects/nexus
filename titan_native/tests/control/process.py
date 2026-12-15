@@ -72,7 +72,7 @@ def run(exe, args, data=b"", code=0):
 
 
 def arguments(exe):
-    require(run(exe, ["--version"]) == b"nexus-titan S17-dev\n", "version")
+    require(run(exe, ["--version"]) == b"nexus-titan S18-dev\n", "version")
     require(
         decode(run(exe, ["--capabilities"])) == {"event": "capabilities", **CAPS},
         "capabilities",

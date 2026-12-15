@@ -5,6 +5,7 @@
 #include "titan/q4_k.hpp"
 #include "titan/q5.hpp"
 #include "titan/q5_1.hpp"
+#include "titan/q6_k.hpp"
 #include "titan/q8.hpp"
 
 #include <type_traits>
@@ -13,6 +14,7 @@ namespace titan::numeric::v1::packed {
 using Block=q4::Block;
 inline constexpr Count values=q4::values; // logical values in one scratch block
 static_assert(std::is_same_v<Block,q4_k::Block> && values*q4_k::segments==q4_k::values);
+static_assert(std::is_same_v<Block,q6_k::Block> && values*q6_k::segments==q6_k::values);
 static_assert(std::is_same_v<Block,q8::Block> && values==q8::values);
 static_assert(std::is_same_v<Block,q4_1::Block> && values==q4_1::values);
 static_assert(std::is_same_v<Block,q5::Block> && values==q5::values);
@@ -59,6 +61,10 @@ inline constexpr Layout formats[]{
     {12,q4_k::bytes,q4_k::segments,valid_nibbles,
      [](Bytes b,Count segment,const Options& o,std::stop_token stop) noexcept {
          return q4_k::decode(b,segment,o.nibbles,stop);
+     }},
+    {14,q6_k::bytes,q6_k::segments,valid_nibbles,
+     [](Bytes b,Count segment,const Options& o,std::stop_token stop) noexcept {
+         return q6_k::decode(b,segment,o.nibbles,stop);
      }},
 };
 [[nodiscard]] constexpr const Layout* find(Word code) noexcept {

@@ -134,7 +134,8 @@ struct Cases {
     static void numbers() {
         for (U field=1;field<=(affine ? 3U : 1U);field+=2) {
             Both broken(4);
-            broken.packed[3*width+field]=B{0x7c};
+            constexpr U first_half=code==14 ? 208U : 0U;
+            broken.packed[3*width+first_half+field]=B{0x7c};
             auto late=open(matrix(code,{2*columns,2},broken.packed),2*width);
             const float inf=std::numeric_limits<float>::infinity();
             for (float v:{inf,-inf,std::numeric_limits<float>::quiet_NaN()}) {
