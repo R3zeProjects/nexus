@@ -1,4 +1,4 @@
-# Nexus AI · Engine (`0.8.56`)
+# Nexus AI · Engine (`0.8.57`)
 
 > **Working branch, not a full release.** The [explicit Qwen4Exp PLE step](titan_native/docs/Qwen4Exp-ple-step.ru.md)
 > tests one CPU step with caller-supplied hidden values and history. It does not generate text.
@@ -294,7 +294,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Engine-0.8.56-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Engine-0.8.57-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

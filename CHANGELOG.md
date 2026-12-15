@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.57] - 2026-12-15 (engine candidate, unreleased)
+
+- Add explicit [two-CPU gate/up scheduling](titan_native/docs/S26-gateup.ru.md)
+  for S26 Qwen2.5 chat. Keep ordered per-row math, one identity-checked
+  source, and the same aggregate window budget. Refuse insufficient
+  CPU affinity instead of silently selecting another path.
+- Verify identical logits, deterministic first error, cancellation and
+  resource release. Literal S25, Q4 row kernels and default selection
+  are unchanged.
+
 ## [0.8.56] - 2026-12-15 (engine candidate, unreleased)
 
 - Add the explicit `nexus-titan --qwen4-encode` and `--qwen4-render`
