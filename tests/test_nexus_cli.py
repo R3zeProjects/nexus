@@ -9,6 +9,17 @@ from nexus_simple import nexus_cli
 from nexus_simple.native_engine import NativeConfig, NexusSession
 
 
+def test_version_matches_product_metadata(capsys):
+    from scripts import release_check
+
+    project = release_check.version_from_pyproject(release_check.PYPROJECT.read_text(encoding="utf-8"))
+    assert project and release_check.check_versions()[0]
+    with pytest.raises(SystemExit) as exc:
+        nexus_cli.main(["--version"])
+    assert exc.value.code == 0
+    assert capsys.readouterr().out == f"nexus {project}\n"
+
+
 def _native(monkeypatch, tmp_path, *, experts=0, kernel="fused", output="ready", ready_overrides=None):
     engine = tmp_path / "test-engine"
     model = tmp_path / "unrelated-name.gguf"

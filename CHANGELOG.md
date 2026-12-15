@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.42] - engine candidate (unreleased)
+
+- Opt-in `Qwen2CPU` and S25 text CLI for the supported dense CPU profile.
+- Qwen4Exp PLE addresses, selected Q5_1 reads and raw Q5_K key/value projections.
+  Use `--arithmetic scalar074` to match the scalar 0.7.4 product rounding
+  on the tested sample. The default stays `ordered64`. No Qwen4Exp generation.
+- The standalone worker is installed separately. Its build identifier and
+  wire protocols are independent of the Python package version. Do not
+  install both Titan and engine `nexus_simple` wheels into the same environment.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)

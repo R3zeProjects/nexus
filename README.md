@@ -1,14 +1,28 @@
-# Nexus AI · Titan (`0.8.36`)
+# Nexus AI · engine (`0.8.42`)
 
-> **Working branch, not a full release.** S24 adds **QWEN2_RAW_IDS_CPU**
+> **Engine candidate, not a release.** `nexus --version` reports the Python
+> package version. Use a separate environment from Titan: both distributions
+> are named `nexus_simple`. The standalone Linux worker is installed separately;
+> verify its SHA-256, not just its independent `S24-dev` build string.
+>
+> S25 adds explicit [Qwen2CPU](titan_native/docs/S25-python.ru.md) and
+> [literal text generation](titan_native/docs/S25-contract.ru.md) on the S24
+> CPU profile. No automatic chat template, model download or fallback.
+> Qwen4Exp supports [PLE row indexing](titan_native/docs/Qwen4Exp-ple-index.ru.md)
+> and [selected Q5_1 reads](titan_native/docs/Qwen4Exp-ple-read.ru.md), plus
+> [raw Q5_K projections](titan_native/docs/Qwen4Exp-ple-project.ru.md)
+> with an explicit choice of arithmetic. This is not Qwen4Exp inference.
+> No speed or model quality claim.
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> S24 adds **QWEN2_RAW_IDS_CPU**
 > to the standalone Linux x86-64 worker. Specify
 > `--qwen2-decode-ids FILE --ids CSV --steps N` for raw greedy predictions on the supported dense Qwen2
 > profile. `--logits` includes the full final vocabulary score vector.
 > No templates, text generation service, automatic EOS stops, GPU or Qwen4.
 > No fallback or persistent state; use S23 and its supported commands to roll back.
 > [S24 contract](titan_native/docs/S24-contract.ru.md) · [Examples](titan_native/README.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S23 adds **QWEN2_BPE_LAYOUT_ONLY**
 > to the independent Linux x86-64 worker. Use `--qwen2-layout FILE --positions P`
@@ -270,7 +284,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.36-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/engine-0.8.42-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
