@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.48] - 2026-12-15 (engine candidate, unreleased)
+
+- Evaluate four independent rows in the ordered Llama F32 output projection on
+  Linux x86-64. The measured median improves for `--serve-v1`; cancellable
+  requests keep the established path. See
+  [E-PERF-LLAMA-HEAD](docs/benchmarks/2026-12-15-engine-llama-head.ru.md)
+  for exact-logit checks, scope and mixed latency tails.
+
 ## [0.8.44] - 2026-12-15 (engine candidate, unreleased)
 
 - Optimize ordered Llama CPU matrix-vector products for F32 and Q2_K through Q6_K
