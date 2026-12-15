@@ -1,6 +1,7 @@
 #include "titan/control.hpp"
 #include "titan/qwen2_service.hpp"
 #include "titan/dense_service.hpp"
+#include "titan/qcpu_service.hpp"
 #include "titan/catalog_service.hpp"
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
@@ -39,7 +40,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S23-dev");
+        api::wire::publish(out, "nexus-titan S24-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
@@ -124,6 +125,7 @@ int dispatch(int argc, char** argv) {
         } else if (argc!=3) return invalid(out);
         return titan::service::v1::serve(*std::cin.rdbuf(),out,argv[2],profile);
     }
+    if (operation=="--qwen2-decode-ids") return titan::qcpu::v1::once(out,argc,argv);
     if (operation=="--qwen2-layout") return titan::dense::v1::layout(out,argc,argv);
     if (operation=="--qwen2-encode" || operation=="--qwen2-render") {
         namespace q=titan::qwen2::v1;

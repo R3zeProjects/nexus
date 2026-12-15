@@ -76,7 +76,7 @@ target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
 add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answers.cpp src/chat.cpp
-            src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp)
+            src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp src/qcpu.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
 
@@ -90,7 +90,7 @@ next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
             app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
-            app/dense_service.cpp)
+            app/dense_service.cpp app/qcpu_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
@@ -214,6 +214,19 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/dense/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S23.process.${part} PROPERTIES LABELS S23 TIMEOUT 90)
+    endforeach()
+    add_executable(test_qcpu_raw tests/qcpu/raw.cpp)
+    target_link_libraries(test_qcpu_raw PRIVATE titan_completion Threads::Threads)
+    next_target(test_qcpu_raw)
+    foreach(id RANGE 1 7)
+        add_test(NAME S24.A0${id} COMMAND test_qcpu_raw ${id})
+        set_tests_properties(S24.A0${id} PROPERTIES LABELS S24 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS id raw reject isolate)
+        add_test(NAME S24.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S24.process.${part} PROPERTIES LABELS S24 TIMEOUT 90)
     endforeach()
     add_executable(test_tokenizer tests/tokenizer/unit.cpp)
     target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)

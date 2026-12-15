@@ -667,3 +667,15 @@ def test_qwen2_installed_layout_only(installed, scope):
         check=True,
     )
     assert not test.stderr and test.stdout == f"S23 {scope} PASS\n".encode()
+
+
+@pytest.mark.parametrize("scope", ["id", "raw", "reject", "isolate"])
+def test_qwen2_installed_raw_ids(installed, scope):
+    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qcpu/process.py"
+    test = subprocess.run(
+        [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
+        timeout=90,
+        capture_output=True,
+        check=True,
+    )
+    assert not test.stderr and test.stdout == f"S24 {scope} PASS\n".encode()

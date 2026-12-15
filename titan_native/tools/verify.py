@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S23 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S24 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ PUBLIC += [
     for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k", "q5k", "q3k", "q2k")
     for item in ("behavior", "rejection", "active")
 ]
+PUBLIC += [("qcpu", item) for item in ("id", "raw", "reject", "isolate")]
 PUBLIC += [("dense", item) for item in ("plan", "scan", "rejection", "isolation")]
 PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
@@ -148,6 +149,7 @@ def negative(source, build, work, env):
         "dense_schema",
         "dense_budget",
         "dense_scan",
+        "qcpu",
         "completion",
         "prepared",
         "session_frame",
@@ -399,7 +401,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "qwen2": "SYNTHETIC_BPE_LAYOUT_ONLY",
+        "qwen2": "SYNTHETIC_BPE_LAYOUT_RAW_IDS_CPU",
         "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_NAMED_CHAT",
     }
 
@@ -443,7 +445,7 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "QWEN2_BPE_LAYOUT_ONLY_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
+        "scope": "QWEN2_RAW_IDS_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
@@ -491,7 +493,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S23 QWEN2_BPE_LAYOUT_ONLY_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
+        "S24 QWEN2_RAW_IDS_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 

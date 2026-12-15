@@ -1,14 +1,22 @@
-# Nexus AI · Titan (`0.8.35`)
+# Nexus AI · Titan (`0.8.36`)
 
-> **Working branch, not a full release.** S23 adds **QWEN2_BPE_LAYOUT_ONLY**
+> **Working branch, not a full release.** S24 adds **QWEN2_RAW_IDS_CPU**
+> to the standalone Linux x86-64 worker. Specify
+> `--qwen2-decode-ids FILE --ids CSV --steps N` for raw greedy predictions on the supported dense Qwen2
+> profile. `--logits` includes the full final vocabulary score vector.
+> No templates, text generation service, automatic EOS stops, GPU or Qwen4.
+> No fallback or persistent state; use S23 and its supported commands to roll back.
+> [S24 contract](titan_native/docs/S24-contract.ru.md) · [Examples](titan_native/README.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> S23 adds **QWEN2_BPE_LAYOUT_ONLY**
 > to the independent Linux x86-64 worker. Use `--qwen2-layout FILE --positions P`
 > to validate a supported Qwen2 dense schema and estimate fp32 working bytes.
 > Add `--scan` to read each physical weight row and report diagnostic CRC32.
 > The scan neither decodes activations nor generates text. No Qwen fallback.
 > Use S22 and its supported commands to roll back. No persistent state.
 > [S23 contract](titan_native/docs/S23-contract.ru.md) · [Examples](titan_native/README.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S22 adds **QWEN2_BPE_ONLY**
 > to the independent Linux x86-64 worker. Use `--qwen2-encode FILE` or
@@ -262,7 +270,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.35-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.36-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
