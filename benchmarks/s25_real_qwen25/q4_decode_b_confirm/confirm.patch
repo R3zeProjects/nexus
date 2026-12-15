@@ -1,0 +1,513 @@
+diff --git a/titan_native/CMakeLists.txt b/titan_native/CMakeLists.txt
+index fccdaee..311eafa 100644
+--- a/titan_native/CMakeLists.txt
++++ b/titan_native/CMakeLists.txt
+@@ -81,6 +81,12 @@ add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answ
+             src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp src/qcpu.cpp)
+ target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
+ next_target(titan_completion)
++# Local bench only. Do not copy this confirmation into a release source tree.
++target_sources(titan_completion PRIVATE src/qcpu_q4_b_confirm.cpp)
++set_source_files_properties(src/qcpu_q4_b_confirm.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
++add_executable(nexus-s25-q4-b-unit src/qcpu_q4_b_unit.cpp)
++target_link_libraries(nexus-s25-q4-b-unit PRIVATE titan_completion)
++next_target(nexus-s25-q4-b-unit)
+
+ add_library(titan_watch STATIC src/watch.cpp)
+ target_link_libraries(titan_watch PUBLIC next_guard Threads::Threads)
+diff --git a/titan_native/src/qcpu.cpp b/titan_native/src/qcpu.cpp
+index 6ab23b7..33a55e5 100644
+--- a/titan_native/src/qcpu.cpp
++++ b/titan_native/src/qcpu.cpp
+@@ -1,8 +1,10 @@
+ #include "qcpu_detail.hpp"
++#include "qcpu_q4_b_confirm.hpp"
+ #include "titan/qwen2.hpp"
+
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <limits>
+ #include <new>
+
+@@ -58,6 +60,7 @@ struct Context final {
+     num::Options math;
+     std::stop_token stop;
+     detail::Observer* observer;
++    bool confirm_b;
+
+     View name(R role,Word layer) const {
+         const auto slot=model.slot(role,layer);
+@@ -68,6 +71,13 @@ struct Context final {
+         return take(num::read_row(store,name(role,layer),idx,math,stop));
+     }
+     Vector linear(R role,Word layer,Values x) const {
++        if (confirm_b && layer!=schema::global) {
++            const auto slot=model.slot(role,layer);
++            ensure(slot.has_value());
++            const auto& tensor=model.entries()[*slot];
++            if (tensor.code==2) return take(b_confirm::matvec(store,tensor.name,x,math,stop));
++            return take(num::matvec(store,tensor.name,x,math,stop));
++        }
+         return take(num::matvec(store,name(role,layer),x,math,stop));
+     }
+     Vector biased(R role,R bias,Word layer,Values x) const {
+@@ -241,7 +251,14 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
+         for (auto id:ids) ensure(id<plan->model->shape().axes.vocab,E::invalid_id);
+         poll(stop);
+         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
+-        const Context c{s,*plan->model,math,stop,observer};
++        const char* knob=std::getenv("NEXUS_QCPU_Q4_B_CONFIRM");
++        if (knob) {
++            ensure(View(knob)=="1" && o.method==Method::ordered,E::invalid_method);
++            ensure(std::ranges::any_of(plan->model->entries(),[](const auto& entry) {
++                return entry.layer!=schema::global && entry.code==2;
++            }),E::invalid_method);
++        }
++        const Context c{s,*plan->model,math,stop,observer,knob!=nullptr};
+         auto r=execute(c,ids,plan->budget,o.steps,eos);
+         if (auto verify=s.verify(stop);!verify) {
+             poll(stop);
+diff --git a/titan_native/src/qcpu_q4_b_confirm.cpp b/titan_native/src/qcpu_q4_b_confirm.cpp
+new file mode 100644
+index 0000000..a03a0fb
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_b_confirm.cpp
+@@ -0,0 +1,144 @@
++#include "qcpu_q4_b_confirm.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <limits>
++#include <new>
++
++namespace titan::qcpu::v1::b_confirm {
++namespace {
++using E=num::Error;
++using num::Count;
++using num::Word;
++using Bytes=std::span<const std::byte>;
++static_assert(sizeof(float)==4 && sizeof(double)==8 && std::numeric_limits<float>::is_iec559 &&
++              std::numeric_limits<double>::is_iec559);
++static_assert(num::max_values*num::max_values*q4::bytes<=std::numeric_limits<Count>::max());
++
++auto rejected(E code) noexcept {return std::unexpected(num::Failure{code});}
++
++// Restrict this trial to the pure built-in ordered function. Leave the indirect
++// callback identical in A/B/C so reducer codegen is not the independent variable.
++[[gnu::noipa]]
++bool accepts_ordered(num::ReductionV1 fn) noexcept {return fn==num::ordered;}
++
++num::Result<float> finite_half(Bytes raw) noexcept {
++    const Word h=std::to_integer<Word>(raw[0])|(std::to_integer<Word>(raw[1])<<8);
++    const Word sign=(h&0x8000U)<<16,exponent=(h>>10)&31U;
++    Word fraction=h&1023U;
++    if (exponent==31U) return rejected(E::nonfinite_weight);
++    Word biased=exponent+112U;
++    if (!exponent) {
++        if (!fraction) return std::bit_cast<float>(sign);
++        biased=113U;
++        while ((fraction&1024U)==0) {
++            fraction<<=1;
++            --biased;
++        }
++        fraction&=1023U;
++    }
++    return std::bit_cast<float>(sign|(biased<<23)|(fraction<<13));
++}
++
++} // namespace
++
++// Same raw scale/packed mapping and one FE check for each B block.
++[[gnu::noipa]]
++num::Result<q4::Block> decode(Bytes raw,q4::Method method,std::stop_token stop) noexcept {
++    if (stop.stop_requested()) return rejected(E::cancelled);
++    if (method!=q4::Method::paired && method!=q4::Method::linear) return rejected(E::invalid_limits);
++    if (raw.size()!=q4::bytes) return rejected(E::invalid_width);
++    if (!num::environment_ok()) return rejected(E::floating_environment);
++    const auto scale=finite_half(raw.first(2));
++    if (!scale) return std::unexpected(scale.error());
++
++    num::Result<q4::Block> result(std::in_place);
++    const auto pairs=raw.subspan(2);
++    if (method==q4::Method::paired) {
++        for (std::size_t j=0;j<q4::values/2;++j) {
++            const int pair=std::to_integer<int>(pairs[j]);
++            (*result)[j]=float((pair&15)-8)*(*scale);
++            (*result)[j+q4::values/2]=float((pair>>4)-8)*(*scale);
++        }
++    } else {
++        for (std::size_t i=0;i<q4::values;++i) {
++            const int pair=std::to_integer<int>(pairs[i%(q4::values/2)]);
++            const int code=i<q4::values/2 ? pair%16 : pair/16;
++            (*result)[i]=float(code-8)*(*scale);
++        }
++    }
++    return result;
++}
++
++namespace {
++using Decode=num::Result<q4::Block> (*)(Bytes,q4::Method,std::stop_token) noexcept;
++// Keep the callback shape of the B trial, but there is only one decoder.
++[[gnu::noipa]]
++Decode fixed_b() noexcept {return decode;}
++} // namespace
++
++num::Result<num::Vector> matvec(const num::wt::Store& store,num::View name,
++    std::span<const float> x,num::Options opt,std::stop_token stop) noexcept {
++    if (stop.stop_requested()) return rejected(E::cancelled);
++    if (!num::environment_ok()) return rejected(E::floating_environment);
++    const auto decoder=fixed_b();
++    if (!accepts_ordered(opt.reduce) || !opt.limit || opt.limit>num::max_values)
++        return rejected(E::invalid_limits);
++    const auto* catalog=store.catalog();
++    if (!catalog) return rejected(E::store_closed);
++    const auto* tensor=catalog->tensor(name);
++    if (!tensor) return rejected(E::unknown_tensor);
++    if (tensor->rank!=2) return rejected(E::invalid_rank);
++    if (tensor->code!=2) return rejected(E::unsupported_layout);
++    if (opt.nibbles!=q4::Method::paired && opt.nibbles!=q4::Method::linear)
++        return rejected(E::invalid_limits);
++    const Count columns=tensor->extent[0],rows=tensor->extent[1],chunk=store.capacity()/q4::bytes;
++    if (!chunk) return rejected(E::window_too_small);
++    if (!columns || !rows || columns>opt.limit || rows>opt.limit) return rejected(E::dimension_limit);
++    const Count units=columns/q4::values,length=rows*units;
++    if (columns!=x.size() || columns%q4::values || length*q4::bytes!=tensor->bytes)
++        return rejected(E::invalid_shape);
++    for (float val:x)
++        if ((std::bit_cast<Word>(val)&0x7f800000U)==0x7f800000U)
++            return rejected(E::nonfinite_input);
++
++    try {
++        num::Vector y(rows);
++        Count column=0,out=0;
++        double sum=0;
++        for (Count at=0;at<length;) {
++            const Count n=std::min(length-at,chunk);
++            const auto window=store.read(name,{at*q4::bytes,n*q4::bytes},stop);
++            if (!window) {
++                if (window.error().code==num::wt::Error::cancelled) return rejected(E::cancelled);
++                return std::unexpected(num::Failure{E::storage,window.error()});
++            }
++            const auto payload=window->bytes();
++            for (Count i=0;i<n;++i) {
++                if (!(i%1024) && stop.stop_requested()) return rejected(E::cancelled);
++                const auto block=decoder(payload.subspan(i*q4::bytes,q4::bytes),opt.nibbles,stop);
++                if (!block) return std::unexpected(block.error());
++                for (float value:*block) {
++                    // Same exact binary64 ordered callback and per-column checks as before.
++                    sum=opt.reduce(sum,value,x[column]);
++                    if (!std::isfinite(sum)) return rejected(E::nonfinite_accumulator);
++                    if (++column==columns) {
++                        if (std::abs(sum)>std::numeric_limits<float>::max()) return rejected(E::output_overflow);
++                        y[out++]=static_cast<float>(sum);
++                        sum=0;
++                        column=0;
++                    }
++                }
++            }
++            at+=n;
++        }
++        if (stop.stop_requested()) return rejected(E::cancelled);
++        return y;
++    } catch (const std::bad_alloc&) {
++        return rejected(E::allocation_failed);
++    } catch (...) {
++        return rejected(E::internal_error);
++    }
++}
++} // namespace titan::qcpu::v1::b_confirm
+diff --git a/titan_native/src/qcpu_q4_b_confirm.hpp b/titan_native/src/qcpu_q4_b_confirm.hpp
+new file mode 100644
+index 0000000..98a2b37
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_b_confirm.hpp
+@@ -0,0 +1,12 @@
++#pragma once
++
++// Private B-only confirmation, not a public S25 entry point.
++#include "titan/q4.hpp"
++
++namespace titan::qcpu::v1::b_confirm {
++namespace num=titan::numeric::v1;
++namespace q4=num::q4;
++[[nodiscard]] num::Result<q4::Block> decode(std::span<const std::byte>,q4::Method,std::stop_token) noexcept;
++[[nodiscard]] num::Result<num::Vector> matvec(const num::wt::Store&,num::View,
++    std::span<const float>,num::Options={},std::stop_token={}) noexcept;
++} // namespace titan::qcpu::v1::b_confirm
+diff --git a/titan_native/src/qcpu_q4_b_unit.cpp b/titan_native/src/qcpu_q4_b_unit.cpp
+new file mode 100644
+index 0000000..7eae990
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_b_unit.cpp
+@@ -0,0 +1,269 @@
++#include "qcpu_q4_b_confirm.hpp"
++#include "../tests/q4/matrix_cases.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <cfenv>
++#include <cinttypes>
++#include <cstdio>
++#include <limits>
++#include <memory_resource>
++#include <utility>
++#include <xmmintrin.h>
++
++namespace {
++namespace b_only=titan::qcpu::v1::b_confirm;
++namespace num=titan::numeric::v1;
++namespace q4=num::q4;
++namespace cc=titan::catalog::v1;
++namespace wt=titan::weights::v1;
++using E=num::Error;
++using F=num::Vector;
++using num::Count;
++using num::Word;
++using TestPattern=q4test::Pattern<2>::Both;
++Count words(std::span<const float> a,std::span<const float> b) {
++    CHECK(a.size()==b.size());
++    for (Count i=0;i<a.size();++i)
++        CHECK(std::bit_cast<Word>(a[i])==std::bit_cast<Word>(b[i]));
++    return a.size();
++}
++void same_failure(const num::Result<F>& a,const num::Result<F>& b,E code) {
++    CHECK(!a && !b && a.error().code==code && b.error().code==code);
++    CHECK(a.error().storage.code==b.error().storage.code &&
++          a.error().storage.cause==b.error().storage.cause &&
++          a.error().storage.offset==b.error().storage.offset);
++}
++void free(const wt::Store& s) {
++    CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=s.capacity());
++}
++F input_for(Count cols) {
++    F in(cols);
++    for (Count i=0;i<cols;++i) {
++        const auto sign=int((171*i+31)%2053)-1026;
++        in[i]=float(sign)*0x1p-11F;
++    }
++    return in;
++}
++
++Count scale_parity(Count& nonfinite) {
++    Count same=0;
++    for (const auto method:{q4::Method::paired,q4::Method::linear}) {
++        for (Word h=0;h<65536U;++h) {
++            std::array<std::byte,q4::bytes> data{};
++            data[0]=std::byte(h&255U);
++            data[1]=std::byte(h>>8);
++            for (Word i=2;i<q4::bytes;++i) data[i]=std::byte((i*71U+h)%256U);
++            const auto checked=q4::decode(data,method);
++            const auto tested=b_only::decode(data,method,{});
++            if (!checked) {
++                CHECK(!tested && checked.error().code==E::nonfinite_weight &&
++                      tested.error().code==E::nonfinite_weight);
++                ++nonfinite;
++            } else {
++                CHECK(tested);
++                same+=words(*checked,*tested);
++            }
++        }
++    }
++    return same;
++}
++
++enum class Change { down, ftz, daz, cancel_and_down, fault_and_down };
++struct Action final {
++    Change which;
++    std::stop_source* stop;
++    bool fired=false;
++    void change() noexcept {
++        fired=true;
++        switch (which) {
++        case Change::ftz: _mm_setcsr(_mm_getcsr()|0x8000U); break;
++        case Change::daz: _mm_setcsr(_mm_getcsr()|0x0040U); break;
++        case Change::cancel_and_down:
++            stop->request_stop();
++            [[fallthrough]];
++        case Change::down:
++        case Change::fault_and_down:
++            CHECK(std::fesetround(FE_DOWNWARD)==0);
++            break;
++        }
++    }
++};
++class ResetFE final {
++    std::fenv_t saved_{};
++    unsigned mxcsr_=_mm_getcsr();
++public:
++    ResetFE() {CHECK(std::fegetenv(&saved_)==0 && num::environment_ok());}
++    ~ResetFE() {CHECK(std::fesetenv(&saved_)==0); _mm_setcsr(mxcsr_);}
++};
++
++enum class Hook { read, after_verify, allocate, deallocate };
++struct Scenario final { Hook hook; Change change; std::size_t at; E code; };
++class Source final : public cc::SourceV1 {
++    sample::Bytes bytes_;
++    std::size_t reads_{};
++    mutable bool after_=false;
++public:
++    const Scenario config;
++    Action& fx;
++    bool armed=false;
++    Source(sample::Bytes bytes,Scenario s,Action& effect)
++        : bytes_(std::move(bytes)),config(s),fx(effect) {}
++    Count extent() const noexcept override {return bytes_.size();}
++    cc::Error verify() const noexcept override {
++        if (armed && after_) {
++            after_=false;
++            fx.change();
++        }
++        return cc::Error::ok;
++    }
++    cc::Error read(Count start, std::span<std::byte> out) noexcept override {
++        if (armed && ++reads_==config.at) {
++            if (config.hook==Hook::after_verify) after_=true;
++            if (config.hook==Hook::read) {
++                fx.change();
++                if (config.change==Change::fault_and_down) return cc::Error::short_read;
++            }
++        }
++        return cc::Memory(bytes_).read(start,out);
++    }
++};
++class Resource final : public std::pmr::memory_resource {
++    const Scenario config_;
++    Action& fx_;
++    std::size_t allocated_{},released_{};
++    void* do_allocate(std::size_t n,std::size_t a) override {
++        auto* p=std::pmr::new_delete_resource()->allocate(n,a);
++        if (config_.hook==Hook::allocate && ++allocated_==config_.at) fx_.change();
++        return p;
++    }
++    void do_deallocate(void* p,std::size_t n,std::size_t a) override {
++        std::pmr::new_delete_resource()->deallocate(p,n,a);
++        if (config_.hook==Hook::deallocate && ++released_==config_.at) fx_.change();
++    }
++    bool do_is_equal(const std::pmr::memory_resource& r) const noexcept override {return this==&r;}
++public:
++    Resource(Scenario s,Action& effect) : config_(s),fx_(effect) {}
++};
++
++sample::Bytes fixture() {
++    sample::Writer w;
++    w.head();
++    w.text("w");
++    w.put(Word{2}); w.put(Count{64}); w.put(Count{2}); w.put(Word{2}); w.put(Count{0});
++    w.align();
++    const auto packed=TestPattern(4).packed;
++    w.raw.insert(w.raw.end(),packed.begin(),packed.end());
++    return std::move(w.raw);
++}
++num::Result<F> callback_case(Scenario config,bool candidate) {
++    const ResetFE reset;
++    std::stop_source stop;
++    Action action{config.change,&stop};
++    auto source=std::make_shared<Source>(fixture(),config,action);
++    auto resource=std::make_shared<Resource>(config,action);
++    auto s=wt::Store::attach(source,{18,1,{},resource});
++    CHECK(s);
++    source->armed=true;
++    const auto x=input_for(64);
++    auto r=candidate ? b_only::matvec(*s,"w",x,{},stop.get_token())
++                : num::matvec(*s,"w",x,{},stop.get_token());
++    CHECK(action.fired && !r && r.error().code==config.code && !num::environment_ok());
++    free(*s);
++    return r;
++}
++
++void synthetic() {
++    Count nonfinite=0;
++    const Count half_words=scale_parity(nonfinite);
++    Count exact=0;
++    for (Count cols:{32U,96U,224U,320U}) {
++        constexpr Count rows=11;
++        const Count blocks=rows*cols/q4::values;
++        const TestPattern data(blocks);
++        auto x=input_for(cols);
++        x[0]=-0.F;
++        x[1]=std::numeric_limits<float>::denorm_min();
++        x[2]=0x1p90F;
++        const auto q=sample::matrix(2,{cols,rows},data.packed);
++        for (Count cap:{18U,19U,35U,37U,53U,127U,8192U,1048576U}) {
++            auto s=sample::open(q,cap);
++            for (auto nibble:{q4::Method::paired,q4::Method::linear}) {
++                num::Options o{};
++                o.nibbles=nibble;
++                const auto ref=num::matvec(s,"w",x,o);
++                CHECK(ref);
++                const auto result=b_only::matvec(s,"w",x,o);
++                CHECK(result);
++                exact+=words(*ref,*result);
++                free(s);
++                CHECK(s.stats().peak==std::min(blocks,cap/q4::bytes)*q4::bytes);
++            }
++        }
++    }
++    constexpr std::array callbacks{
++        Scenario{Hook::read,Change::down,2,E::floating_environment},
++        Scenario{Hook::read,Change::ftz,2,E::floating_environment},
++        Scenario{Hook::after_verify,Change::daz,2,E::floating_environment},
++        Scenario{Hook::allocate,Change::ftz,2,E::floating_environment},
++        Scenario{Hook::deallocate,Change::down,1,E::floating_environment},
++        Scenario{Hook::read,Change::cancel_and_down,2,E::cancelled},
++        Scenario{Hook::allocate,Change::cancel_and_down,2,E::cancelled},
++        Scenario{Hook::deallocate,Change::cancel_and_down,4,E::cancelled},
++        Scenario{Hook::read,Change::fault_and_down,2,E::storage},
++    };
++    for (Scenario sc:callbacks) {
++        const auto stock=callback_case(sc,false);
++        same_failure(stock,callback_case(sc,true),sc.code);
++    }
++    {
++        auto s=sample::open(sample::matrix(2,{64,2},TestPattern(4).packed),18);
++        auto small=sample::open(sample::matrix(2,{64,2},TestPattern(4).packed),17);
++        auto x=input_for(64);
++        const auto both=[&](const wt::Store& store,num::View name,std::span<const float> in,E err,
++                            num::Options opt={},std::stop_token stop={}) {
++            same_failure(num::matvec(store,name,in,opt,stop),b_only::matvec(store,name,in,opt,stop),err);
++        };
++        both(wt::Store{},"w",x,E::store_closed);
++        both(s,"absent",x,E::unknown_tensor);
++        both(s,"w",std::span<const float>(x).first(63),E::invalid_shape);
++        both(s,"w",x,E::dimension_limit,{63});
++        both(s,"w",x,E::invalid_limits,{0});
++        both(s,"w",x,E::invalid_limits,{num::max_values,nullptr});
++        both(s,"w",x,E::invalid_limits,{num::max_values,num::ordered,{},static_cast<q4::Method>(99)});
++        both(small,"w",x,E::window_too_small);
++        x.back()=std::bit_cast<float>(Word{0x7f800001});
++        both(s,"w",x,E::nonfinite_input);
++        TestPattern invalid(4);
++        invalid.packed[3*q4::bytes+1]=std::byte{0x7c};
++        x=input_for(64);
++        both(sample::open(sample::matrix(2,{64,2},invalid.packed),18),"w",x,E::nonfinite_weight);
++        auto big=F(64);
++        big[0]=std::numeric_limits<float>::max();
++        both(s,"w",big,E::output_overflow);
++        std::stop_source stopped;
++        stopped.request_stop();
++        both(s,"w",x,E::cancelled,{},stopped.get_token());
++        {
++            const ResetFE reset;
++            CHECK(std::fesetround(FE_UPWARD)==0);
++            both(s,"w",x,E::floating_environment);
++            CHECK(std::fegetround()==FE_UPWARD);
++        }
++        {
++            const auto held=s.read("w",{0,1});
++            CHECK(held);
++            both(s,"w",x,E::storage);
++            CHECK(s.stats().live==1 && s.stats().slots==1);
++        }
++        free(s);
++    }
++    std::printf("{\"event\":\"synthetic\",\"scale_words_compared\":%" PRIu64
++        ",\"nonfinite_scale_refusals\":%" PRIu64 ",\"matvec_words_compared\":%" PRIu64
++        ",\"callback_scenarios\":%zu,\"other_error_checks\":14}\n",
++        half_words,nonfinite,exact,callbacks.size());
++}
++
++} // namespace
++
++int main() {synthetic();}

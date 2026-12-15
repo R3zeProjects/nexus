@@ -1,0 +1,36 @@
+{
+  "task": "E-S25-Q4-DECODE-B-CONFIRM",
+  "base": "8d91cfe5ae001eb1a056d6689ddced5e439f6baf",
+  "frozen_before_e2e": true,
+  "candidate": "One separate B-only qcpu decoder for block matrices GGUF code 2; retain FE check per block, stock indirect ordered binary64 accumulation, existing Store and quotas, raw and text stdout unchanged",
+  "cases": ["ascii", "unicode_ru", "arithmetic"],
+  "cpu": 4,
+  "pairs_per_case": 8,
+  "pair_order": "Four stock/B and four B/stock, shuffled deterministically before measurement",
+  "order_seed": 521742,
+  "hero_public_repeats_per_case": 3,
+  "quiet": {
+    "two_stock_before_and_after": true,
+    "metric_relative_guard": 0.12,
+    "minimum_cpu_wall_fraction": 0.90,
+    "max_attempts_per_case": 2,
+    "seconds_pause_between_attempts": 20,
+    "rule": "Each stock/stock pair and pre/post medians must differ by at most 12% of the smaller value, separately for wall and CPU. Every timed native worker must have CPU/wall >= 0.90. If a quiet gate fails, retain the whole rejected block and retry at most once; use the first qualifying block, never select individual pairs."
+  },
+  "primary": {
+    "median_wall_reduction_min": 0.10,
+    "median_cpu_reduction_min": 0.10,
+    "median_reduction_definition": "1 - median(B)/median(stock)",
+    "paired_effect_definition": "1 - B/stock",
+    "bootstrap_draws": 50000,
+    "bootstrap_seed": 772914,
+    "bootstrap_family_alpha": 0.05,
+    "bootstrap_endpoints": 6,
+    "paired_lower_rule": "the paired one-sided Bonferroni bootstrap lower bound and the conservative exact one-sided paired-median order-statistic bound (minimum of eight) must be positive in every workload/metric; resample intact pairs with the same indices for both metrics",
+    "rss_pair_max_ratio": 1.05,
+    "resource_rule": "Same weight/work/window quotas, peak/live payload, and no new retained buffer. Peak worker RSS can increase by at most 5% in any admitted pair.",
+    "correctness_rule": "Exact full binary32 logit frame on native raw ids, exact text stdout/IDs/bytes, same flags and refusals; public Hero 0.7.4 and separate raw driver retain matching IDs/bytes. No timing cases admitted after correctness failure."
+  },
+  "p95": "NOT RUN: eight observations per workload do not give a meaningful one-shot p95",
+  "release": "No push, version change, default switch or reinterpretation of the earlier ABC gate"
+}
