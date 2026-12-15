@@ -188,6 +188,8 @@ def test_unconfigured_native_still_uses_only_legacy(monkeypatch, extra):
     "flags,reason",
     [
         (["--joined-json"], "--joined-lock requires"),
+        (["--joined-projection-workers", "1"], "--joined-lock requires"),
+        (["--joined-projection-workers", "2"], "--joined-lock requires"),
         (FLAGS[:2], "--joined-lock requires"),
         (FLAGS + ["--engine", "some-binary"], "legacy-only"),
         (FLAGS + ["--window-mib", "1536"], "legacy-only"),
@@ -202,8 +204,19 @@ def test_bad_flags_are_rejected_before_selected_or_legacy_launch(monkeypatch, ca
     assert not out.out and reason in out.err
 
 
+def test_cli_rejects_bad_projection_workers_before_either_route(monkeypatch, capsys):
+    monkeypatch.setattr(nexus_cli, "_cmd_native_chat", fail)
+    monkeypatch.setattr(nexus_cli, "_cmd_native_joined", fail)
+    with pytest.raises(SystemExit) as exc:
+        nexus_cli.main(COMMAND + FLAGS + ["--joined-projection-workers", "3"])
+    assert exc.value.code == 2
+    out = capsys.readouterr()
+    assert not out.out and "invalid choice" in out.err
+
+
 @pytest.mark.parametrize("worker_result", ["AA", " ", None])
-def test_joined_cli_only_emits_a_complete_answer(monkeypatch, capsys, worker_result):
+@pytest.mark.parametrize("workers", [None, 1, 2])
+def test_joined_cli_only_emits_a_complete_answer(monkeypatch, capsys, worker_result, workers):
     seen = []
 
     class Client:
@@ -221,13 +234,15 @@ def test_joined_cli_only_emits_a_complete_answer(monkeypatch, capsys, worker_res
 
     monkeypatch.setattr(joined_native, "JoinedNative", Client)
     monkeypatch.setattr(nexus_cli, "_cmd_native_chat", fail)
+    extra = [] if workers is None else ["--joined-projection-workers", str(workers)]
     code = nexus_cli.main(COMMAND + FLAGS + [
         "--max-tokens", "2", "--joined-system", "Guide", "--joined-window-mib", "2",
-        "--joined-timeout-ms", "50", "--joined-json",
+        "--joined-timeout-ms", "50", "--joined-json", *extra,
     ])
+    expected_kwargs = {} if workers is None else {"projection_workers": workers}
     assert seen == [
         dict(lock=Path("source/join-lock.json"), lock_sha256="c" * 64, model="model.gguf",
-             model_sha256="d" * 64, window_bytes=2 << 20, timeout_ms=50)
+             model_sha256="d" * 64, window_bytes=2 << 20, timeout_ms=50, **expected_kwargs)
     ]
     reply = capsys.readouterr()
     if worker_result == "AA":
