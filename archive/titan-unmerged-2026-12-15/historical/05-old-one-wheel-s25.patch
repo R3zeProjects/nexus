@@ -1,0 +1,919 @@
+From 4ceca1a7ca55035e86964a096c78a3391a662f8d Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:10:52 +0100
+Subject: [PATCH 1/5] =?UTF-8?q?[add-join-s25-wire]=20=D0=A0=D0=B0=D0=B7?=
+ =?UTF-8?q?=D0=BC=D0=B5=D1=80=20=D0=BE=D1=82=D0=B4=D0=B5=D0=BB=D1=8C=D0=BD?=
+ =?UTF-8?q?=D0=BE=D0=B3=D0=BE=20JSON-=D0=BA=D0=B0=D0=B4=D1=80=D0=B0=20?=
+ =?UTF-8?q?=D0=B1=D0=B5=D0=B7=20=D1=81=D0=BC=D0=B5=D0=BD=D1=8B=20=D0=BB?=
+ =?UTF-8?q?=D0=B8=D0=BC=D0=B8=D1=82=D0=B0=20=D1=81=D0=B5=D1=81=D1=81=D0=B8?=
+ =?UTF-8?q?=D0=B9=20Titan?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Локальный перенос из engine 3cb732ead48b8a401e5e232cd364b9371298174c. Контракт v2-v7 не меняется.
+---
+ nexus_simple/_standalone_wire.py    |  4 ++--
+ tests/test_titan_standalone_wire.py | 14 ++++++++++++++
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/nexus_simple/_standalone_wire.py b/nexus_simple/_standalone_wire.py
+index f3be1c3..6874db8 100644
+--- a/nexus_simple/_standalone_wire.py
++++ b/nexus_simple/_standalone_wire.py
+@@ -322,8 +322,8 @@ def _counter(text: str) -> int:
+     return int(text)
+ 
+ 
+-def _read(line: bytes) -> dict:
+-    if type(line) is not bytes or not 1 < len(line) <= MAX_LINE + 1 or not line.endswith(b"\n"):
++def _read(line: bytes, *, limit: int = MAX_LINE) -> dict:
++    if type(line) is not bytes or not 1 < len(line) <= limit + 1 or not line.endswith(b"\n"):
+         _invalid()
+     if line.count(b"\n") != 1 or b"\r" in line:
+         _invalid()
+diff --git a/tests/test_titan_standalone_wire.py b/tests/test_titan_standalone_wire.py
+index 538e984..3253736 100644
+--- a/tests/test_titan_standalone_wire.py
++++ b/tests/test_titan_standalone_wire.py
+@@ -319,3 +319,17 @@ def test_delta_contract():
+         live.feed(delta(65))
+     with pytest.raises(w.TitanProtocolError):
+         live.feed(line(dict(RESULT, output="AA", token_ids=[260], generated_tokens=1, finish_reason="stop")))
++
++
++def test_explicit_wire_limit_is_local_and_keeps_strict_json():
++    # The limit counts bytes, excluding the final newline.
++    frame = line({"event": "one"})
++    assert w._read(frame, limit=len(frame) - 1) == {"event": "one"}
++    with pytest.raises(w.TitanProtocolError):
++        w._read(frame, limit=len(frame) - 2)
++    with pytest.raises(w.TitanProtocolError):
++        w._read(b'{"event":"one","event":"two"}\n', limit=2 * w.MAX_LINE)
++    long_line = line({"event": "one", "value": "a" * w.MAX_LINE})
++    assert w._read(long_line, limit=2 * w.MAX_LINE)["event"] == "one"
++    with pytest.raises(w.TitanProtocolError):
++        w._read(long_line)
+
+From 208be75f664e5cc21fa368a4114ac92592d3fc1a Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:11:05 +0100
+Subject: [PATCH 2/5] =?UTF-8?q?[add-join-s25-receive]=20=D0=98=D0=BD=D0=B4?=
+ =?UTF-8?q?=D0=B8=D0=B2=D0=B8=D0=B4=D1=83=D0=B0=D0=BB=D1=8C=D0=BD=D1=8B?=
+ =?UTF-8?q?=D0=B9=20=D0=BF=D1=80=D0=B5=D0=B4=D0=B5=D0=BB=20=D1=87=D1=82?=
+ =?UTF-8?q?=D0=B5=D0=BD=D0=B8=D1=8F=20=D0=BA=D0=B0=D0=B4=D1=80=D0=B0,=20?=
+ =?UTF-8?q?=D0=B2=D0=BA=D0=BB=D1=8E=D1=87=D0=B0=D1=8F=20=D0=BE=D1=81=D1=82?=
+ =?UTF-8?q?=D0=B0=D1=82=D0=BE=D0=BA=20=D0=B2=20=D0=B1=D1=83=D1=84=D0=B5?=
+ =?UTF-8?q?=D1=80=D0=B5?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Транспорт engine fd9d3aa638df05cb2edaa89844c6007f66f12a9a; дополнительно учтено уменьшение лимита при повторном чтении.
+---
+ nexus_simple/_standalone_io.py |  9 ++++++---
+ tests/standalone_linux_gate.py | 17 +++++++++++++++++
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/nexus_simple/_standalone_io.py b/nexus_simple/_standalone_io.py
+index 84c1a16..6bf915f 100644
+--- a/nexus_simple/_standalone_io.py
++++ b/nexus_simple/_standalone_io.py
+@@ -94,22 +94,25 @@ class Pipes:
+         except OSError:
+             raise TitanProcessError("worker_write") from None
+ 
+-    def receive(self, deadline: int) -> bytes:
++    def receive(self, deadline: int, *, limit: int = MAX_LINE) -> bytes:
+         pending = self._pending
+         start = 0
+         try:
+             while True:
+                 _left(deadline)
+                 end = pending.find(b"\n", start)
++                if end > limit:
++                    # An earlier read can have buffered the next, smaller-budget frame.
++                    raise TitanProtocolError("frame_too_large")
+                 if end >= 0:
+                     frame = bytes(pending[: end + 1])
+                     del pending[: end + 1]
+                     return frame
+-                if len(pending) > MAX_LINE:
++                if len(pending) > limit:
+                     raise TitanProtocolError("frame_too_large")
+                 _wait(self._source, select.POLLIN, deadline)
+                 try:
+-                    data = os.read(self._source, min(65536, MAX_LINE + 1 - len(pending)))
++                    data = os.read(self._source, min(65536, limit + 1 - len(pending)))
+                 except BlockingIOError:
+                     continue
+                 if not data:
+diff --git a/tests/standalone_linux_gate.py b/tests/standalone_linux_gate.py
+index c2c36e9..f472120 100644
+--- a/tests/standalone_linux_gate.py
++++ b/tests/standalone_linux_gate.py
+@@ -600,3 +600,20 @@ def test_q3k_scale_is_the_last_half(installed, tmp_path, truncate):
+     with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+         raise AssertionError("invalid trailing scale reached ready")
+     assert refused.value.code == reason
++
++
++def test_explicit_receive_limit_applies_to_buffered_frame(pipes):
++    link, feed, _ = pipes
++    os.write(feed, b"abc\n1234\n")
++    assert link.receive(io.after(500)) == b"abc\n"
++    with pytest.raises(w.TitanProtocolError, match="frame_too_large"):
++        link.receive(io.after(500), limit=3)
++
++
++def test_explicit_receive_boundary(pipes):
++    link, feed, _ = pipes
++    os.write(feed, b"abc\n")
++    assert link.receive(io.after(500), limit=3) == b"abc\n"
++    os.write(feed, b"abcd\n")
++    with pytest.raises(w.TitanProtocolError, match="frame_too_large"):
++        link.receive(io.after(500), limit=3)
+
+From 5ff40da6c4a9e86c79ff54ce0a3c2f096840cba1 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:11:20 +0100
+Subject: [PATCH 3/5] =?UTF-8?q?[add-join-s25-eof]=20=D0=94=D0=BB=D1=8F=20?=
+ =?UTF-8?q?=D0=BE=D0=B4=D0=B8=D0=BD=D0=BE=D1=87=D0=BD=D0=BE=D0=B3=D0=BE=20?=
+ =?UTF-8?q?=D0=B7=D0=B0=D0=BF=D1=80=D0=BE=D1=81=D0=B0=20=D1=82=D1=80=D0=B5?=
+ =?UTF-8?q?=D0=B1=D1=83=D0=B5=D1=82=D1=81=D1=8F=20=D0=BA=D0=BE=D0=BD=D0=B5?=
+ =?UTF-8?q?=D1=86=20=D0=BF=D0=BE=D1=82=D0=BE=D0=BA=D0=B0=20=D0=BF=D0=BE?=
+ =?UTF-8?q?=D1=81=D0=BB=D0=B5=20=D0=BF=D0=B5=D1=80=D0=B2=D0=BE=D0=B3=D0=BE?=
+ =?UTF-8?q?=20=D0=BA=D0=B0=D0=B4=D1=80=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Перенос Pipes.expect_eof из engine fd9d3aa638df05cb2edaa89844c6007f66f12a9a, с проверкой на установленном worker.
+---
+ nexus_simple/_standalone_io.py | 15 +++++++++++++++
+ tests/standalone_linux_gate.py | 26 ++++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/nexus_simple/_standalone_io.py b/nexus_simple/_standalone_io.py
+index 6bf915f..eebd0ad 100644
+--- a/nexus_simple/_standalone_io.py
++++ b/nexus_simple/_standalone_io.py
+@@ -122,6 +122,21 @@ class Pipes:
+         except OSError:
+             raise TitanProcessError("worker_read") from None
+ 
++    def expect_eof(self, deadline: int) -> None:
++        """A one-shot worker must close stdout after its single frame."""
++        if self._pending:
++            raise TitanProtocolError("unsolicited_output")
++        while True:
++            _wait(self._source, select.POLLIN, deadline)
++            try:
++                if os.read(self._source, 1):
++                    raise TitanProtocolError("unsolicited_output")
++                return
++            except BlockingIOError:
++                continue
++            except OSError:
++                raise TitanProcessError("worker_read") from None
++
+     def boundary(self) -> None:
+         if self._pending:
+             raise TitanProtocolError("unsolicited_output")
+diff --git a/tests/standalone_linux_gate.py b/tests/standalone_linux_gate.py
+index f472120..c67f5d6 100644
+--- a/tests/standalone_linux_gate.py
++++ b/tests/standalone_linux_gate.py
+@@ -617,3 +617,29 @@ def test_explicit_receive_boundary(pipes):
+     os.write(feed, b"abcd\n")
+     with pytest.raises(w.TitanProtocolError, match="frame_too_large"):
+         link.receive(io.after(500), limit=3)
++
++
++@pytest.mark.parametrize("extra", ["joined", "late", "timeout", "none"])
++def test_one_shot_requires_eof(extra):
++    source, feed = os.pipe()
++    try:
++        link = io.Pipes(source, feed)
++        os.write(feed, b"abc\n!" if extra == "joined" else b"abc\n")
++        assert link.receive(io.after(1000)) == b"abc\n"
++        if extra == "timeout":
++            with pytest.raises(w.TitanProcessError, match="transport_timeout"):
++                link.expect_eof(io.after(5))
++            return
++        if extra == "late":
++            os.write(feed, b"!")
++        os.close(feed)
++        feed = None
++        if extra == "none":
++            link.expect_eof(io.after(1000))
++        else:
++            with pytest.raises(w.TitanProtocolError, match="unsolicited_output"):
++                link.expect_eof(io.after(1000))
++    finally:
++        if feed is not None:
++            os.close(feed)
++        os.close(source)
+
+From 318e9b82faae8e14026ba3d0807eb48a2b8598eb Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:11:42 +0100
+Subject: [PATCH 4/5] =?UTF-8?q?[add-join-s25-result]=20=D0=9F=D1=80=D0=BE?=
+ =?UTF-8?q?=D0=B2=D0=B5=D1=80=D1=8F=D0=B5=D0=BC=D1=8B=D0=B9=20=D0=BE=D1=82?=
+ =?UTF-8?q?=D0=B2=D0=B5=D1=82=20Qwen2Generation=20=D0=B4=D0=BB=D1=8F=20CPU?=
+ =?UTF-8?q?-=D0=B7=D0=B0=D0=BF=D1=80=D0=BE=D1=81=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Изолированный перенос контракта результата engine 3cb732ead48b8a401e5e232cd364b9371298174c. Без установки второго пакета и смены штатного движка.
+---
+ docs/TITAN-JOIN-S25.ru.md        |  21 +++++
+ nexus_simple/qwen2_cpu.py        | 135 +++++++++++++++++++++++++++++++
+ tests/test_titan_qwen2_result.py | 126 +++++++++++++++++++++++++++++
+ 3 files changed, 282 insertions(+)
+ create mode 100644 docs/TITAN-JOIN-S25.ru.md
+ create mode 100644 nexus_simple/qwen2_cpu.py
+ create mode 100644 tests/test_titan_qwen2_result.py
+
+diff --git a/docs/TITAN-JOIN-S25.ru.md b/docs/TITAN-JOIN-S25.ru.md
+new file mode 100644
+index 0000000..3532ba5
+--- /dev/null
++++ b/docs/TITAN-JOIN-S25.ru.md
+@@ -0,0 +1,21 @@
++# S25 · результат Python для буквального режима Qwen2 CPU
++
++`nexus_simple.qwen2_cpu.Qwen2Generation` — неизменяемый результат одного
++завершённого запроса. `output` — строгая строка либо точные байты,
++`token_ids` содержит все предсказания, в том числе завершающий EOS.
++`finish_reason` — `length` или `eos`. Вывод и ID исключены из `repr`.
++`worker_sha256` идентифицирует исполняемый файл, не модель и не wheel.
++
++- `prefill` — число позиций префикса, `decode` — последующие позиции.
++  Это **не время**. Число предсказаний равно `1 + decode`.
++- `kv_rows` и `history` — фактически обработанные строки KV и число
++  оценок внимания к предыдущим позициям, без диагонали.
++- `kv_bytes`, `scratch_bytes` и их сумма `work_bytes` резервируются на весь
++  запрос, даже при ранней остановке. `window_bytes` и `peak_payload_bytes`
++  описывают окно чтения весов. Ни один счётчик не измеряет RSS процесса.
++
++Приёмка: `python -m pytest -q tests/test_titan_qwen2_result.py`.
++Проверяются типы и связи счётчиков, лимиты и код завершения, разные
++представления байтов, отказ при дублировании и несовпадении версии кадра.
++Лимит для обработчика S25 учитывает экранирование JSON, не меняет лимит
++резидентных сессий v2–v7.
+diff --git a/nexus_simple/qwen2_cpu.py b/nexus_simple/qwen2_cpu.py
+new file mode 100644
+index 0000000..2f9f868
+--- /dev/null
++++ b/nexus_simple/qwen2_cpu.py
+@@ -0,0 +1,135 @@
++"""One-shot literal Qwen2 CPU protocol. Not the resident TitanSession or a chat template."""
++
++from __future__ import annotations
++
++import re
++from dataclasses import dataclass, field
++
++from . import _standalone_wire as wire
++
++__all__ = ["Qwen2Generation"]
++
++_MAX_OUTPUT = 1 << 20
++# Worst case: one JSON \u0000 per byte plus 256 token IDs and bounded counters.
++_MAX_FRAME = 6 * _MAX_OUTPUT + 8192
++_HEADER = {
++    "event": "result",
++    "protocol": "titan-qwen2-text/1",
++    "profile": "qwen2-dense-cpu/1",
++    "backend": "cpu",
++}
++_COUNTS = {
++    "prefill",
++    "decode",
++    "kv_rows",
++    "history",
++    "outputs",
++    "kv_bytes",
++    "scratch_bytes",
++    "work_bytes",
++    "window_bytes",
++    "peak_payload_bytes",
++    "live_payload_bytes",
++}
++
++
++@dataclass(frozen=True, slots=True)
++class Qwen2Generation:
++    """Immutable CPU result. prefill and decode count positions, not milliseconds."""
++
++    output: str | bytes = field(repr=False)
++    token_ids: tuple[int, ...] = field(repr=False)
++    finish_reason: str
++    worker_sha256: str
++    prefill: int
++    decode: int
++    kv_rows: int
++    history: int
++    kv_bytes: int
++    scratch_bytes: int
++    work_bytes: int
++    window_bytes: int
++    peak_payload_bytes: int
++
++
++def _rendered(value: object, output: str) -> str | bytes:
++    if type(value) is str:
++        if output == "bytes":
++            if len(value) <= 2 * _MAX_OUTPUT and len(value) % 2 == 0 and re.fullmatch("[0-9a-f]*", value):
++                return bytes.fromhex(value)
++        else:
++            try:
++                if len(value.encode("utf-8")) <= _MAX_OUTPUT:
++                    return value
++            except UnicodeEncodeError:
++                pass
++    raise wire.TitanProtocolError("invalid_output")
++
++
++def _result(
++    line: bytes, code: int, signature: str, *, steps: int, stop: str, output: str, window: int, work: int
++) -> Qwen2Generation:
++    row = wire._read(line, limit=_MAX_FRAME)
++    if code != 0:
++        if code == 2 and row == {"event": "fatal", "reason": "invalid_arguments"}:
++            raise wire.TitanProcessError("unsupported_qwen2_text")
++        if set(row) == {"event", "reason"} and row["event"] == "error":
++            reason = wire._reason(row)
++            if code == 6 and reason != "internal_error":
++                raise wire.TitanRequestError(reason)
++            if code == 5 and reason == "internal_error":
++                raise wire.TitanProcessError(reason)
++        raise wire.TitanProcessError("worker_exit")
++
++    key = "text" if output == "text" else "bytes_hex"
++    expected = _HEADER.keys() | _COUNTS | {"generation", "finish_reason", "ids", key}
++    if set(row) != expected or any(row[k] != v for k, v in _HEADER.items()) or row["generation"] is not True:
++        raise wire.TitanProtocolError("invalid_frame")
++    if not all(wire.bounded(row[k], wire.MAX_ID, 0) for k in _COUNTS):
++        raise wire.TitanProtocolError("invalid_counters")
++
++    ids, finish, n = row["ids"], row["finish_reason"], row["outputs"]
++    if not (
++        type(ids) is list
++        and 1 <= len(ids) == n <= steps
++        and all(wire.bounded(i, 262143, 0) for i in ids)
++        and ((finish == "length" and n == steps) or (finish == stop == "eos"))
++    ):
++        raise wire.TitanProtocolError("invalid_prediction")
++    prefill, decode = row["prefill"], row["decode"]
++    positions, reserved = prefill + decode, prefill + steps - 1
++    if not (prefill and reserved <= 32768 and decode == n - 1):
++        raise wire.TitanProtocolError("invalid_positions")
++    layers, remainder = divmod(row["kv_rows"], positions)
++    if remainder or not 1 <= layers <= 128:
++        raise wire.TitanProtocolError("invalid_kv_rows")
++    pairs = row["kv_rows"] * (positions - 1) // 2
++    history = row["history"]
++    if not (pairs <= history <= 256 * pairs) or (pairs and history % pairs):
++        raise wire.TitanProtocolError("invalid_history")
++    width, tail = divmod(row["kv_bytes"], 8 * layers * reserved)
++    if not (
++        tail == 0
++        and 1 <= width <= 8192
++        and row["scratch_bytes"]
++        and row["work_bytes"] == row["kv_bytes"] + row["scratch_bytes"] <= work
++        and row["window_bytes"] == window
++        and 0 < row["peak_payload_bytes"] <= window
++        and row["live_payload_bytes"] == 0
++    ):
++        raise wire.TitanProtocolError("invalid_budget")
++    return Qwen2Generation(
++        _rendered(row[key], output),
++        tuple(ids),
++        finish,
++        signature,
++        prefill,
++        decode,
++        row["kv_rows"],
++        history,
++        row["kv_bytes"],
++        row["scratch_bytes"],
++        row["work_bytes"],
++        window,
++        row["peak_payload_bytes"],
++    )
+diff --git a/tests/test_titan_qwen2_result.py b/tests/test_titan_qwen2_result.py
+new file mode 100644
+index 0000000..9c745d5
+--- /dev/null
++++ b/tests/test_titan_qwen2_result.py
+@@ -0,0 +1,126 @@
++"""Strict decoding of S25 results, including the reserved vs executed position distinction."""
++
++import json
++from dataclasses import FrozenInstanceError
++
++import pytest
++
++from nexus_simple import qwen2_cpu as api
++from nexus_simple import standalone as session
++
++ROW = {
++    "event": "result",
++    "protocol": "titan-qwen2-text/1",
++    "profile": "qwen2-dense-cpu/1",
++    "backend": "cpu",
++    "generation": True,
++    "finish_reason": "eos",
++    "prefill": 1,
++    "decode": 1,
++    "kv_rows": 2,
++    "history": 4,
++    "outputs": 2,
++    "kv_bytes": 384,
++    "scratch_bytes": 6880,
++    "work_bytes": 7264,
++    "window_bytes": 256,
++    "peak_payload_bytes": 250,
++    "live_payload_bytes": 0,
++    "ids": [65, 262],
++    "text": "A",
++}
++
++
++def frame(record):
++    return json.dumps(record).encode() + b"\n"
++
++
++def decode(data, code=0, output="text", stop="eos"):
++    return api._result(data, code, "3" * 64, steps=3, stop=stop, output=output, window=256, work=7264)
++
++
++def test_literal_result():
++    out = decode(frame(ROW))
++    assert out.output == "A" and out.token_ids == (65, 262)
++    assert (out.finish_reason, out.worker_sha256) == ("eos", "3" * 64)
++    assert (out.prefill, out.decode, out.history, out.kv_rows, out.work_bytes) == (1, 1, 4, 2, 7264)
++    assert "token_ids" not in repr(out) and "output=" not in repr(out)
++    with pytest.raises(FrozenInstanceError):
++        out.prefill = 1
++    with pytest.raises(session.TitanProtocolError):
++        decode(frame(ROW), stop="length")
++    with pytest.raises(session.TitanProtocolError):
++        decode(frame(ROW), output="bytes")
++
++
++@pytest.mark.parametrize(
++    "change",
++    [
++        {"generation": 1},
++        {"protocol": "titan-qwen2-ids/1"},
++        {"backend": "gpu"},
++        {"profile": "direct"},
++        {"outputs": True},
++        {"ids": [True, 262]},
++        {"ids": [65, 262144]},
++        {"ids": []},
++        {"outputs": 0},
++        {"finish_reason": "length"},
++        {"finish_reason": "cancelled"},
++        {"prefill": 0},
++        {"decode": 2},
++        {"kv_rows": 1},
++        {"kv_rows": 0},
++        {"history": 0},
++        {"history": 257},
++        {"prefill": 32767},
++        {"kv_bytes": 256, "work_bytes": 7136},
++        {"work_bytes": 7265, "scratch_bytes": 6881},
++        {"window_bytes": 255},
++        {"live_payload_bytes": 1},
++        {"peak_payload_bytes": 257},
++        {"extra": "no"},
++        {"text": "\udc00"},
++        {"text": None},
++        {"bytes_hex": "4141"},
++    ],
++)
++def test_bad_result(change):
++    with pytest.raises(session.TitanProtocolError):
++        decode(frame({**ROW, **change}))
++
++
++def test_json_and_output_limits():
++    good = frame(ROW)
++    for line in (good[:-1], good * 2, b'{"event":"error",' + good[1:], b"{}\n", b"\xff\n"):
++        with pytest.raises(session.TitanProtocolError):
++            decode(line)
++    value = "\0" * (1 << 20)
++    big = frame(dict(ROW, text=value))
++    with pytest.raises(session.TitanProtocolError):
++        api.wire._read(big)  # v2-v7 line limit remains 1 MiB
++    assert decode(big).output == value
++    with pytest.raises(session.TitanProtocolError):
++        decode(frame(dict(ROW, text=value + "a")))
++
++
++def test_bytes_are_not_text():
++    row = ROW.copy()
++    del row["text"]
++    assert decode(frame(dict(row, bytes_hex="00c3")), output="bytes").output == b"\0\xc3"
++    for bad in ("C3", "c3 00", "0", "gg", "00" * ((1 << 20) + 1)):
++        with pytest.raises(session.TitanProtocolError):
++            decode(frame(dict(row, bytes_hex=bad)), output="bytes")
++
++
++def test_exit_status_is_part_of_protocol():
++    error = frame({"event": "error", "reason": "context_exceeded"})
++    with pytest.raises(session.TitanRequestError, match="context_exceeded"):
++        decode(error, 6)
++    with pytest.raises(session.TitanProcessError, match="internal_error"):
++        decode(frame({"event": "error", "reason": "internal_error"}), 5)
++    with pytest.raises(session.TitanProcessError, match="unsupported_qwen2_text"):
++        decode(frame({"event": "fatal", "reason": "invalid_arguments"}), 2)
++    for data, code in ((frame(ROW), 6), (error, 5), (error, 0), (error, -9)):
++        with pytest.raises((session.TitanProtocolError, session.TitanProcessError)):
++            decode(data, code)
+
+From d8609ec814447f5866cc1afdf45a03caa9cf820d Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:12:28 +0100
+Subject: [PATCH 5/5] =?UTF-8?q?[add-join-s25-api]=20=D0=AF=D0=B2=D0=BD?=
+ =?UTF-8?q?=D1=8B=D0=B9=20Qwen2CPU=20=D1=87=D0=B5=D1=80=D0=B5=D0=B7=20?=
+ =?UTF-8?q?=D0=BE=D0=B4=D0=B8=D0=BD=20wheel=20Titan=20=D0=B8=20=D0=B2?=
+ =?UTF-8?q?=D0=BD=D0=B5=D1=88=D0=BD=D0=B8=D0=B9=20worker=20S25?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Из engine fd9d3aa638df05cb2edaa89844c6007f66f12a9a перенесён публичный API без слияния веток. Сохранены прежний путь TitanSession и CLI по умолчанию.
+---
+ docs/TITAN-JOIN-S25.ru.md     |  92 +++++++++++++++++++-
+ nexus_simple/qwen2_cpu.py     | 156 +++++++++++++++++++++++++++++++++-
+ tests/test_titan_qwen2_cpu.py |  75 ++++++++++++++++
+ 3 files changed, 321 insertions(+), 2 deletions(-)
+ create mode 100644 tests/test_titan_qwen2_cpu.py
+
+diff --git a/docs/TITAN-JOIN-S25.ru.md b/docs/TITAN-JOIN-S25.ru.md
+index 3532ba5..18d8ad6 100644
+--- a/docs/TITAN-JOIN-S25.ru.md
++++ b/docs/TITAN-JOIN-S25.ru.md
+@@ -1,4 +1,55 @@
+-# S25 · результат Python для буквального режима Qwen2 CPU
++# S25 · буквальный ввод через Python
++
++Отдельный путь для **Linux x86-64** и проверенного профиля Qwen2.5
++на CPU. Нужны один wheel ветки `Titan` с T-JOIN-S25, отдельно установленный
++`nexus-titan` с S25 и совместимый локальный GGUF. Пути абсолютные.
++Клиент не ищет worker в PATH, не загружает модель, не добавляет системных
++ролей и не ведёт историю. Каждый вызов запускает новый процесс.
++
++```python
++from nexus_simple.qwen2_cpu import Qwen2CPU
++
++cpu = Qwen2CPU(worker="/opt/nexus/bin/nexus-titan", model="/models/qwen2.5-0.5b-q4_0.gguf")
++result = cpu.generate("Привет", max_tokens=16)
++print(result.output, result.finish_reason)
++```
++
++По умолчанию Python явно запрашивает `--stop eos --output text` в отличие
++от CLI без флагов. При неполном UTF-8 исключение, не замена символов.
++Для диагностики или вывода до границы токена задайте `output="bytes"`.
++`stop="length"` даёт ровно запрошенное число предсказаний. Ввод — 1…65536
++байт UTF-8, включая NUL и строки вида `<|im_end|>` как обычный текст.
++Это **не чат**. Расход памяти проверяется для всего `max_tokens` (1…256).
++
++```python
++from dataclasses import replace
++from os import environ
++from nexus_simple.standalone import TitanError
++
++pinned = replace(
++    cpu,
++    sha256=environ["NEXUS_WORKER_SHA256"],  # 64 строчных hex-символа из доверенного манифеста
++    window_bytes=1 << 20,    # окно чтения, до 64 МиБ
++    work_bytes=128 << 20,    # KV и scratch, до 1 ГиБ
++    weight_bytes=1 << 40,    # сумма полезных данных тензоров, до 1 ТиБ
++    timeout_ms=120000,       # общий срок проверки worker и обмена, до 86400000 мс
++)
++try:
++    raw = pinned.generate("Привет", max_tokens=3, stop="length", output="bytes")
++    print(raw.output.hex(), raw.token_ids, raw.worker_sha256)
++except TitanError as exc:
++    print(exc.code)
++```
++
++`ValueError` — некорректный аргумент; `TitanRequestError` — отказ модели
++или бюджета (`context_exceeded`, `invalid_output_utf8`, `budget_exhausted`);
++`TitanProcessError` — запуск, несовпадение SHA, таймаут или неподдерживаемый
++старый CLI; `TitanProtocolError` — несогласованный ответ. Последние три —
++наследники `TitanError`. Повторных попыток, перехода на ID или иной backend
++нет. Путь модели не фиксирует её SHA: проверяйте GGUF отдельно. Контроль
++срока кооперативный между системными вызовами, не гарантия реального времени.
++
++## Результат
+ 
+ `nexus_simple.qwen2_cpu.Qwen2Generation` — неизменяемый результат одного
+ завершённого запроса. `output` — строгая строка либо точные байты,
+@@ -19,3 +70,42 @@
+ представления байтов, отказ при дублировании и несовпадении версии кадра.
+ Лимит для обработчика S25 учитывает экранирование JSON, не меняет лимит
+ резидентных сессий v2–v7.
++
++## Одна установка, два внешних worker для проверки
++
++Это явный перенос Python-клиента из `engine` при
++`fd9d3aa638df05cb2edaa89844c6007f66f12a9a`, не переключение
++`TitanSession` или `nexus native`. Для запуска нужны **только** пакет
++Titan и установленный отдельно worker S25. Нативный код этой ветки сам
++не превращается в S25. Пакеты `engine` и `Titan` называются одинаково:
++не накладывайте их колёса и не смешивайте пути импорта.
++
++Для проверки собранного wheel создайте чистое окружение вне исходников.
++`$ENGINE` — чистая копия **указанного выше коммита** с тестом и генератором
++синтетического GGUF; запуск `-I` берёт клиент из установки, а не из
++исходников. Задайте абсолютные пути и проверенные SHA-256 обоих worker
++и самого wheel, а не контрольные суммы из их вывода.
++
++```sh
++python3 -m venv ./titan-s25
++printf '%s  %s\n' "$TITAN_SHA256" "$TITAN_WHEEL" | sha256sum -c - || exit 1
++./titan-s25/bin/python -m pip install --no-deps "$TITAN_WHEEL"
++./titan-s25/bin/python -IB "$ENGINE/tests/qwen2_cpu_linux_gate.py" \
++    --worker "$S25_BIN" --sha256 "$S25_SHA256" \
++    --previous-worker "$S24_BIN" --previous-sha256 "$S24_SHA256"
++```
++
++Контроль: фактический SHA запущенного S25, буквальные маркеры и NUL,
++отдельные EOS/length, байтовый ответ, отказ при нехватке бюджета,
++неверном SHA или S24. Отдельно в тестовом окружении Titan с pytest
++проверяются прежние версии протокола и CLI:
++
++```sh
++TITAN_STANDALONE_TEST_BIN="$S25_BIN" TITAN_STANDALONE_TEST_SHA256="$S25_SHA256" \
++    python -m pytest -q tests/test_titan_qwen2_*.py tests/test_titan_standalone_*.py \
++    tests/standalone_linux_gate.py tests/test_nexus_cli.py
++```
++
++Откат — вернуться к прежнему изолированному окружению и соответствующему
++worker. Вход не записывается в память Nexus. Приёмка на синтетических
++данных не подтверждает качество модели, скорость или пригодность для GPU.
+diff --git a/nexus_simple/qwen2_cpu.py b/nexus_simple/qwen2_cpu.py
+index 2f9f868..1745a6c 100644
+--- a/nexus_simple/qwen2_cpu.py
++++ b/nexus_simple/qwen2_cpu.py
+@@ -2,12 +2,18 @@
+ 
+ from __future__ import annotations
+ 
++import os
++import platform
+ import re
++import subprocess
++import sys
++import tempfile
+ from dataclasses import dataclass, field
+ 
++from . import _standalone_io as io
+ from . import _standalone_wire as wire
+ 
+-__all__ = ["Qwen2Generation"]
++__all__ = ["Qwen2CPU", "Qwen2Generation"]
+ 
+ _MAX_OUTPUT = 1 << 20
+ # Worst case: one JSON \u0000 per byte plus 256 token IDs and bounded counters.
+@@ -133,3 +139,151 @@ def _result(
+         window,
+         row["peak_payload_bytes"],
+     )
++
++
++def _exchange(child: subprocess.Popen, identity: tuple, prompt: bytes, deadline: int) -> tuple[bytes, int]:
++    """The worker reads until EOF. Never accept a result if the prompt write was incomplete."""
++    try:
++        try:
++            actual = io._identity(os.stat(f"/proc/{child.pid}/exe"))
++        except OSError:
++            # An old CLI can reject the command and exit before we inspect its image.
++            actual = None
++        if actual is not None and actual != identity:
++            raise wire.TitanProcessError("worker_identity")
++        pipes = io.Pipes(child.stdout.fileno(), child.stdin.fileno())
++        sent = False
++        if actual is not None:
++            try:
++                pipes.send(prompt, deadline)
++                sent = True
++            except wire.TitanProcessError as exc:
++                if exc.code != "worker_write":
++                    raise
++        child.stdin.close()
++        line = pipes.receive(deadline, limit=_MAX_FRAME)
++        pipes.expect_eof(deadline)
++        code = child.wait(timeout=io._left(deadline) / 1000)
++        if not sent and code != 2:
++            raise wire.TitanProcessError("worker_identity" if actual is None else "worker_write")
++        return line, code
++    except subprocess.TimeoutExpired:
++        raise wire.TitanProcessError("transport_timeout") from None
++    finally:
++        io.reap(child, False)
++
++
++def _once(
++    spec: Qwen2CPU, prompt: bytes, steps: int, stop: str, output: str, deadline: int
++) -> tuple[bytes, int, str]:
++    if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
++        raise wire.TitanProcessError("unsupported_platform")
++    worker = io._regular(spec.worker, "worker_unavailable")
++    model = io._regular(spec.model, "model_unavailable")
++    if not os.access(worker, os.X_OK):
++        raise wire.TitanProcessError("worker_unavailable")
++    args = [
++        str(worker),
++        "--qwen2-decode-text",
++        str(model),
++        "--steps",
++        str(steps),
++        "--stop",
++        stop,
++        "--output",
++        output,
++        "--window-bytes",
++        str(spec.window_bytes),
++        "--work-bytes",
++        str(spec.work_bytes),
++        "--weight-bytes",
++        str(spec.weight_bytes),
++    ]
++    try:
++        with worker.open("rb") as image, tempfile.TemporaryDirectory(prefix="nexus-qwen2-") as directory:
++            fd = image.fileno()
++            identity = io._identity(os.fstat(fd))
++            signature = io._hash(image, spec.sha256, deadline)
++            if io._identity(os.fstat(fd)) != identity:
++                raise wire.TitanProcessError("worker_changed")
++            io._left(deadline)
++            child = subprocess.Popen(
++                args,
++                executable=f"/proc/self/fd/{fd}",
++                pass_fds=(fd,),
++                cwd=directory,
++                stdin=subprocess.PIPE,
++                stdout=subprocess.PIPE,
++                stderr=subprocess.DEVNULL,
++                bufsize=0,
++                env={"PATH": "", "LC_ALL": "C"},
++            )
++            line, code = _exchange(child, identity, prompt, deadline)
++    except (OSError, subprocess.SubprocessError):
++        raise wire.TitanProcessError("worker_launch") from None
++    return line, code, signature
++
++
++@dataclass(frozen=True, slots=True, kw_only=True)
++class Qwen2CPU:
++    """Explicit Linux x86-64 CPU worker. Every generate call is a new bounded process.
++
++    Supply absolute worker/model paths and optionally a trusted lowercase worker SHA-256.
++    The timeout includes hashing and IPC, not just model execution. No chat, session state,
++    worker discovery, automatic retry or fallback.
++    """
++
++    worker: io.PathArg = field(repr=False)
++    model: io.PathArg = field(repr=False)
++    sha256: str | None = None
++    timeout_ms: int = 120000
++    window_bytes: int = 1 << 20
++    work_bytes: int = 128 << 20
++    weight_bytes: int = 1 << 40
++
++    def __post_init__(self) -> None:
++        if self.sha256 is not None and (
++            type(self.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", self.sha256)
++        ):
++            raise ValueError("expected lowercase SHA-256")
++        for key, maximum in (
++            ("timeout_ms", wire.MAX_TIME),
++            ("window_bytes", 64 << 20),
++            ("work_bytes", 1 << 30),
++            ("weight_bytes", 1 << 40),
++        ):
++            if not wire.bounded(getattr(self, key), maximum):
++                raise ValueError(f"invalid {key}")
++
++    def generate(
++        self, prompt: str, *, max_tokens: int = 16, stop: str = "eos", output: str = "text"
++    ) -> Qwen2Generation:
++        """Pass literal UTF-8. Choose stop='length' for exact steps or output='bytes' for raw bytes."""
++        deadline = io.after(self.timeout_ms)
++        if type(prompt) is not str or not 1 <= len(prompt) <= 65536:
++            raise ValueError("invalid prompt")
++        try:
++            data = prompt.encode("utf-8")
++        except UnicodeEncodeError:
++            raise ValueError("invalid prompt") from None
++        if len(data) > 65536:
++            raise ValueError("invalid prompt")
++        if not wire.bounded(max_tokens, 256):
++            raise ValueError("invalid max_tokens")
++        if type(stop) is not str or stop not in ("length", "eos"):
++            raise ValueError("invalid stop")
++        if type(output) is not str or output not in ("bytes", "text"):
++            raise ValueError("invalid output")
++        line, code, signature = _once(self, data, max_tokens, stop, output, deadline)
++        result = _result(
++            line,
++            code,
++            signature,
++            steps=max_tokens,
++            stop=stop,
++            output=output,
++            window=self.window_bytes,
++            work=self.work_bytes,
++        )
++        io._left(deadline)
++        return result
+diff --git a/tests/test_titan_qwen2_cpu.py b/tests/test_titan_qwen2_cpu.py
+new file mode 100644
+index 0000000..37e248a
+--- /dev/null
++++ b/tests/test_titan_qwen2_cpu.py
+@@ -0,0 +1,75 @@
++"""Public one-shot interface. See docs/TITAN-JOIN-S25.ru.md for the installed gate."""
++
++from __future__ import annotations
++
++import pytest
++
++from nexus_simple import qwen2_cpu as api
++from nexus_simple import standalone as session
++
++PATHS = {"worker": "/HIDDEN/worker", "model": "/HIDDEN/model"}
++
++
++@pytest.mark.parametrize(
++    "key,high",
++    [
++        ("timeout_ms", 86400000),
++        ("window_bytes", 64 << 20),
++        ("work_bytes", 1 << 30),
++        ("weight_bytes", 1 << 40),
++    ],
++)
++def test_limits(key, high):
++    assert getattr(api.Qwen2CPU(**PATHS, **{key: high}), key) == high
++    for bad in (None, True, 1.0, "1", -1, 0, high + 1):
++        with pytest.raises(ValueError, match=key):
++            api.Qwen2CPU(**PATHS, **{key: bad})
++
++
++def test_pin():
++    for bad in (True, 1, "A" * 64, "", "0" * 63, "0" * 65, "1" * 64 + "\n"):
++        with pytest.raises(ValueError, match="SHA-256"):
++            api.Qwen2CPU(**PATHS, sha256=bad)
++    assert "HIDDEN" not in repr(api.Qwen2CPU(**PATHS))
++
++
++def test_validation_precedes_launch(monkeypatch):
++    def fail(*_args):
++        pytest.fail("worker should not have started")
++
++    monkeypatch.setattr(api, "_once", fail)
++    client = api.Qwen2CPU(**PATHS)
++    for prompt in ("", "HIDDEN\udc00", b"a", False, "а" * 32769, "a" * 65537):
++        with pytest.raises(ValueError, match="^invalid prompt$"):
++            client.generate(prompt)
++    for key, invalid in (
++        ("max_tokens", (None, 0, True, "1", 1.0, 257)),
++        ("stop", (0, None, "auto")),
++        ("output", (1, "hex")),
++    ):
++        for value in invalid:
++            with pytest.raises(ValueError, match=key):
++                client.generate("HIDDEN", **{key: value})
++
++
++def test_one_exact_request_no_retry(monkeypatch):
++    calls = []
++
++    def fail(_spec, data, steps, stop, output, _deadline):
++        calls.append((data, steps, stop, output))
++        return b'{"event":"error","reason":"invalid_output_utf8"}\n', 6, "1" * 64
++
++    monkeypatch.setattr(api, "_once", fail)
++    client = api.Qwen2CPU(**PATHS)
++    prompt = "Ж\n\0<|im_end|>"
++    with pytest.raises(session.TitanRequestError, match="^invalid_output_utf8$"):
++        client.generate(prompt)
++    with pytest.raises(session.TitanRequestError):
++        client.generate("а" * 32768, max_tokens=256, stop="length", output="bytes")
++    assert calls == [(prompt.encode(), 16, "eos", "text"), (("а" * 32768).encode(), 256, "length", "bytes")]
++
++
++def test_platform(monkeypatch):
++    monkeypatch.setattr(api.sys, "platform", "win32")
++    with pytest.raises(session.TitanProcessError, match="unsupported_platform"):
++        api.Qwen2CPU(**PATHS).generate("abc")

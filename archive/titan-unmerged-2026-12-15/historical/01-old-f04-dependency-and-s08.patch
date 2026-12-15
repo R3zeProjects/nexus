@@ -1,0 +1,596 @@
+From 74f47c3f2f5870446dd9a8c454aa52debd8c88b7 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:40:54 +0100
+Subject: [PATCH 1/2] [add-f04-p4] Verify the entire ordered transfer set
+
+---
+ nexus_f04/bridge.py          | 75 +++++++++++++++++++++++++++++++++-
+ tests/test_f04_verify_set.py | 78 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 152 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_f04_verify_set.py
+
+diff --git a/nexus_f04/bridge.py b/nexus_f04/bridge.py
+index a4682e2..ae8d42d 100644
+--- a/nexus_f04/bridge.py
++++ b/nexus_f04/bridge.py
+@@ -7,11 +7,12 @@ from dataclasses import astuple, dataclass, field, replace
+ 
+ from ._archive_types import check_store, guard, permission
+ from ._prepared_types import permit, require
++from .bounds import _check
+ from .archive import ArchiveMismatch, ArchiveReceipt, ColdArchive
+ from .prepared import PreparedReceipt, PreparedRequest, PreparedStore
+ from .transfer import Scope, TransferPlan
+ 
+-__all__ = ["ArchiveBridge", "ArchiveLink", "BridgeRequest"]
++__all__ = ["ArchiveBridge", "ArchiveLink", "BridgeRequest", "TransferEntry"]
+ 
+ 
+ def _batch(prepared: PreparedReceipt, namespace: str, archive_id: str) -> str:
+@@ -33,6 +34,18 @@ class ArchiveLink:
+             raise ArchiveMismatch("receipts describe different transfers")
+ 
+ 
++@dataclass(frozen=True, slots=True, repr=False)
++class TransferEntry:
++    """One position in a separately retained ordered transfer set."""
++
++    operation_id: str
++    link: ArchiveLink
++
++    def __post_init__(self):
++        if type(self.operation_id) is not str or type(self.link) is not ArchiveLink:
++            raise TypeError("expected operation ID and ArchiveLink")
++
++
+ @dataclass(frozen=True, slots=True, repr=False)
+ class BridgeRequest:
+     """Authorize this operation on *all* original inputs, including suppressed positions."""
+@@ -158,3 +171,63 @@ class ArchiveBridge:
+         if type(link) is not ArchiveLink:
+             raise TypeError("ArchiveLink required")
+         return self._run("load", operation_id, link.prepared, check, expected=link)[1]
++
++    def verify_set(
++        self,
++        observed: tuple[TransferEntry, ...],
++        *,
++        expected: tuple[TransferEntry, ...],
++        check: _Check,
++    ) -> tuple[TransferPlan, ...]:
++        """Read an exact, ordered P4 set under one revision, with no writes or repair.
++
++        The caller must retain expected independently of both stores and hold the
++        authority lease through consumption. Returns only after the whole set passes.
++        """
++        for entries in (expected, observed):
++            if type(entries) is not tuple:
++                raise TypeError("transfer entries must be an ordered tuple")
++            _check("transfer_set", self.prepared_store.limits.max_plans, len(entries))
++            if not entries or any(type(entry) is not TransferEntry for entry in entries):
++                raise ArchiveMismatch("nonempty exact transfer entries required")
++        if observed != expected:
++            raise ArchiveMismatch("extra, missing, reordered or mismatched transfer entry")
++        if len({entry.operation_id for entry in expected}) != len(expected):
++            raise ArchiveMismatch("duplicate transfer operation")
++
++        revision = self._revision()
++        h = self.prepared_store._handle
++        queries = []
++        for entry in expected:
++            r = entry.link.prepared
++            require(
++                (r.store_id, r.scope_id, r.operation_key) == (h.store_id, h.scope_id, h.key(entry.operation_id)),
++                "wrong prepared operation or generation",
++            )
++            archived = entry.link.archived
++            if (archived.store_id, archived.namespace) != (self.expected_archive_id, h.scope.namespace):
++                raise ArchiveMismatch("foreign archive generation or namespace")
++            queries.append(BridgeRequest(
++                "verify_set", "access", "read_prepared", revision,
++                h.scope, entry.operation_id, r, self.expected_archive_id, archived.batch_id,
++            ))
++
++        for query in queries:
++            self._same_authority(query)
++            self._authorize(query, check)
++        for query, entry in zip(queries, expected, strict=True):
++            self._same_authority(query)
++            if self._observe(query)[0] != entry.link:
++                raise ArchiveMismatch("expected archived transfer is unavailable")
++        for query in queries:
++            self._same_authority(query)
++            self._authorize(replace(query, phase="release"), check)
++        result = []
++        for query, entry in zip(queries, expected, strict=True):
++            self._same_authority(query)
++            actual, plan = self._observe(query)
++            if actual != entry.link:
++                raise ArchiveMismatch("archive receipt changed during authorization")
++            result.append(plan)
++        self._same_authority(queries[-1])
++        return tuple(result)
+diff --git a/tests/test_f04_verify_set.py b/tests/test_f04_verify_set.py
+new file mode 100644
+index 0000000..33d9ebf
+--- /dev/null
++++ b/tests/test_f04_verify_set.py
+@@ -0,0 +1,78 @@
++"""Public P4 API against two real local stores."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import unittest
++from unittest.mock import patch
++
++from nexus_f04.archive import ArchiveMismatch, ColdArchive
++from nexus_f04.bridge import ArchiveBridge, TransferEntry
++from nexus_f04.documents import Key, Material
++from nexus_f04.prepared import PreparedStore
++from nexus_f04.transfer import Scope, TransferPlan
++
++
++class VerifySet(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name)
++        scope = Scope("demo", "owner", "generation", "policy")
++        self.p2 = PreparedStore.create(root / "plans", scope)
++        self.cold = ColdArchive.create(root / "archive.db", scope.namespace)
++        self.revision = 8
++        self.bridge = ArchiveBridge(
++            self.p2, self.cold, expected_archive_id=self.cold.store_id,
++            authority_revision=lambda: self.revision,
++        )
++        self.plans = tuple(
++            TransferPlan(scope, op, (Material(Key("demo", "owner", op, 1), "source", " 🌒 \r\n"),))
++            for op in ("first", "second")
++        )
++        self.entries = tuple(
++            TransferEntry(p.operation_id, self.bridge.save(p.operation_id, self.p2.prepare(
++                p, retain=True, check=lambda q: q.scope == scope
++            ), retain=True, check=lambda q: q.scope == scope))
++            for p in self.plans
++        )
++
++    def test_exact_and_ordered(self):
++        seen = []
++        def check(q):
++            seen.append((q.operation_id, q.permission, q.phase, q.authority_revision))
++            return True
++
++        first, second = self.entries
++        with (
++            patch.object(ColdArchive, "write", side_effect=AssertionError),
++            patch.object(PreparedStore, "prepare", side_effect=AssertionError),
++        ):
++            self.assertEqual(self.bridge.verify_set(self.entries, expected=self.entries, check=check), self.plans)
++            self.assertEqual(seen, [
++                (op, permission, phase, 8)
++                for phase in ("access", "release")
++                for op in ("first", "second")
++                for permission in ("read_prepared", "read_archive")
++            ])
++            seen.clear()
++            for wrong in ((first,), (second, first), (first, second, first), (first, first)):
++                with self.assertRaises(ArchiveMismatch):
++                    self.bridge.verify_set(wrong, expected=self.entries, check=check)
++            with self.assertRaises(ArchiveMismatch):
++                self.bridge.verify_set((first, first), expected=(first, first), check=check)
++            self.assertEqual(seen, [])
++
++    def test_late_revocation_rejects_all(self):
++        def check(q):
++            if q.operation_id == "second" and q.phase == "release":
++                self.revision += 2
++            return True
++
++        with self.assertRaises(PermissionError):
++            self.bridge.verify_set(self.entries, expected=self.entries, check=check)
++
++    def test_denial_of_later_entry_precedes_any_store_read(self):
++        with patch.object(PreparedStore, "load", side_effect=AssertionError):
++            with self.assertRaises(PermissionError):
++                self.bridge.verify_set(
++                    self.entries, expected=self.entries, check=lambda q: q.operation_id == "first"
++                )
+
+From 0d873cdc35eaac66fb10625ece4f2ef4fcd272c9 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:42:21 +0100
+Subject: [PATCH 2/2] [add-f04-s08] Journal recipient acknowledgements for
+ local resume
+
+---
+ docs/TITAN-F04-DELIVERY.ru.md |  42 +++++++
+ nexus_f04/delivery.py         | 211 ++++++++++++++++++++++++++++++++++
+ tests/test_f04_delivery.py    | 113 ++++++++++++++++++
+ 3 files changed, 366 insertions(+)
+ create mode 100644 docs/TITAN-F04-DELIVERY.ru.md
+ create mode 100644 nexus_f04/delivery.py
+ create mode 100644 tests/test_f04_delivery.py
+
+diff --git a/docs/TITAN-F04-DELIVERY.ru.md b/docs/TITAN-F04-DELIVERY.ru.md
+new file mode 100644
+index 0000000..3bfe4de
+--- /dev/null
++++ b/docs/TITAN-F04-DELIVERY.ru.md
+@@ -0,0 +1,42 @@
++# F04 P4 и опциональный журнал подтверждений S08
++
++`ArchiveBridge.verify_set(observed, expected=..., check=...)` читает полный
++набор `TransferEntry(operation_id, link)`, проверяет обе копии под одним
++номером прав и возвращает точные планы в исходном порядке. Ожидаемые
++квитанции и порядок сохраняет владелец независимо от обоих хранилищ.
++Пустой набор, повтор операции, лишняя, недостающая или переставленная запись
++отклоняются. Ошибка одной записи блокирует весь результат. Обе проверки
++прав выполняются для каждой записи; запись, восстановление из другой копии
++и штатный фасад не используются.
++
++`nexus_f04.delivery.DeliveryJournal` не отправляет данные и не заменяет
++штатную маршрутизацию. Это opt-in журнал для одного архивированного плана.
++Владелец передаёт точную `TransferEntry`, упорядоченный список получателей и
++свой уникальный идентификатор поколения журнала:
++
++1. Создать журнал с `DeliveryJournal.create(..., retain=True, check_archive=...,
++   check_recipient=...)` в закрытом локальном каталоге. При повторном запуске
++   использовать конструктор с теми же доверенными ожиданиями, не создавать
++   пустую базу взамен пропавшей.
++2. Удерживая общее разрешение, вызвать `pending(...)`. Результат содержит
++   точные P1 payload без повторного разбиения: отсутствуют подавленные части
++   и передачи, по которым уже есть подтверждения. Синтетически проверены
++   не-ASCII, комбинируемые символы, CRLF и NUL.
++3. Отдельный доверенный адаптер сверяет реального ответившего получателя и
++   записывает его наблюдаемый `DeliveryAck(delivery_id, recipient, outcome)`
++   через `acknowledge(...)`. Не создавайте ACK из ожидаемого payload.
++   Конфликтующий повтор отклоняется; идентичный повтор не создаёт строку.
++4. После прерывания вновь вызвать `pending`. Если получатель принял
++   действие, но ACK ещё не зафиксирован, повтор должен идти с **тем же**
++   `delivery_id`. Получатель должен самостоятельно обеспечивать
++   идемпотентность по этому ключу. Это не гарантия доставки «ровно один раз».
++
++Общая ревизия прав включает обе копии и **всех** получателей. Владелец
++сериализует внешнюю выдачу и отзыв, удерживая разрешение до использования
++результата. Проверки доступа не держат транзакцию SQLite открытой.
++Изменение ревизии поздно блокирует возврат; уже удержанная запись не
++превращается в физическое удаление. Журнал хранит метаданные подтверждений,
++не копии документов. Нет гарантий при согласованном откате файлов и
++внешних ожиданий. Повреждённую или отсутствующую базу нельзя молча заменить.
++Проверены локальная SQLite и аварийный выход процесса после commit; сеть,
++боевые получатели, отключение питания и штатная приёмка S08 не проверены.
+diff --git a/nexus_f04/delivery.py b/nexus_f04/delivery.py
+new file mode 100644
+index 0000000..58c9274
+--- /dev/null
++++ b/nexus_f04/delivery.py
+@@ -0,0 +1,211 @@
++"""Optional S08 local acknowledgement journal, not a network dispatcher."""
++
++from __future__ import annotations
++
++from collections.abc import Callable
++from contextlib import closing
++from dataclasses import astuple, dataclass, field, replace
++from pathlib import Path
++import sqlite3
++
++from ._archive_types import guard
++from ._document_types import _label
++from ._prepared_types import permit
++from .bounds import _check
++from .bridge import ArchiveBridge, TransferEntry
++from .transfer import Outcome, Task
++
++__all__ = ["Delivery", "DeliveryAck", "DeliveryJournal", "DeliveryMismatch", "DeliveryRequest"]
++
++
++class DeliveryMismatch(ValueError):
++    """The journal, sender context, or recipient acknowledgement disagrees."""
++
++
++@dataclass(frozen=True, slots=True, repr=False)
++class Delivery:
++    """The exact P1 payload and stable key that a recipient can make idempotent."""
++
++    recipient: str
++    delivery_id: str
++    task: Task
++
++
++@dataclass(frozen=True, slots=True, repr=False)
++class DeliveryAck:
++    """Observed receiver and delivery ID, with its exact P1 outcome."""
++
++    delivery_id: str
++    recipient: str
++    outcome: Outcome
++
++    def __post_init__(self):
++        _label("delivery_id", self.delivery_id, 128)
++        _label("recipient", self.recipient, 128)
++        if type(self.outcome) is not Outcome:
++            raise TypeError("expected an independently observed Outcome")
++
++
++@dataclass(frozen=True, slots=True, repr=False)
++class DeliveryRequest:
++    """The owner decides whether this recipient may participate at this revision."""
++
++    action: str
++    phase: str
++    authority_revision: int
++    entry: TransferEntry
++    recipient: str
++
++
++@dataclass(frozen=True, slots=True, repr=False)
++class DeliveryJournal:
++    """One local journal per trusted archive entry and ordered recipient list.
++
++    The caller owns an access-controlled directory and a lease covering all
++    reads and delivery rights, held until results are consumed. A durable ACK
++    avoids redispatch; lost replies still require idempotency at the recipient.
++    """
++
++    path: Path
++    bridge: ArchiveBridge
++    entry: TransferEntry
++    recipients: tuple[str, ...]
++    journal_id: str = field(kw_only=True)
++
++    def __post_init__(self):
++        if type(self.bridge) is not ArchiveBridge or type(self.entry) is not TransferEntry:
++            raise TypeError("expected an archive bridge and exact transfer entry")
++        if type(self.recipients) is not tuple or not self.recipients:
++            raise TypeError("expected a nonempty recipient tuple")
++        _check("recipient_count", 128, len(self.recipients))
++        for name in self.recipients:
++            _label("recipient", name, 128)
++        if len(set(self.recipients)) != len(self.recipients):
++            raise DeliveryMismatch("duplicate recipient")
++        _label("journal_id", self.journal_id, 128)
++        object.__setattr__(self, "path", Path(self.path).absolute())
++
++    def _binding(self):
++        return guard(
++            "f04-delivery-journal-v1", self.journal_id, self.entry.operation_id,
++            *astuple(self.entry.link.prepared), *astuple(self.entry.link.archived), *self.recipients,
++        )
++
++    def _connect(self):
++        return closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True))
++
++    def _deliveries(self, plan):
++        _check("delivery_count", 100_000, len(plan.tasks) * len(self.recipients))
++        binding = self._binding()
++        return tuple(
++            Delivery(recipient, guard("f04-delivery-v1", binding, recipient, task.link.fingerprint, task.link.ordinal), task)
++            for recipient in self.recipients
++            for task in plan.tasks
++        )
++
++    def _same(self, revision):
++        if self.bridge._revision() != revision:
++            raise PermissionError("authority changed during delivery")
++
++    def _authorized(self, action, check_archive, check_recipient):
++        revision = self.bridge._revision()
++        requests = tuple(DeliveryRequest(action, "access", revision, self.entry, r) for r in self.recipients)
++        for q in requests:
++            self._same(revision)
++            permit(check_recipient, q)
++
++        def check(q):
++            self._same(revision)
++            return check_archive(q)
++
++        entries = (self.entry,)
++        (plan,) = self.bridge.verify_set(entries, expected=entries, check=check)
++        for q in requests:
++            self._same(revision)
++            permit(check_recipient, replace(q, phase="release"))
++        self._same(revision)
++        # Re-read after the last recipient callback. Access/release decisions of
++        # the bridge are still bound to the same owner revision.
++        (actual,) = self.bridge.verify_set(entries, expected=entries, check=check)
++        if plan != actual:
++            raise DeliveryMismatch("prepared delivery changed during authorization")
++        self._same(revision)
++        return revision, self._deliveries(actual)
++
++    @classmethod
++    def create(
++        cls, path, bridge, entry, recipients, *, journal_id, retain=False,
++        check_archive, check_recipient,
++    ):
++        """Create a fresh journal only with explicit retention permission."""
++        if type(retain) is not bool:
++            raise TypeError("expected explicit retention decision")
++        if not retain:
++            raise PermissionError("journal retention not authorized")
++        obj = cls(path, bridge, entry, recipients, journal_id=journal_id)
++        revision, _ = obj._authorized("create", check_archive, check_recipient)
++        obj._same(revision)
++        with obj.path.open("xb"):
++            pass
++        with obj._connect() as db, db:
++            db.execute("BEGIN IMMEDIATE")
++            db.execute("CREATE TABLE binding (id TEXT PRIMARY KEY NOT NULL)")
++            db.execute("INSERT INTO binding VALUES (?)", (obj._binding(),))
++            db.execute(
++                "CREATE TABLE acks (delivery TEXT PRIMARY KEY NOT NULL, "
++                "recipient TEXT NOT NULL, receipt TEXT NOT NULL, status TEXT NOT NULL, "
++                "UNIQUE(recipient, receipt))"
++            )
++            obj._same(revision)
++        return obj
++
++    def _read(self, db, deliveries):
++        if db.execute("SELECT id FROM binding LIMIT 2").fetchall() != [(self._binding(),)]:
++            raise DeliveryMismatch("wrong journal generation or delivery roster")
++        known = {d.delivery_id: d for d in deliveries}
++        rows = {}
++        receipts = set()
++        for key, recipient, receipt, status in db.execute("SELECT delivery, recipient, receipt, status FROM acks"):
++            d = known.get(key)
++            if d is None or d.recipient != recipient or key in rows or (recipient, receipt) in receipts:
++                raise DeliveryMismatch("unrecognized or duplicate acknowledgement")
++            Outcome(d.task.link, d.task.payload, status, receipt)
++            rows[key] = (recipient, receipt, status)
++            receipts.add((recipient, receipt))
++        return rows
++
++    def pending(self, *, check_archive: Callable, check_recipient: Callable) -> tuple[Delivery, ...]:
++        """Resume from the journal, skipping only committed, matching acknowledgements."""
++        revision, deliveries = self._authorized("pending", check_archive, check_recipient)
++        with self._connect() as db, db:
++            db.execute("BEGIN")
++            acknowledged = self._read(db, deliveries)
++        result = tuple(d for d in deliveries if d.delivery_id not in acknowledged)
++        self._same(revision)
++        return result
++
++    def acknowledge(self, ack: DeliveryAck, *, check_archive, check_recipient) -> bool:
++        """Record one independently observed outcome; False is an identical replay."""
++        if type(ack) is not DeliveryAck:
++            raise TypeError("expected an independently observed DeliveryAck")
++        delivery_id, observed = ack.delivery_id, ack.outcome
++        revision, deliveries = self._authorized("acknowledge", check_archive, check_recipient)
++        match = next((d for d in deliveries if d.delivery_id == delivery_id), None)
++        if match is None or (match.recipient, match.task.link, match.task.payload) != (
++            ack.recipient, observed.link, observed.payload
++        ):
++            raise DeliveryMismatch("wrong delivery or inexact observed payload")
++        row = (match.recipient, observed.receipt_id, observed.status)
++        with self._connect() as db, db:
++            db.execute("BEGIN IMMEDIATE")
++            rows = self._read(db, deliveries)
++            old = rows.get(delivery_id)
++            if old is not None and old != row:
++                raise DeliveryMismatch("conflicting acknowledgement")
++            if old is None:
++                if any(old[:2] == row[:2] for old in rows.values()):
++                    raise DeliveryMismatch("reused recipient receipt")
++                db.execute("INSERT INTO acks VALUES (?, ?, ?, ?)", (delivery_id, *row))
++            self._same(revision)
++        self._same(revision)
++        return old is None
+diff --git a/tests/test_f04_delivery.py b/tests/test_f04_delivery.py
+new file mode 100644
+index 0000000..3414e06
+--- /dev/null
++++ b/tests/test_f04_delivery.py
+@@ -0,0 +1,113 @@
++"""Optional S08 delivery journal with exact synthetic Python payloads."""
++from dataclasses import replace
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import multiprocessing
++import os
++import unittest
++
++from nexus_f04.archive import ColdArchive
++from nexus_f04.bridge import ArchiveBridge, TransferEntry
++from nexus_f04.delivery import DeliveryAck, DeliveryJournal, DeliveryMismatch
++from nexus_f04.documents import Key, Material
++from nexus_f04.prepared import PreparedStore
++from nexus_f04.transfer import Omission, Outcome, Scope, TransferPlan
++
++
++class DeliveryTest(unittest.TestCase):
++    def setUp(self):
++        tmp = TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name)
++        scope = Scope("demo", "owner", "generation", "policy")
++        self.p2 = PreparedStore.create(root / "plans", scope)
++        self.cold = ColdArchive.create(root / "archive.db", scope.namespace)
++        self.revision = 8
++        self.bridge = ArchiveBridge(
++            self.p2, self.cold, expected_archive_id=self.cold.store_id,
++            authority_revision=lambda: self.revision,
++        )
++        self.body = "  Синяя линия 🌒\r\nСиний\x00 e\u0301  "
++        page = Material(Key("demo", "owner", "doc", 1), "source", self.body)
++        raw = TransferPlan(scope, "work", (page, page, page))
++        self.plan = raw.omit((Omission(raw.parts[0].key, "omit-proof"),))
++        self.rights = dict(check_archive=lambda q: q.scope == scope, check_recipient=lambda q: True)
++        r = self.p2.prepare(self.plan, retain=True, check=self.rights["check_archive"])
++        self.entry = TransferEntry("work", self.bridge.save("work", r, retain=True, check=self.rights["check_archive"]))
++        self.path = root / "delivery.db"
++        self.recipients = ("processor-a", "processor-b")
++
++    def journal(self):
++        return DeliveryJournal.create(
++            self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1", retain=True,
++            **self.rights,
++        )
++
++    @staticmethod
++    def outcome(d, receipt="receipt"):
++        return DeliveryAck(d.delivery_id, d.recipient, Outcome(d.task.link, d.task.payload, "written", receipt))
++
++    def test_exact_delivery_and_ack_isolation_after_reopen(self):
++        journal = self.journal()
++        all_rows = journal.pending(**self.rights)
++        self.assertEqual(len(all_rows), 4)
++        self.assertEqual({d.task.payload for d in all_rows}, {self.body})
++        same_task_to_a, other_to_a, same_task_to_b, _ = all_rows
++        self.assertEqual(same_task_to_a.task, same_task_to_b.task)
++        self.assertNotEqual(same_task_to_a.delivery_id, same_task_to_b.delivery_id)
++        self.assertTrue(journal.acknowledge(self.outcome(same_task_to_a), **self.rights))
++        reopened = DeliveryJournal(self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1")
++        self.assertEqual(reopened.pending(**self.rights), all_rows[1:])
++        self.assertFalse(reopened.acknowledge(self.outcome(same_task_to_a), **self.rights))
++        with self.assertRaises(DeliveryMismatch):
++            reopened.acknowledge(self.outcome(other_to_a), **self.rights)
++        self.assertTrue(reopened.acknowledge(self.outcome(same_task_to_b), **self.rights))
++        self.assertEqual(reopened.pending(**self.rights), (other_to_a, all_rows[-1]))
++
++    def test_wrong_payload_and_wrong_roster_fail_closed(self):
++        journal = self.journal()
++        first, *_ = journal.pending(**self.rights)
++        with self.assertRaises(DeliveryMismatch):
++            journal.acknowledge(replace(self.outcome(first), outcome=replace(self.outcome(first).outcome, payload=self.body.strip())), **self.rights)
++        with self.assertRaises(DeliveryMismatch):
++            journal.acknowledge(replace(self.outcome(first), recipient="processor-b"), **self.rights)
++        wrong = replace(journal, recipients=self.recipients[::-1])
++        with self.assertRaises(DeliveryMismatch):
++            wrong.pending(**self.rights)
++        self.assertIn(first, journal.pending(**self.rights))
++
++    def test_revocation_at_last_recipient_never_checkpoints_ack(self):
++        journal = self.journal()
++        first, *_ = journal.pending(**self.rights)
++
++        def revoke(q):
++            if q.phase == "release" and q.recipient == "processor-b":
++                self.revision += 1
++            return True
++
++        revoked_rights = dict(self.rights, check_recipient=revoke)
++        with self.assertRaises(PermissionError):
++            journal.acknowledge(self.outcome(first), **revoked_rights)
++        self.assertIn(first, journal.pending(**self.rights))
++        with self.assertRaises(PermissionError):
++            journal.pending(**revoked_rights)
++
++    @unittest.skipUnless("fork" in multiprocessing.get_all_start_methods(), "Linux-style fork required")
++    def test_committed_ack_survives_abrupt_exit(self):
++        journal = self.journal()
++        first, *rest = journal.pending(**self.rights)
++
++        def worker():
++            journal.acknowledge(self.outcome(first), **self.rights)
++            os._exit(79)
++
++        child = multiprocessing.get_context("fork").Process(target=worker)
++        child.start()
++        child.join(timeout=10)
++        if child.is_alive():
++            child.kill()
++            child.join()
++            self.fail("acknowledgement child did not exit")
++        self.assertEqual(child.exitcode, 79)
++        reopened = DeliveryJournal(self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1")
++        self.assertEqual(reopened.pending(**self.rights), tuple(rest))

@@ -1,0 +1,7 @@
+db18ead8f670a68ee57bc4104fb87a330e4ba6976e6b8c36f66ef6c4fe74bbaf  ./detail-seed-on-local-0.8.53.patch
+a7fe4f3fc7529e65764d3e4f3fdc999c6883c4b7e9b42e7d33b86fc30779ba6d  ./historical/01-old-f04-dependency-and-s08.patch
+cb606b411268f3b2a0e09d8eec10c045bf63a214561bdcb8bc28ce562cfa4e80  ./historical/02-old-bpcn.patch
+f3474827d67e66bc34bdefebb8d27fbb54af21e51a9290edcb5e8cd1593707b4  ./historical/03-old-f12-extension-and-edit.patch
+4caac28af24e58667d1b570828e29a26d8b877b7e8cd6ce1ec4f3847fd18ff02  ./historical/04-old-studio-cli.patch
+67b96e8807c4bebe96d02a42a75f3ce326a1e65354089761d625f65170c775a8  ./historical/05-old-one-wheel-s25.patch
+f35608e5404f1512857348483e609b7ec073b9afa89e2c14400e31db54becb1c  ./historical/06-old-detail-seed-dispatch.patch

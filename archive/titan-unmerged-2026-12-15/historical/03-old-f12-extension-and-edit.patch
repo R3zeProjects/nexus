@@ -1,0 +1,449 @@
+From f76e39721fd5b796cbf6fc1294789ae1532ddf60 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:06:20 +0100
+Subject: [PATCH 1/4] =?UTF-8?q?[fix-f12-mask]=20=D0=9F=D1=83=D1=81=D1=82?=
+ =?UTF-8?q?=D0=BE=D0=B5=20=D0=B2=D1=8B=D0=B4=D0=B5=D0=BB=D0=B5=D0=BD=D0=B8?=
+ =?UTF-8?q?=D0=B5=20=D0=BE=D1=82=D0=BA=D0=BB=D0=BE=D0=BD=D1=8F=D0=B5=D1=82?=
+ =?UTF-8?q?=D1=81=D1=8F=20=D0=B4=D0=BE=20=D0=B7=D0=B0=D0=BF=D0=B8=D1=81?=
+ =?UTF-8?q?=D0=B8=20=D0=B8=D0=BB=D0=B8=20=D0=B7=D0=B0=D0=BF=D1=83=D1=81?=
+ =?UTF-8?q?=D0=BA=D0=B0=20CUDA?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ nexus_image/continuity.py          |  2 ++
+ nexus_image/z_image_backend.py     | 18 +++++++++++++++---
+ tests_image/test_titan_f12_mask.py | 22 ++++++++++++++++++++++
+ 3 files changed, 39 insertions(+), 3 deletions(-)
+ create mode 100644 tests_image/test_titan_f12_mask.py
+
+diff --git a/nexus_image/continuity.py b/nexus_image/continuity.py
+index 3328033..634efab 100644
+--- a/nexus_image/continuity.py
++++ b/nexus_image/continuity.py
+@@ -246,6 +246,8 @@ def _resolve_edit_mask(
+         m = mask_plane(mask, (w, h))
+         # Keep soft masks proportional; never extend support with a blur.
+         alpha = _np.minimum(m, cosine(smooth(m, passes=4)))
++        if not alpha.any():
++            raise ValueError("empty edit mask")
+         return alpha, int(_np.count_nonzero(alpha))
+ 
+     if bbox is not None:
+diff --git a/nexus_image/z_image_backend.py b/nexus_image/z_image_backend.py
+index c275da8..97bbec1 100644
+--- a/nexus_image/z_image_backend.py
++++ b/nexus_image/z_image_backend.py
+@@ -1130,6 +1130,16 @@ def get_heavy_zimage_session(
+     return _SESSION_CACHE[key]
+ 
+ 
++def _edit_mask(source, bbox, width, height):
++    if bbox is not None:
++        raise ValueError("choose a mask or a bounding box")
++    size = (_round_dim16(int(width)), _round_dim16(int(height)))
++    alpha = mask_plane(source, size, allow_resize=True)
++    if not _np.rint(alpha * 255).any():
++        raise ValueError("empty edit mask at model resolution")
++    return alpha
++
++
+ @_exclusive
+ def run_z_image_inprocess(
+     prompt: str,
+@@ -1171,6 +1181,8 @@ def run_z_image_inprocess(
+     sequential_offload: bool = False,
+ ) -> dict[str, Any]:
+     """Execute Z-Image-Turbo on local CUDA GPU accelerated by NexusSimple PackedLinear + MappedSlab + NexusMemory."""
++    if base_image is not None and mask_image is not None:
++        mask_image = _edit_mask(mask_image, bbox, width, height)
+     import torch
+ 
+     _ = sequential_offload  # kept for backwards API compatibility; quantized model fits natively in VRAM
+@@ -1245,11 +1257,9 @@ def run_z_image_inprocess(
+             mode = "inpaint"
+             init_im = _ensure_rgb_pil(base_image, (w16, h16))
+             orig_np = _np.asarray(init_im, dtype=_np.float32) / 255.0
+-            if mask_image is not None and bbox is not None:
+-                raise ValueError("choose a mask or a bounding box")
+             if out_p.suffix.casefold() != ".png":
+                 raise ValueError("local edits require a lossless PNG output")
+-            m_arr = (mask_plane(mask_image, (w16, h16), allow_resize=True)
++            m_arr = (mask_image
+                      if mask_image is not None else box_alpha(h16, w16, bbox, mask_shape, feather_ratio))
+             m_im = _PILImage.fromarray(_np.rint(m_arr * 255).astype(_np.uint8))
+ 
+@@ -1430,6 +1440,8 @@ def generate_with_z_image_turbo(
+     sequential_offload: bool = False,
+ ) -> dict[str, Any]:
+     """Generate photorealistic images or masked edits via Z-Image-Turbo + NexusSimple acceleration."""
++    if base_image is not None and mask_image is not None:
++        _edit_mask(mask_image, bbox, width, height)
+     if has_inprocess_diffusers_cuda():
+         return run_z_image_inprocess(
+             prompt,
+diff --git a/tests_image/test_titan_f12_mask.py b/tests_image/test_titan_f12_mask.py
+new file mode 100644
+index 0000000..a054a25
+--- /dev/null
++++ b/tests_image/test_titan_f12_mask.py
+@@ -0,0 +1,22 @@
++"""Empty selections must be rejected before inference, even on a CPU-only host."""
++
++import numpy as np
++import pytest
++
++from nexus_image import edit_image_region
++from nexus_image import z_image_backend as z
++
++
++def test_empty_selection_refused_before_model_or_write(tmp_path, monkeypatch):
++    base = np.full((31, 57, 3), 127, dtype=np.uint8)
++    mask = np.zeros(base.shape[:2], dtype=np.uint8)
++    out = tmp_path / "unused.png"
++    with pytest.raises(ValueError, match="empty"):
++        edit_image_region(base, mask=mask, output_path=out)
++    monkeypatch.setattr(z, "has_inprocess_diffusers_cuda", lambda: pytest.fail("CUDA probed"))
++    for entry in (z.generate_with_z_image_turbo, z.run_z_image_inprocess):
++        with pytest.raises(ValueError, match="empty"):
++            entry("detail", base_image=base, mask_image=mask, output_path=out)
++        with pytest.raises(ValueError, match="choose"):
++            entry("detail", base_image=base, mask_image=mask, bbox=(0, 0, 1, 1), output_path=out)
++    assert not out.exists()
+
+From cabaa351510436adbc4c48153fc6a2287f219761 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:06:38 +0100
+Subject: [PATCH 2/4] =?UTF-8?q?[fix-f12-rgb]=20=D0=A1=D0=BE=D1=85=D1=80?=
+ =?UTF-8?q?=D0=B0=D0=BD=D1=91=D0=BD=20=D0=B4=D0=B8=D0=B0=D0=BF=D0=B0=D0=B7?=
+ =?UTF-8?q?=D0=BE=D0=BD=20=D1=82=D1=91=D0=BC=D0=BD=D1=8B=D1=85=20uint8-?=
+ =?UTF-8?q?=D0=B2=D1=85=D0=BE=D0=B4=D0=BE=D0=B2=20load=5Frgb=5Fimage?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ nexus_image/continuity.py           |  5 +++--
+ tests_image/test_titan_f12_bytes.py | 14 ++++++++++++++
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+ create mode 100644 tests_image/test_titan_f12_bytes.py
+
+diff --git a/nexus_image/continuity.py b/nexus_image/continuity.py
+index 634efab..e5c1ed8 100644
+--- a/nexus_image/continuity.py
++++ b/nexus_image/continuity.py
+@@ -118,10 +118,11 @@ def load_rgb_image(source: str | Path | TensorCanvas | Any):
+         with _PILImage.open(str(source)) as im:
+             rgb_im = im.convert("RGB")
+             return (_np.asarray(rgb_im, dtype=_np.float32) / 255.0).clip(0.0, 1.0)
+-    arr = _np.asarray(source, dtype=_np.float32)
++    raw = _np.asarray(source)
++    arr = raw.astype(_np.float32, copy=False)
+     if arr.ndim != 3 or arr.shape[2] < 3:
+         raise ValueError(f"Expected (H, W, 3+) image tensor, got {arr.shape}")
+-    if float(arr.max()) > 1.5:
++    if raw.dtype == _np.uint8 or float(arr.max()) > 1.5:
+         arr = arr / 255.0
+     return _np.clip(arr[..., :3], 0.0, 1.0)
+ 
+diff --git a/tests_image/test_titan_f12_bytes.py b/tests_image/test_titan_f12_bytes.py
+new file mode 100644
+index 0000000..1c575d3
+--- /dev/null
++++ b/tests_image/test_titan_f12_bytes.py
+@@ -0,0 +1,14 @@
++"""Preserve byte scale even when a dark crop has no samples above one."""
++
++import numpy as np
++from PIL import Image
++
++from nexus_image import load_rgb_image
++
++
++def test_dark_byte_crop_matches_png_while_float_stays_normalized(tmp_path):
++    pixels = np.array([[[0, 1, 0], [1, 1, 1]]], dtype=np.uint8)
++    path = tmp_path / "dark.png"
++    Image.fromarray(pixels).save(path)
++    np.testing.assert_array_equal(load_rgb_image(pixels), load_rgb_image(path))
++    np.testing.assert_array_equal(load_rgb_image(pixels.astype(np.float32)), pixels)
+
+From f3a73962fdb41d74629c051c4051f4262c0c1c0a Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:06:50 +0100
+Subject: [PATCH 3/4] =?UTF-8?q?[add-f12-i04]=20=D0=9B=D0=BE=D0=BA=D0=B0?=
+ =?UTF-8?q?=D0=BB=D1=8C=D0=BD=D0=B0=D1=8F=20=D0=B7=D0=B0=D0=BC=D0=B5=D0=BD?=
+ =?UTF-8?q?=D0=B0=20=D0=B4=D0=B5=D1=82=D0=B0=D0=BB=D0=B8=20=D0=B2=20edit?=
+ =?UTF-8?q?=5Fimage=5Fregion=20=D1=81=20=D0=BF=D1=80=D0=BE=D0=B2=D0=B5?=
+ =?UTF-8?q?=D1=80=D0=BA=D0=BE=D0=B9=20=D1=80=D0=B5=D0=B0=D0=BB=D1=8C=D0=BD?=
+ =?UTF-8?q?=D1=8B=D1=85=20=D0=B8=D0=B7=D0=BC=D0=B5=D0=BD=D0=B5=D0=BD=D0=B8?=
+ =?UTF-8?q?=D0=B9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F12-I04.ru.md             | 28 ++++++++++++
+ nexus_image/continuity.py            | 42 ++++++++++++++++++
+ tests_image/test_titan_f12_detail.py | 64 ++++++++++++++++++++++++++++
+ 3 files changed, 134 insertions(+)
+ create mode 100644 docs/TITAN-F12-I04.ru.md
+ create mode 100644 tests_image/test_titan_f12_detail.py
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+new file mode 100644
+index 0000000..bd871ee
+--- /dev/null
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -0,0 +1,28 @@
++# F12 I04. Локальная замена детали без модели
++
++Вход: оригинал, зарегистрированная по тем же координатам замена того же
++размера и маска. Чёрный сохраняет исходник, белый берёт замену, серый
++смешивает их пропорционально. Ни автоматической подгонки двух кадров,
++ни дополнительного размытия в этом режиме нет. Альтернатива маске —
++`bbox=(left, top, right, bottom)` со штатным плавным краем.
++
++```python
++from nexus_image import edit_image_region
++
++result = edit_image_region("before.png", replacement="after.png",
++                           mask="mask.png", output_path="detail.png")
++print(result["changed_pixels"], result["locked_pixels"])
++```
++
++Без `output_path` результат доступен как `result["rgb"]` (float RGB в
++диапазоне 0…1). `edited_pixels` обозначает площадь положительной маски,
++`changed_pixels` — количество реально изменившихся RGB-пикселей в точности
++сохраняемого PNG. При несовпадении формы, пустом выделении, отсутствии
++видимых изменений либо одновременном выборе других способов правки
++происходит отказ до записи. Для другой попытки передайте исходник заново.
++
++Для прежнего процедурного режима сохранены сглаживание и подбор экспертов;
++явно пустая маска теперь отвергается. В CUDA-пути проверяется выделение
++до запуска модели. Тест пустой маски не подтверждает качество модели.
++Проверка: `python -m pytest -q tests_image/test_titan_f12_detail.py
++tests_image/test_rewriting_contract.py`. Модели и GPU не нужны.
+diff --git a/nexus_image/continuity.py b/nexus_image/continuity.py
+index e5c1ed8..27382a3 100644
+--- a/nexus_image/continuity.py
++++ b/nexus_image/continuity.py
+@@ -284,12 +284,50 @@ def _resolve_edit_mask(
+     return _resolve_edit_mask(h, w, bbox=(0.25, 0.25, 0.75, 0.75))
+ 
+ 
++def _replace_detail(base, replacement, mask, bbox, output_path):
++    """Composite an aligned replacement without inference, grading or a second feather."""
++    h, w = base.shape[:2]
++    if (mask is None) == (bbox is None):
++        raise ValueError("choose exactly one mask or bbox for local replacement")
++    alpha = mask_plane(mask, (w, h)) if mask is not None else box_alpha(h, w, bbox)
++    active = alpha > 0
++    count = int(_np.count_nonzero(active))
++    if not count:
++        raise ValueError("empty edit mask")
++    patch = load_rgb_image(replacement)
++    if not _np.isfinite(base).all() or not _np.isfinite(patch).all():
++        raise ValueError("expected finite RGB inputs")
++    out = composite(base, patch, alpha)
++
++    # Count actual differences in the same precision as _save_rgb_png, not support area.
++    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
++    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
++    changed = int(_np.count_nonzero(_np.any(before != after, axis=1)))
++    if not changed:
++        raise ValueError("replacement did not change any selected RGB pixel")
++    saved = _save_rgb_png(out, output_path) if output_path is not None else ""
++    return {
++        "kind": "edit_region",
++        "width": w,
++        "height": h,
++        "edited_pixels": count,
++        "changed_pixels": changed,
++        "locked_pixels": h * w - count,
++        "locked_preservation_ratio": round((h * w - count) / (h * w), 4),
++        "style": None,
++        "micro_experts": [],
++        "image_path": saved,
++        "rgb": out if output_path is None else None,
++    }
++
++
+ def edit_image_region(
+     base_image: str | Path | TensorCanvas | Any,
+     *,
+     prompt: str = "",
+     output_path: str | Path | None = None,
+     mask=None,
++    replacement: Any | None = None,
+     bbox: Sequence[float] | None = None,
+     region: str | None = None,
+     patch_layers: Sequence[dict[str, Any]] | None = None,
+@@ -301,6 +339,10 @@ def edit_image_region(
+ ) -> dict[str, Any]:
+     """Modify ONLY the masked/specified region of an existing image without re-rendering untouched pixels."""
+     base_rgb = load_rgb_image(base_image)
++    if replacement is not None:
++        if prompt or region or patch_layers or patch_prefabs or style:
++            raise ValueError("an aligned replacement cannot be combined with generated edits")
++        return _replace_detail(base_rgb, replacement, mask, bbox, output_path)
+     h, w = base_rgb.shape[:2]
+     pseudo_depth, normals, det_regions = estimate_pseudo_depth_and_regions(base_rgb)
+     lighting_est = estimate_scene_lighting(base_rgb)
+diff --git a/tests_image/test_titan_f12_detail.py b/tests_image/test_titan_f12_detail.py
+new file mode 100644
+index 0000000..9a3e1c1
+--- /dev/null
++++ b/tests_image/test_titan_f12_detail.py
+@@ -0,0 +1,64 @@
++"""Public local edit on synthetic, unaligned-to-block RGB data."""
++
++import numpy as np
++from PIL import Image
++import pytest
++
++from nexus_image import edit_image_region
++
++
++def source():
++    pixels = np.random.default_rng(42).integers(0, 256, (31, 57, 3), dtype=np.uint8)
++    mask = np.zeros(pixels.shape[:2], dtype=np.uint8)
++    mask[0:16, 0:21] = 255
++    mask[4:13, 9:16] = 0
++    mask[22:28, 51:] = 127
++    return pixels, mask
++
++
++def test_replacement_png_locks_exterior_holes_and_saves_real_change(tmp_path):
++    base, mask = source()
++    change = 255 - base
++    change[0, 0] = base[0, 0]
++    for name, array in (("original", base), ("new", change), ("mask", mask)):
++        Image.fromarray(array).save(tmp_path / f"{name}.png")
++    result = edit_image_region(
++        tmp_path / "original.png",
++        replacement=tmp_path / "new.png",
++        mask=tmp_path / "mask.png",
++        output_path=tmp_path / "edited.png",
++    )
++    with Image.open(result["image_path"]) as image:
++        actual = np.asarray(image.convert("RGB"))
++    np.testing.assert_array_equal(actual[mask == 0], base[mask == 0])
++    np.testing.assert_array_equal(actual[mask == 255], change[mask == 255])
++    mixed = (base.astype(float) * 128 + change.astype(float) * 127) / 255
++    np.testing.assert_array_equal(actual[mask == 127], np.rint(mixed[mask == 127]))
++    changed = np.any(base != actual, axis=2)
++    assert changed.any() and result["changed_pixels"] == changed.sum()
++    assert result["changed_pixels"] < result["edited_pixels"] == np.count_nonzero(mask)
++    assert result["locked_pixels"] == (mask == 0).sum()
++
++
++def test_noop_geometry_and_conflicts_do_not_overwrite(tmp_path):
++    base, mask = source()
++    out = tmp_path / "preserve.png"
++    out.write_bytes(b"old")
++    with pytest.raises(ValueError, match="empty"):
++        edit_image_region(base, mask=np.zeros_like(mask), replacement=255 - base, output_path=out)
++    for args in (
++        dict(replacement=base),
++        dict(replacement=base[1:]),
++        dict(replacement=255 - base, prompt="procedural"),
++        dict(replacement=255 - base, bbox=(0.2, 0.3, 0.4, 0.5)),
++    ):
++        with pytest.raises(ValueError):
++            edit_image_region(base, mask=mask, output_path=out, **args)
++        assert out.read_bytes() == b"old"
++
++
++def test_replacement_bbox_and_low_byte_values():
++    base = np.ones((32, 32, 3), dtype=np.uint8)
++    result = edit_image_region(base, replacement=np.full_like(base, 255), bbox=(8, 8, 24, 24))
++    np.testing.assert_allclose(result["rgb"][:8], 1.0 / 255)
++    assert (result["rgb"][16, 16] == 1.0).all()
+
+From 0992bbecf9d35df6be369b688e94aeed01dde0d5 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:07:32 +0100
+Subject: [PATCH 4/4] =?UTF-8?q?[add-f12-extension]=20=D0=9F=D0=B5=D1=80?=
+ =?UTF-8?q?=D0=B5=D0=B4=D0=B0=D1=87=D0=B0=20=D0=B7=D0=B0=D0=BC=D0=B5=D0=BD?=
+ =?UTF-8?q?=D1=8B=20=D0=B4=D0=B5=D1=82=D0=B0=D0=BB=D0=B8=20=D1=87=D0=B5?=
+ =?UTF-8?q?=D1=80=D0=B5=D0=B7=20NexusImageExtension.edit=5Fregion?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F12-I04.ru.md             | 16 ++++++++++++++++
+ nexus_image/extension.py             |  2 ++
+ tests_image/test_titan_f12_detail.py | 17 +++++++++++++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+index bd871ee..b78fc6c 100644
+--- a/docs/TITAN-F12-I04.ru.md
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -26,3 +26,19 @@ print(result["changed_pixels"], result["locked_pixels"])
+ до запуска модели. Тест пустой маски не подтверждает качество модели.
+ Проверка: `python -m pytest -q tests_image/test_titan_f12_detail.py
+ tests_image/test_rewriting_contract.py`. Модели и GPU не нужны.
++
++В расширении задавать полный путь не нужно:
++
++```python
++from nexus_image import NexusImageExtension
++
++result = NexusImageExtension().edit_region(
++    "before.png", replacement="after.png", mask="mask.png",
++    output_dir="out", stem="detail", remember=False,
++)
++print(result["image_path"])  # out/detail.png
++```
++
++С отдельным именем файла и `remember=False` прежняя привязка в памяти
++не меняется. При необходимости сохраните новую привязку штатным способом:
++`remember=True` обновит существующий якорь только после успешной записи.
+diff --git a/nexus_image/extension.py b/nexus_image/extension.py
+index e0112b7..0915315 100644
+--- a/nexus_image/extension.py
++++ b/nexus_image/extension.py
+@@ -348,6 +348,7 @@ class NexusImageExtension:
+         output_dir: str | Path = ".",
+         stem: str = "edited_region",
+         mask=None,
++        replacement: Any | None = None,
+         bbox: list[float] | tuple[float, ...] | None = None,
+         region: str | None = None,
+         patch_layers: list[dict[str, Any]] | None = None,
+@@ -370,6 +371,7 @@ class NexusImageExtension:
+             prompt=prompt,
+             output_path=out_path,
+             mask=mask,
++            replacement=replacement,
+             bbox=bbox,
+             region=region,
+             patch_layers=patch_layers,
+diff --git a/tests_image/test_titan_f12_detail.py b/tests_image/test_titan_f12_detail.py
+index 9a3e1c1..a7c5df1 100644
+--- a/tests_image/test_titan_f12_detail.py
++++ b/tests_image/test_titan_f12_detail.py
+@@ -62,3 +62,20 @@ def test_replacement_bbox_and_low_byte_values():
+     result = edit_image_region(base, replacement=np.full_like(base, 255), bbox=(8, 8, 24, 24))
+     np.testing.assert_allclose(result["rgb"][:8], 1.0 / 255)
+     assert (result["rgb"][16, 16] == 1.0).all()
++
++
++def test_extension_saves_local_replacement_and_keeps_original(tmp_path):
++    from nexus_image import NexusImageExtension
++
++    base, mask = source()
++    before = base.copy()
++    result = NexusImageExtension().edit_region(
++        base, replacement=255 - base, mask=mask, output_dir=tmp_path, stem="edited", remember=False
++    )
++    assert result["image_path"] == str(tmp_path / "edited.png")
++    with Image.open(result["image_path"]) as image:
++        actual = np.asarray(image.convert("RGB"))
++    np.testing.assert_array_equal(base, before)
++    np.testing.assert_array_equal(actual[mask == 0], base[mask == 0])
++    np.testing.assert_array_equal(actual[mask == 255], 255 - base[mask == 255])
++    assert result["changed_pixels"] == np.any(actual != base, axis=2).sum()

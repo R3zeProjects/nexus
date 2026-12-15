@@ -1,0 +1,1004 @@
+From 8a80c8307e64329e6766fcb1faaa9f9a960a99f0 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:15:17 +0100
+Subject: [PATCH 1/4] =?UTF-8?q?[add-cli-detail]=20=D0=97=D0=B0=D0=BC=D0=B5?=
+ =?UTF-8?q?=D0=BD=D0=B0=20=D0=BF=D0=BE=20=D0=BC=D0=B0=D1=81=D0=BA=D0=B5=20?=
+ =?UTF-8?q?=D0=B8=D0=BB=D0=B8=20=D0=BE=D0=B1=D0=BB=D0=B0=D1=81=D1=82=D0=B8?=
+ =?UTF-8?q?=20=D0=B1=D0=B5=D0=B7=20=D0=BC=D0=BE=D0=B4=D0=B5=D0=BB=D0=B8=20?=
+ =?UTF-8?q?=D1=87=D0=B5=D1=80=D0=B5=D0=B7=20nexus=20replace?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F12-I04.ru.md       |  25 +++++++
+ nexus_simple/nexus_cli.py      |  62 ++++++++++++++++-
+ tests/test_titan_detail_cli.py | 117 +++++++++++++++++++++++++++++++++
+ 3 files changed, 203 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_titan_detail_cli.py
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+index b78fc6c..518a6c7 100644
+--- a/docs/TITAN-F12-I04.ru.md
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -42,3 +42,28 @@ print(result["image_path"])  # out/detail.png
+ С отдельным именем файла и `remember=False` прежняя привязка в памяти
+ не меняется. При необходимости сохраните новую привязку штатным способом:
+ `remember=True` обновит существующий якорь только после успешной записи.
++
++## Командная строка
++
++Для двух совмещённых изображений одного размера не нужны модель или GPU.
++Достаточно зависимостей `image`. Штатная команда `nexus edit` для правки
++по текстовому запросу не меняется.
++
++```console
++nexus replace before.png after.png --mask mask.png -o detail.png
++nexus replace before.png after.png --region 0.1,0.2,0.6,0.7 -o crop.png --json
++```
++
++Выберите либо маску, либо прямоугольник в долях ширины и высоты, слева
++направо и сверху вниз. Выход — RGB в PNG с исходной геометрией, а не
++обрезка. Без `-o` используется `nexus_replaced.png`. С `--json` смотрите
++`image_path`, `changed_pixels`, `edited_pixels` и `locked_pixels`.
++
++По умолчанию существующий результат не перезаписывается. Для сохранения
++прежней версии дайте новому файлу другое имя. С `--overwrite` заменяется
++только готовый выходной файл. Оригинал, замена, маска и символические
++ссылки запрещены как назначение даже с этим флагом. Публикация нового
++файла без перезаписи требует файловой системы с жёсткими ссылками.
++Код 2 — неверные аргументы, 1 — правка или сохранение не удались.
++
++Проверка: `python -m pytest -q tests/test_titan_detail_cli.py tests/test_nexus_cli.py`.
+diff --git a/nexus_simple/nexus_cli.py b/nexus_simple/nexus_cli.py
+index df7cb3e..3c7496e 100644
+--- a/nexus_simple/nexus_cli.py
++++ b/nexus_simple/nexus_cli.py
+@@ -1,4 +1,4 @@
+-"""Unified Nexus AI CLI (`nexus`): doctor, chat, draw, edit, studio, code, engine.
++"""Unified Nexus AI CLI (`nexus`): doctor, chat, draw, edit, replace, studio, code, engine.
+ 
+ Zero third-party imports at module load time so `pip install` minimal wheels and
+ offline environments keep fast startup (<50 ms) and clean import boundaries.
+@@ -234,6 +234,54 @@ def _cmd_image(args: argparse.Namespace) -> int:
+     return 0
+ 
+ 
++def _cmd_replace(args: argparse.Namespace) -> int:
++    """Apply a registered RGB detail locally. Never publish a partial PNG or overwrite an input."""
++    import tempfile
++
++    try:
++        from nexus_image import edit_image_region
++    except ModuleNotFoundError as exc:
++        if exc.name not in {"numpy", "PIL"}:
++            raise
++        raise RuntimeError(
++            f'{exc}\nInstall image dependencies: python -m pip install "numpy>=1.24" "Pillow>=10.0"'
++        ) from None
++
++    original = Path(args.image).expanduser()
++    replacement = Path(args.replacement).expanduser()
++    mask = Path(args.mask).expanduser() if args.mask is not None else None
++    out = Path(args.out).expanduser()
++    if out.suffix.casefold() != ".png":
++        raise ValueError("use a lossless .png output")
++    for path in (original, replacement, mask):
++        if path is not None and not path.is_file():
++            raise ValueError(f"input file not found: {path}")
++    if out.is_symlink() or (
++        out.exists() and any(out.samefile(path) for path in (original, replacement, mask) if path is not None)
++    ):
++        raise ValueError("output must not be a symlink or an input file")
++    if out.exists() and not args.overwrite:
++        raise ValueError(f"{out} exists; choose a different --out or use --overwrite")
++
++    out.parent.mkdir(parents=True, exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".nexus-detail-") as directory:
++        staged = Path(directory) / "detail.png"
++        result = edit_image_region(
++            original, replacement=replacement, mask=mask, bbox=args.region, output_path=staged
++        )
++        if args.overwrite:
++            os.replace(staged, out)
++        else:
++            # Create only: a concurrent writer must not be overwritten after our initial check.
++            os.link(staged, out)
++
++    if args.json:
++        print(json.dumps({**result, "image_path": str(out)}))
++    else:
++        print(f"Saved {out} (changed={result['changed_pixels']}, locked={result['locked_pixels']})")
++    return 0
++
++
+ def _cmd_native_chat(args: argparse.Namespace) -> int:
+     from dataclasses import replace
+ 
+@@ -344,6 +392,16 @@ def build_parser() -> argparse.ArgumentParser:
+     p_edit.add_argument("--seed", type=int, default=None, help="Deterministic seed")
+     p_edit.add_argument("--model-dir", default=None, help="Local diffusion model directory")
+ 
++    p_replace = sub.add_parser("replace", help="Replace an aligned detail locally without a model")
++    p_replace.add_argument("image", help="Original RGB image")
++    p_replace.add_argument("replacement", help="Aligned replacement image of the same size")
++    selection = p_replace.add_mutually_exclusive_group(required=True)
++    selection.add_argument("--mask", help="Grayscale mask: black keeps, white replaces, gray blends")
++    selection.add_argument("--region", type=_parse_region, help="Normalized left,top,right,bottom (0..1)")
++    p_replace.add_argument("-o", "--out", default="nexus_replaced.png", help="Destination PNG")
++    p_replace.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
++    p_replace.add_argument("--json", action="store_true", help="Print output path and pixel counts as JSON")
++
+     p_nchat = sub.add_parser("native", help="Run local GGUF inference directly on native nexus-engine")
+     p_nchat.add_argument("--model", required=True, help="Path to local .gguf model")
+     p_nchat.add_argument("prompt", help="Prompt text")
+@@ -397,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
+     try:
+         if args.command in ("draw", "edit"):
+             return _cmd_image(args)
++        if args.command == "replace":
++            return _cmd_replace(args)
+         if args.command == "native":
+             return _cmd_native_chat(args)
+     except (OSError, RuntimeError, ValueError, ImportError) as exc:
+diff --git a/tests/test_titan_detail_cli.py b/tests/test_titan_detail_cli.py
+new file mode 100644
+index 0000000..5b63512
+--- /dev/null
++++ b/tests/test_titan_detail_cli.py
+@@ -0,0 +1,117 @@
++"""Public CPU-only local replacement. The model-based edit command is separate."""
++
++import json
++import os
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from nexus_simple import nexus_cli
++
++
++def test_minimal_install_does_not_require_a_checkout(tmp_path):
++    root = Path(__file__).resolve().parents[1]
++    command = [sys.executable, "-S", "-m", "nexus_simple.nexus_cli", "replace"]
++    env = {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8"}
++    options = {
++        "cwd": root,
++        "env": env,
++        "text": True,
++        "capture_output": True,
++        "timeout": 15,
++        "encoding": "utf-8",
++    }
++    help_text = subprocess.run([*command, "--help"], check=False, **options)
++    assert help_text.returncode == 0 and "--mask" in help_text.stdout
++    source = tmp_path / "input.png"
++    source.touch()
++    args = [str(source), str(source), "--mask", str(source), "-o", str(tmp_path / "out.png")]
++    error = subprocess.run([*command, *args], check=False, **options)
++    assert error.returncode == 1
++    assert "python -m pip install" in error.stderr and "Pillow" in error.stderr
++    assert "Traceback" not in error.stderr and " -e " not in error.stderr
++
++
++@pytest.fixture
++def originals(tmp_path):
++    image = pytest.importorskip("PIL.Image")
++    pytest.importorskip("numpy")
++    base, patch, mask = [tmp_path / f"{name}.png" for name in ("before", "after", "mask")]
++    image.new("RGB", (37, 19), (1, 2, 3)).save(base)
++    image.new("RGB", (37, 19), (240, 120, 60)).save(patch)
++    selection = image.new("L", (37, 19), 0)
++    selection.paste(255, (3, 5, 11, 12))
++    selection.save(mask)
++    return ["replace", str(base), str(patch), "--mask", str(mask)]
++
++
++def test_local_png_and_json(originals, tmp_path, capsys):
++    from PIL import Image
++
++    out = tmp_path / "папка" / "result.png"
++    assert nexus_cli.main([*originals, "-o", str(out), "--json"]) == 0
++    data = json.loads(capsys.readouterr().out)
++    assert data["image_path"] == str(out)
++    assert data["changed_pixels"] == data["edited_pixels"] == 56
++    assert data["locked_pixels"] == 37 * 19 - 56
++    with Image.open(out) as image:
++        rgb = image.convert("RGB")
++        assert rgb.getpixel((0, 0)) == (1, 2, 3)
++        assert rgb.getpixel((3, 5)) == (240, 120, 60)
++        assert rgb.getpixel((11, 12)) == (1, 2, 3)
++
++
++def test_one_normalized_region_or_mask(originals, tmp_path, capsys):
++    args = [*originals[:3], "-o", str(tmp_path / "out.png")]
++    for invalid in ([], ["--region", ".1,.2,9,.4"], [*originals[3:], "--region", "0,0,.5,.5"]):
++        with pytest.raises(SystemExit) as exc:
++            nexus_cli.main([*args, *invalid])
++        assert exc.value.code == 2
++    assert nexus_cli.main([*args, "--region", ".1,.2,.6,.7"]) == 0
++    assert "changed" in capsys.readouterr().out
++
++
++def test_inputs_are_never_destinations_even_with_overwrite(originals, tmp_path, capsys):
++    paths = [Path(originals[i]) for i in (1, 2, 4)]
++    alias = tmp_path / "alias.png"
++    os.link(paths[0], alias)
++    for path in (*paths, alias):
++        original = path.read_bytes()
++        assert nexus_cli.main([*originals, "-o", str(path), "--overwrite"]) == 1
++        assert "input" in capsys.readouterr().err
++        assert path.read_bytes() == original
++
++
++def test_existing_output_requires_consent_and_survives_failure(originals, tmp_path, capsys, monkeypatch):
++    import nexus_image
++
++    out = tmp_path / "keep.png"
++    args = [*originals, "-o", str(out)]
++    out.write_bytes(b"old")
++    assert nexus_cli.main(args) == 1
++    assert "--overwrite" in capsys.readouterr().err
++    assert out.read_bytes() == b"old"
++    assert nexus_cli.main([*args, "--overwrite"]) == 0
++    image = out.read_bytes()
++    assert image.startswith(b"\x89PNG")
++    files = set(tmp_path.iterdir())
++
++    def partial_write(*_args, **kwargs):
++        Path(kwargs["output_path"]).write_bytes(b"partial")
++        raise OSError("disk full")
++
++    monkeypatch.setattr(nexus_image, "edit_image_region", partial_write)
++    assert nexus_cli.main([*args, "--overwrite"]) == 1
++    assert "disk full" in capsys.readouterr().err
++    assert out.read_bytes() == image
++    assert set(tmp_path.iterdir()) == files
++
++
++def test_reject_noop_and_lossy_output(originals, tmp_path):
++    out = tmp_path / "absent.png"
++    assert nexus_cli.main([*originals, "-o", str(out.with_suffix(".jpg"))]) == 1
++    originals[2] = originals[1]
++    assert nexus_cli.main([*originals, "-o", str(out)]) == 1
++    assert not out.exists() and not out.with_suffix(".jpg").exists()
+
+From fe14545a37cd238bc79f113c4195da0f54e3ca23 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:17:09 +0100
+Subject: [PATCH 2/4] =?UTF-8?q?[fix-f12-seed]=20=D0=92=D0=BE=D1=81=D0=BF?=
+ =?UTF-8?q?=D1=80=D0=BE=D0=B8=D0=B7=D0=B2=D0=BE=D0=B4=D0=B8=D0=BC=D0=B0?=
+ =?UTF-8?q?=D1=8F=20=D0=B8=D0=BD=D0=B8=D1=86=D0=B8=D0=B0=D0=BB=D0=B8=D0=B7?=
+ =?UTF-8?q?=D0=B0=D1=86=D0=B8=D1=8F=20=D1=80=D0=B5=D0=B3=D0=B8=D0=BE=D0=BD?=
+ =?UTF-8?q?=D0=B0=D0=BB=D1=8C=D0=BD=D1=8B=D1=85=20=D1=8D=D0=BA=D1=81=D0=BF?=
+ =?UTF-8?q?=D0=B5=D1=80=D1=82=D0=BE=D0=B2=20=D0=BC=D0=B5=D0=B6=D0=B4=D1=83?=
+ =?UTF-8?q?=20=D0=BF=D1=80=D0=BE=D1=86=D0=B5=D1=81=D1=81=D0=B0=D0=BC=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F12-I04.ru.md           | 18 +++++++
+ nexus_image/micro_experts.py       | 20 +++++++-
+ tests_image/test_titan_f12_seed.py | 78 ++++++++++++++++++++++++++++++
+ 3 files changed, 115 insertions(+), 1 deletion(-)
+ create mode 100644 tests_image/test_titan_f12_seed.py
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+index 518a6c7..9a5b252 100644
+--- a/docs/TITAN-F12-I04.ru.md
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -67,3 +67,21 @@ nexus replace before.png after.png --region 0.1,0.2,0.6,0.7 -o crop.png --json
+ Код 2 — неверные аргументы, 1 — правка или сохранение не удались.
+ 
+ Проверка: `python -m pytest -q tests/test_titan_detail_cli.py tests/test_nexus_cli.py`.
++
++## T-F12-SEED: повторная правка в другом процессе
++
++Встроенные CPU-эксперты теперь инициализируются независимо от случайного
++хеша строк в Python. Для шести штатных регионов и заготовки `generic`
++закреплена последовательность версии 0.7.4 при CPython 3.12 x64,
++`PYTHONHASHSEED=0`. Для иных имён используется стабильное число из первых
++восьми байт SHA-256 имени в UTF-8. Менять настройки Python не нужно.
++
++С теми же входами, параметрами, библиотеками и CPU-бэкендом сравниваются
++байты PNG при разных `PYTHONHASHSEED`. События до исправления с другой
++случайной солью могли дать другой результат. Не гарантируется совпадение
++между NumPy и PyTorch, версиями библиотек, CPU и GPU. Переданные веса
++не переинициализируются. Аргумент `seed` у правки не изменился: он управляет
++случайной составляющей рендера, а не весами регионального эксперта. Само
++смешивание двух готовых кадров по маске случайность не использует.
++
++Проверка: `python -m pytest -q tests_image/test_titan_f12_seed.py`.
+diff --git a/nexus_image/micro_experts.py b/nexus_image/micro_experts.py
+index 7012099..07e847f 100644
+--- a/nexus_image/micro_experts.py
++++ b/nexus_image/micro_experts.py
+@@ -11,6 +11,7 @@ Each loaded Micro-Expert runs strictly inside its semantic region mask (`sky`, `
+ from __future__ import annotations
+ 
+ from dataclasses import dataclass, field
++import hashlib
+ import io
+ import json
+ import math
+@@ -44,9 +45,26 @@ VALID_REGIONS = (
+ )
+ 
+ 
++# Freeze the 0.7.4 reference (CPython 3.12 x64, PYTHONHASHSEED=0) once.
++# Never ask users to disable process hash randomization to reproduce an edit.
++_REGION_KERNEL_SEEDS = {
++    "sky": 664075299,
++    "water": 542723751,
++    "foliage": 425360922,
++    "plumage_fur": 1414664352,
++    "architecture": 1771655047,
++    "ground_rock": 380610834,
++    "generic": 51811010,
++}
++
++
+ def _init_region_kernels_np(region: str, *, in_ch: int = 7, hidden: int = 16) -> dict[str, Any]:
+     """Build deterministic domain-specialized residual conv weights usable both in PyTorch & pure NumPy."""
+-    rng = _np.random.default_rng(abs(hash(region)) % (2**31) + 101)
++    seed = _REGION_KERNEL_SEEDS.get(region)
++    if seed is None:
++        digest = hashlib.sha256(region.encode("utf-8", errors="surrogatepass")).digest()
++        seed = int.from_bytes(digest[:8], "big")
++    rng = _np.random.default_rng(seed)
+     # w1: (hidden, in_ch, 3, 3), b1: (hidden,), w2: (3, hidden, 1, 1), b2: (3,)
+     w1 = rng.normal(0.0, 0.04, size=(hidden, in_ch, 3, 3)).astype(_np.float32)
+     b1 = _np.zeros((hidden,), dtype=_np.float32)
+diff --git a/tests_image/test_titan_f12_seed.py b/tests_image/test_titan_f12_seed.py
+new file mode 100644
+index 0000000..513ae31
+--- /dev/null
++++ b/tests_image/test_titan_f12_seed.py
+@@ -0,0 +1,78 @@
++"""Stable CPU experts and a public masked edit in separate interpreter processes."""
++
++import json
++import os
++import subprocess
++import sys
++from pathlib import Path
++
++import numpy as np
++
++from nexus_image.micro_experts import MicroRegionExpert
++
++_SCENE = """
++from hashlib import sha256
++import json
++from pathlib import Path
++import sys
++
++import numpy as np
++from PIL import Image
++
++from nexus_image import edit_image_region
++from nexus_image.micro_experts import MicroRegionExpert, VALID_REGIONS
++
++kernels = {}
++for name in (*VALID_REGIONS, "generic", "небо", "небо-2"):
++    values = MicroRegionExpert(name).weights_np
++    kernels[name] = sha256(b"".join(v.tobytes() for v in values.values())).hexdigest()
++original = np.random.default_rng(42).integers(0, 256, (31, 57, 3), dtype=np.uint8)
++mask = np.zeros(original.shape[:2], dtype=np.uint8)
++mask[:16, :21] = 255
++mask[4:13, 9:16] = 0
++mask[22:28, 51:] = 127
++out = Path(sys.argv[1])
++edit_image_region(original, mask=mask, seed=42, output_path=out)
++with Image.open(out) as image:
++    rgb = np.asarray(image.convert("RGB"))
++np.testing.assert_array_equal(rgb[mask == 0], original[mask == 0])
++assert np.any(rgb[mask > 0] != original[mask > 0])
++print(json.dumps({"png": sha256(out.read_bytes()).hexdigest(), "kernels": kernels}))
++"""
++
++
++def test_public_png_and_custom_kernel_match_across_processes(tmp_path):
++    results = []
++    for salt in ("0", "193"):
++        result = subprocess.run(
++            [sys.executable, "-B", "-c", _SCENE, str(tmp_path / f"{salt}.png")],
++            cwd=Path(__file__).resolve().parents[1],
++            env={
++                **os.environ,
++                "PYTHONHASHSEED": salt,
++                "PYTHONIOENCODING": "utf-8",
++                "OMP_NUM_THREADS": "1",
++                "OPENBLAS_NUM_THREADS": "1",
++                "MKL_NUM_THREADS": "1",
++            },
++            text=True,
++            encoding="utf-8",
++            capture_output=True,
++            check=True,
++            timeout=90,
++        )
++        results.append(json.loads(result.stdout))
++    assert results[0]["png"] == results[1]["png"]
++    assert results[0]["kernels"] == results[1]["kernels"]
++    assert len(set(results[0]["kernels"].values())) == 9
++
++
++def test_plumage_preserves_reference_sequence_and_supplied_weights():
++    # 0.7.4 CPython 3.12 x64, PYTHONHASHSEED=0. Last channel has no structured filter.
++    expected = np.random.default_rng(1414664352).normal(0, 0.04, (16, 7, 3, 3)).astype(np.float32)
++    weights = MicroRegionExpert("plumage_fur").weights_np
++    np.testing.assert_array_equal(weights["conv1.weight"][-1], expected[-1])
++    supplied = {k: np.full_like(v, 0.5) for k, v in weights.items()}
++    expert = MicroRegionExpert("water", weights_np=supplied)
++    for value in expert.weights_np.values():
++        np.testing.assert_array_equal(value, 0.5)
+
+From 40c33046511ca502693a999fa7a381729b26d2cc Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:25:10 +0100
+Subject: [PATCH 3/4] =?UTF-8?q?[add-f04-s08-recipient]=20=D0=98=D0=BC?=
+ =?UTF-8?q?=D0=B5=D0=BD=D0=BE=D0=B2=D0=B0=D0=BD=D0=BD=D1=8B=D0=B9=20=D0=BB?=
+ =?UTF-8?q?=D0=BE=D0=BA=D0=B0=D0=BB=D1=8C=D0=BD=D1=8B=D0=B9=20=D0=BF=D0=BE?=
+ =?UTF-8?q?=D0=BB=D1=83=D1=87=D0=B0=D1=82=D0=B5=D0=BB=D1=8C=20=D1=81=20?=
+ =?UTF-8?q?=D1=82=D0=BE=D1=87=D0=BD=D0=BE=D0=B9=20=D0=BF=D1=80=D0=BE=D0=B2?=
+ =?UTF-8?q?=D0=B5=D1=80=D0=BA=D0=BE=D0=B9=20=D0=B8=D1=81=D1=85=D0=BE=D0=B4?=
+ =?UTF-8?q?=D0=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F04-DELIVERY.ru.md     | 17 ++++++++++
+ nexus_f04/delivery.py             | 32 +++++++++++++++++-
+ tests/test_titan_f04_recipient.py | 55 +++++++++++++++++++++++++++++++
+ 3 files changed, 103 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_titan_f04_recipient.py
+
+diff --git a/docs/TITAN-F04-DELIVERY.ru.md b/docs/TITAN-F04-DELIVERY.ru.md
+index 3bfe4de..2c72a63 100644
+--- a/docs/TITAN-F04-DELIVERY.ru.md
++++ b/docs/TITAN-F04-DELIVERY.ru.md
+@@ -40,3 +40,20 @@
+ внешних ожиданий. Повреждённую или отсутствующую базу нельзя молча заменить.
+ Проверены локальная SQLite и аварийный выход процесса после commit; сеть,
+ боевые получатели, отключение питания и штатная приёмка S08 не проверены.
++
++## S08: именованный локальный получатель
++
++`LocalRecipient("processor-a", receive)` связывает доверенную функцию в
++этом процессе с одним именем. При вызове `target(delivery)` чужое имя
++отклоняется **до** передачи текста функции. Возвращать нужно наблюдаемый
++`DeliveryAck`: тот же получатель, идентификатор доставки, исходная связь
++и точный текст, включая пробелы, NUL и переводы строк. Совпадения одного
++текста недостаточно. Пустой ответ и `True` подтверждениями не являются.
++
++В результате остаётся фактический конечный статус, в том числе `reject`
++или `conflict`: подтверждение обработки не означает успешную запись.
++Назначение обработчика и достоверность его ответа контролирует владелец.
++Адаптер не проверяет честность произвольного кода, не заменяет проверку
++прав, не ведёт журнал самостоятельно и не запускает сетевые запросы.
++
++Проверка: `python -m pytest -q tests/test_titan_f04_recipient.py`.
+diff --git a/nexus_f04/delivery.py b/nexus_f04/delivery.py
+index 58c9274..625bf98 100644
+--- a/nexus_f04/delivery.py
++++ b/nexus_f04/delivery.py
+@@ -15,7 +15,7 @@ from .bounds import _check
+ from .bridge import ArchiveBridge, TransferEntry
+ from .transfer import Outcome, Task
+ 
+-__all__ = ["Delivery", "DeliveryAck", "DeliveryJournal", "DeliveryMismatch", "DeliveryRequest"]
++__all__ = ["Delivery", "DeliveryAck", "DeliveryJournal", "DeliveryMismatch", "DeliveryRequest", "LocalRecipient"]
+ 
+ 
+ class DeliveryMismatch(ValueError):
+@@ -46,6 +46,36 @@ class DeliveryAck:
+             raise TypeError("expected an independently observed Outcome")
+ 
+ 
++@dataclass(frozen=True, slots=True, repr=False)
++class LocalRecipient:
++    """Trusted in-process handler bound to one recipient; no transport, retry or synthetic ACK."""
++
++    recipient: str
++    receive: Callable[[Delivery], DeliveryAck]
++
++    def __post_init__(self):
++        _label("recipient", self.recipient, 128)
++        if not callable(self.receive):
++            raise TypeError("expected a local receiver")
++
++    def __call__(self, delivery: Delivery) -> DeliveryAck:
++        if type(delivery) is not Delivery or type(delivery.task) is not Task:
++            raise TypeError("expected a delivery with its exact task")
++        if delivery.recipient != self.recipient:
++            raise DeliveryMismatch("wrong local recipient")
++        ack = self.receive(delivery)
++        if type(ack) is not DeliveryAck:
++            raise TypeError("expected an independently observed DeliveryAck")
++        if (
++            ack.delivery_id != delivery.delivery_id
++            or ack.recipient != self.recipient
++            or ack.outcome.link != delivery.task.link
++            or ack.outcome.payload != delivery.task.payload
++        ):
++            raise DeliveryMismatch("recipient did not confirm the selected delivery exactly")
++        return ack
++
++
+ @dataclass(frozen=True, slots=True, repr=False)
+ class DeliveryRequest:
+     """The owner decides whether this recipient may participate at this revision."""
+diff --git a/tests/test_titan_f04_recipient.py b/tests/test_titan_f04_recipient.py
+new file mode 100644
+index 0000000..7785734
+--- /dev/null
++++ b/tests/test_titan_f04_recipient.py
+@@ -0,0 +1,55 @@
++"""One explicit local destination; no retries, network transport or journal here."""
++
++import unittest
++from dataclasses import replace
++
++from nexus_f04.batch import Link
++from nexus_f04.delivery import Delivery, DeliveryAck, DeliveryMismatch, LocalRecipient
++from nexus_f04.transfer import Outcome, Task
++
++
++class LocalRecipientTests(unittest.TestCase):
++    def setUp(self):
++        self.payload = "  Синяя линия 🌒\r\nСиний\x00 e\u0301  "
++        self.record = Delivery("a", "delivery-a", Task(Link("a" * 64, 0), 0, self.payload))
++        self.ack = DeliveryAck("delivery-a", "a", Outcome(Link("a" * 64, 0), self.payload, "reject", "r1"))
++
++    def test_wrong_recipient_is_refused_before_any_call(self):
++        calls = []
++        target = LocalRecipient("b", calls.append)
++        with self.assertRaises(DeliveryMismatch):
++            target(self.record)
++        with self.assertRaises(TypeError):
++            target(self.record.task)
++        self.assertEqual(calls, [])
++        with self.assertRaises(ValueError):
++            LocalRecipient(" b", calls.append)
++        with self.assertRaises(TypeError):
++            LocalRecipient("b", None)
++
++    def test_return_exact_observation_including_rejection(self):
++        calls = []
++
++        def accept(record):
++            calls.append(record)
++            return self.ack
++
++        target = LocalRecipient("a", accept)
++        self.assertIs(target(self.record), self.ack)
++        self.assertEqual(calls, [self.record])
++        self.assertEqual(self.ack.outcome.status, "reject")
++        self.assertNotIn(self.payload, repr(target))
++
++    def test_a_valid_ack_for_a_different_delivery_is_never_accepted(self):
++        ack = self.ack
++        for wrong in (
++            replace(ack, recipient="b"),
++            replace(ack, delivery_id="delivery-b"),
++            replace(ack, outcome=replace(ack.outcome, payload=self.payload.strip())),
++            replace(ack, outcome=replace(ack.outcome, link=Link("a" * 64, 1))),
++        ):
++            with self.subTest(wrong=wrong), self.assertRaises(DeliveryMismatch):
++                LocalRecipient("a", lambda _, observed=wrong: observed)(self.record)
++        for unsupported in (None, True, self.ack.outcome):
++            with self.assertRaises(TypeError):
++                LocalRecipient("a", lambda _, observed=unsupported: observed)(self.record)
+
+From 2e6a2d3093a5eed20cf7945a060e6d44f7932763 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:26:50 +0100
+Subject: [PATCH 4/4] =?UTF-8?q?[add-f04-s08-dispatch]=20=D0=9B=D0=BE=D0=BA?=
+ =?UTF-8?q?=D0=B0=D0=BB=D1=8C=D0=BD=D0=B0=D1=8F=20=D0=B4=D0=BE=D1=81=D1=82?=
+ =?UTF-8?q?=D0=B0=D0=B2=D0=BA=D0=B0=20=D0=BE=D0=B4=D0=BD=D0=BE=D0=B9=20?=
+ =?UTF-8?q?=D0=B7=D0=B0=D0=B4=D0=B0=D1=87=D0=B8=20=D0=BF=D0=BE=D0=B4=20?=
+ =?UTF-8?q?=D0=BE=D0=B1=D1=89=D0=B5=D0=B9=20=D1=80=D0=B5=D0=B2=D0=B8=D0=B7?=
+ =?UTF-8?q?=D0=B8=D0=B5=D0=B9=20=D1=81=20=D0=B2=D0=BE=D1=81=D1=81=D1=82?=
+ =?UTF-8?q?=D0=B0=D0=BD=D0=BE=D0=B2=D0=BB=D0=B5=D0=BD=D0=B8=D0=B5=D0=BC=20?=
+ =?UTF-8?q?=D0=BA=D0=B2=D0=B8=D1=82=D0=B0=D0=BD=D1=86=D0=B8=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/TITAN-F04-DELIVERY.ru.md |  54 +++++++++-
+ nexus_f04/delivery.py         |  52 +++++++--
+ tests/test_f04_delivery.py    | 193 ++++++++++++++++++++++++++++++++--
+ 3 files changed, 285 insertions(+), 14 deletions(-)
+
+diff --git a/docs/TITAN-F04-DELIVERY.ru.md b/docs/TITAN-F04-DELIVERY.ru.md
+index 2c72a63..807f751 100644
+--- a/docs/TITAN-F04-DELIVERY.ru.md
++++ b/docs/TITAN-F04-DELIVERY.ru.md
+@@ -9,8 +9,8 @@
+ прав выполняются для каждой записи; запись, восстановление из другой копии
+ и штатный фасад не используются.
+ 
+-`nexus_f04.delivery.DeliveryJournal` не отправляет данные и не заменяет
+-штатную маршрутизацию. Это opt-in журнал для одного архивированного плана.
++`nexus_f04.delivery.DeliveryJournal` не заменяет штатную маршрутизацию.
++Вызов локального обработчика возможен только через явный `dispatch_one`. Это opt-in журнал для одного архивированного плана.
+ Владелец передаёт точную `TransferEntry`, упорядоченный список получателей и
+ свой уникальный идентификатор поколения журнала:
+ 
+@@ -57,3 +57,53 @@
+ прав, не ведёт журнал самостоятельно и не запускает сетевые запросы.
+ 
+ Проверка: `python -m pytest -q tests/test_titan_f04_recipient.py`.
++
++## S08-DISPATCH: одна операция одному получателю
++
++```python
++from nexus_f04.delivery import LocalRecipient
++
++target = LocalRecipient("processor-b", receive)
++ack = journal.dispatch_one(
++    "processor-b",
++    target=target,
++    check_archive=check_archive,
++    check_recipient=check_recipient,
++)
++if ack is not None:
++    print(ack.outcome.status, ack.outcome.receipt_id)
++```
++
++Здесь `journal` создан или вновь открыт, как описано выше. `receive` —
++доверенная локальная функция владельца: она принимает одну `Delivery`,
++сохраняет собственный результат по ключу `delivery_id` и возвращает
++фактически прочитанный `DeliveryAck`. На повторе нужен прежний результат
++с той же квитанцией, а не новая запись. Полный пример с независимым
++локальным SQLite-получателем есть в `tests/test_f04_delivery.py`.
++
++1. Перед вызовом владелец обеспечивает исключительное право обработки
++   журнала и удерживает общую ревизию разрешений до использования результата.
++   При несовпадении имени обработчик вообще не вызывается.
++2. Проверяются обе копии плана и **весь** состав получателей. Правило
++   `check_recipient` должно явно разрешать действие `dispatch` на этапах
++   `access` и `release`, затем `acknowledge` при записи подтверждения.
++   Отказ одного участника блокирует выдачу. Для выбранного получателя
++   берётся первая неподтверждённая задача. Если её нет, возвращается
++   `None` без вызова обработчика; у других получателей работа может остаться.
++3. Обработчик вызывается один раз без открытой транзакции журнала.
++   Перед фиксацией ответа права и содержимое проверяются повторно
++   в исходной ревизии. Возвращается сам проверенный ответ, не флаг успеха.
++4. После исключения или остановки не создавайте новый журнал. Снова
++   получите разрешение, откройте прежний журнал и повторите вызов.
++   Если подтверждение ещё не зафиксировано, ключ будет прежним.
++   Потерянное подтверждение и поздний отзыв не откатывают действие
++   получателя. Гарантии «ровно один раз» нет; автоматических повторов нет.
++
++Проверено на Linux: потеря ответа после записи получателя, остановка
++процесса между двумя фиксациями, отзыв перед выдачей и перед подтверждением,
++подмена получателя, задачи или текста. Это не внешняя доставка, не смена
++штатного фасада и не сквозное удаление S09. У 0.7.4 такого API нет.
++
++```sh
++python -m pytest -q tests/test_f04_delivery.py tests/test_titan_f04_recipient.py
++```
+diff --git a/nexus_f04/delivery.py b/nexus_f04/delivery.py
+index 625bf98..5dd12a2 100644
+--- a/nexus_f04/delivery.py
++++ b/nexus_f04/delivery.py
+@@ -2,11 +2,11 @@
+ 
+ from __future__ import annotations
+ 
++import sqlite3
+ from collections.abc import Callable
+ from contextlib import closing
+ from dataclasses import astuple, dataclass, field, replace
+ from pathlib import Path
+-import sqlite3
+ 
+ from ._archive_types import guard
+ from ._document_types import _label
+@@ -137,8 +137,9 @@ class DeliveryJournal:
+         if self.bridge._revision() != revision:
+             raise PermissionError("authority changed during delivery")
+ 
+-    def _authorized(self, action, check_archive, check_recipient):
+-        revision = self.bridge._revision()
++    def _authorized(self, action, check_archive, check_recipient, *, revision=None):
++        if revision is None:
++            revision = self.bridge._revision()
+         requests = tuple(DeliveryRequest(action, "access", revision, self.entry, r) for r in self.recipients)
+         for q in requests:
+             self._same(revision)
+@@ -206,20 +207,59 @@ class DeliveryJournal:
+ 
+     def pending(self, *, check_archive: Callable, check_recipient: Callable) -> tuple[Delivery, ...]:
+         """Resume from the journal, skipping only committed, matching acknowledgements."""
+-        revision, deliveries = self._authorized("pending", check_archive, check_recipient)
++        _, result = self._pending("pending", check_archive, check_recipient)
++        return result
++
++    def _pending(self, action, check_archive, check_recipient):
++        revision, deliveries = self._authorized(action, check_archive, check_recipient)
+         with self._connect() as db, db:
+             db.execute("BEGIN")
+             acknowledged = self._read(db, deliveries)
+         result = tuple(d for d in deliveries if d.delivery_id not in acknowledged)
+         self._same(revision)
+-        return result
++        return revision, result
++
++    def dispatch_one(
++        self,
++        recipient: str,
++        *,
++        target: LocalRecipient,
++        check_archive: Callable,
++        check_recipient: Callable,
++    ) -> DeliveryAck | None:
++        """Call one named local handler once. None means this recipient has no pending tasks.
++
++        The caller holds the shared authority lease through the entire operation.
++        A lost acknowledgement requires an idempotent recipient, not an automatic retry.
++        """
++        _label("recipient", recipient, 128)
++        if type(target) is not LocalRecipient:
++            raise TypeError("expected an explicitly bound LocalRecipient")
++        if recipient != target.recipient or recipient not in self.recipients:
++            raise DeliveryMismatch("wrong or unknown local recipient")
++
++        revision, pending = self._pending("dispatch", check_archive, check_recipient)
++        selected = next((item for item in pending if item.recipient == recipient), None)
++        self._same(revision)
++        if selected is None:
++            return None
++
++        # No journal transaction spans receiver code. Re-check the original revision
++        # and both archive copies before even an identical acknowledgement is accepted.
++        observed = target(selected)
++        self._same(revision)
++        self._record(observed, check_archive, check_recipient, revision=revision)
++        return observed
+ 
+     def acknowledge(self, ack: DeliveryAck, *, check_archive, check_recipient) -> bool:
+         """Record one independently observed outcome; False is an identical replay."""
++        return self._record(ack, check_archive, check_recipient)
++
++    def _record(self, ack, check_archive, check_recipient, *, revision=None):
+         if type(ack) is not DeliveryAck:
+             raise TypeError("expected an independently observed DeliveryAck")
+         delivery_id, observed = ack.delivery_id, ack.outcome
+-        revision, deliveries = self._authorized("acknowledge", check_archive, check_recipient)
++        revision, deliveries = self._authorized("acknowledge", check_archive, check_recipient, revision=revision)
+         match = next((d for d in deliveries if d.delivery_id == delivery_id), None)
+         if match is None or (match.recipient, match.task.link, match.task.payload) != (
+             ack.recipient, observed.link, observed.payload
+diff --git a/tests/test_f04_delivery.py b/tests/test_f04_delivery.py
+index 3414e06..09b2efa 100644
+--- a/tests/test_f04_delivery.py
++++ b/tests/test_f04_delivery.py
+@@ -1,19 +1,40 @@
+ """Optional S08 delivery journal with exact synthetic Python payloads."""
+-from dataclasses import replace
+-from pathlib import Path
+-from tempfile import TemporaryDirectory
+ import multiprocessing
+ import os
++import sqlite3
+ import unittest
++from contextlib import closing
++from dataclasses import replace
++from pathlib import Path
++from tempfile import TemporaryDirectory
+ 
+ from nexus_f04.archive import ColdArchive
++from nexus_f04.batch import Link
+ from nexus_f04.bridge import ArchiveBridge, TransferEntry
+-from nexus_f04.delivery import DeliveryAck, DeliveryJournal, DeliveryMismatch
++from nexus_f04.delivery import DeliveryAck, DeliveryJournal, DeliveryMismatch, LocalRecipient
+ from nexus_f04.documents import Key, Material
+ from nexus_f04.prepared import PreparedStore
+ from nexus_f04.transfer import Omission, Outcome, Scope, TransferPlan
+ 
+ 
++def receive_local(path, delivery, status="written"):
++    """Read back the committed outcome, including the receiver's own receipt on first accept."""
++    with closing(sqlite3.connect(path)) as db:
++        with db:
++            db.execute(
++                "CREATE TABLE IF NOT EXISTS received (id TEXT PRIMARY KEY, recipient TEXT, "
++                "fingerprint TEXT, ordinal INTEGER, payload TEXT, status TEXT, receipt TEXT)"
++            )
++            link = delivery.task.link
++            db.execute(
++                "INSERT OR IGNORE INTO received VALUES (?, ?, ?, ?, ?, ?, hex(randomblob(16)))",
++                (delivery.delivery_id, delivery.recipient, link.fingerprint, link.ordinal,
++                 delivery.task.payload, status),
++            )
++        row = db.execute("SELECT * FROM received WHERE id=?", (delivery.delivery_id,)).fetchone()
++    return DeliveryAck(row[0], row[1], Outcome(Link(row[2], row[3]), row[4], row[5], row[6]))
++
++
+ class DeliveryTest(unittest.TestCase):
+     def setUp(self):
+         tmp = TemporaryDirectory()
+@@ -31,7 +52,7 @@ class DeliveryTest(unittest.TestCase):
+         page = Material(Key("demo", "owner", "doc", 1), "source", self.body)
+         raw = TransferPlan(scope, "work", (page, page, page))
+         self.plan = raw.omit((Omission(raw.parts[0].key, "omit-proof"),))
+-        self.rights = dict(check_archive=lambda q: q.scope == scope, check_recipient=lambda q: True)
++        self.rights = {"check_archive": lambda q: q.scope == scope, "check_recipient": lambda q: True}
+         r = self.p2.prepare(self.plan, retain=True, check=self.rights["check_archive"])
+         self.entry = TransferEntry("work", self.bridge.save("work", r, retain=True, check=self.rights["check_archive"]))
+         self.path = root / "delivery.db"
+@@ -109,5 +130,165 @@ class DeliveryTest(unittest.TestCase):
+             child.join()
+             self.fail("acknowledgement child did not exit")
+         self.assertEqual(child.exitcode, 79)
+-        reopened = DeliveryJournal(self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1")
++        reopened = DeliveryJournal(
++            self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1"
++        )
++        self.assertEqual(reopened.pending(**self.rights), tuple(rest))
++
++    def test_dispatch_one_targets_only_the_selected_recipient(self):
++        journal = self.journal()
++        a1, a2, b1, b2 = journal.pending(**self.rights)
++        calls = []
++        store = self.path.with_name("receiver-b.db")
++
++        def receiver(delivery):
++            calls.append(delivery)
++            # No transaction may span the call into the receiver.
++            with closing(sqlite3.connect(self.path, timeout=0)) as db:
++                db.execute("BEGIN IMMEDIATE")
++            return receive_local(store, delivery, "reject" if delivery == b1 else "written")
++
++        target = LocalRecipient("processor-b", receiver)
++        observed = journal.dispatch_one("processor-b", target=target, **self.rights)
++        self.assertEqual(observed.outcome.status, "reject")
++        self.assertEqual(observed.outcome.payload, self.body)
++        self.assertEqual(calls, [b1])
++        self.assertEqual(journal.pending(**self.rights), (a1, a2, b2))
++        observed = journal.dispatch_one("processor-b", target=target, **self.rights)
++        self.assertEqual(observed.outcome.status, "written")
++        self.assertEqual(calls, [b1, b2])
++        self.assertIsNone(journal.dispatch_one("processor-b", target=target, **self.rights))
++        self.assertEqual(calls, [b1, b2])
++        self.assertEqual(journal.pending(**self.rights), (a1, a2))
++
++    def test_dispatch_refuses_wrong_recipient_or_late_denial_before_call(self):
++        journal = self.journal()
++        calls = []
++        target = LocalRecipient("processor-a", calls.append)
++        with self.assertRaises(DeliveryMismatch):
++            journal.dispatch_one("processor-b", target=target, **self.rights)
++        with self.assertRaises(DeliveryMismatch):
++            journal.dispatch_one("unknown", target=LocalRecipient("unknown", calls.append), **self.rights)
++        with self.assertRaises(TypeError):
++            journal.dispatch_one("processor-a", target=calls.append, **self.rights)
++
++        def deny(q):
++            return not (q.action == "dispatch" and q.phase == "release" and q.recipient == "processor-b")
++
++        with self.assertRaises(PermissionError):
++            journal.dispatch_one(
++                "processor-a", target=target, check_archive=self.rights["check_archive"], check_recipient=deny
++            )
++        self.assertEqual(calls, [])
++        self.assertEqual(len(journal.pending(**self.rights)), 4)
++
++    def test_dispatch_never_commits_another_outcome(self):
++        journal = self.journal()
++        rows = journal.pending(**self.rights)
++        for other in (rows[1], rows[2]):
++            target = LocalRecipient("processor-a", lambda _, d=other: self.outcome(d))
++            with self.assertRaises(DeliveryMismatch):
++                journal.dispatch_one("processor-a", target=target, **self.rights)
++        self.assertEqual(journal.pending(**self.rights), rows)
++
++    def test_dispatch_lost_reply_and_revocation_resume_with_receiver_receipt(self):
++        journal = self.journal()
++        first, *rest = journal.pending(**self.rights)
++        store = self.path.with_name("receiver-a.db")
++        observations = []
++
++        def accept(delivery):
++            result = receive_local(store, delivery)
++            observations.append(result)
++            if len(observations) == 1:
++                raise OSError("reply lost")
++            if len(observations) == 2:
++                self.revision += 1
++            return result
++
++        target = LocalRecipient("processor-a", accept)
++        with self.assertRaisesRegex(OSError, "reply lost"):
++            journal.dispatch_one("processor-a", target=target, **self.rights)
++        self.assertEqual(len(observations), 1)
++        reopened = DeliveryJournal(
++            self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1"
++        )
++        with self.assertRaises(PermissionError):
++            reopened.dispatch_one("processor-a", target=target, **self.rights)
++        self.assertEqual(reopened.pending(**self.rights)[0], first)
++
++        def deny_ack(q):
++            return not (q.action == "acknowledge" and q.phase == "release")
++
++        with self.assertRaises(PermissionError):
++            reopened.dispatch_one(
++                "processor-a",
++                target=target,
++                check_archive=self.rights["check_archive"],
++                check_recipient=deny_ack,
++            )
++        self.assertEqual(reopened.pending(**self.rights)[0], first)
++        result = reopened.dispatch_one("processor-a", target=target, **self.rights)
++        self.assertEqual(result.delivery_id, first.delivery_id)
++        self.assertEqual(observations, [result] * 4)
+         self.assertEqual(reopened.pending(**self.rights), tuple(rest))
++        with closing(sqlite3.connect(store)) as db:
++            self.assertEqual(db.execute("SELECT count(*) FROM received").fetchone(), (1,))
++
++    @unittest.skipUnless("fork" in multiprocessing.get_all_start_methods(), "Linux-style fork required")
++    def test_dispatch_receiver_commit_survives_exit_before_journal_ack(self):
++        journal = self.journal()
++        before = journal.pending(**self.rights)
++        store = self.path.with_name("receiver-crash.db")
++
++        def stop_after_commit(delivery):
++            receive_local(store, delivery)
++            os._exit(81)
++
++        def worker():
++            journal.dispatch_one(
++                "processor-a", target=LocalRecipient("processor-a", stop_after_commit), **self.rights
++            )
++
++        child = multiprocessing.get_context("fork").Process(target=worker)
++        child.start()
++        child.join(timeout=10)
++        if child.is_alive():
++            child.kill()
++            child.join()
++            self.fail("receiver child did not exit")
++        self.assertEqual(child.exitcode, 81)
++        self.assertEqual(journal.pending(**self.rights), before)
++        with closing(sqlite3.connect(store)) as db:
++            original = db.execute("SELECT id, receipt FROM received").fetchall()
++        reopened = DeliveryJournal(
++            self.path, self.bridge, self.entry, self.recipients, journal_id="journal-1"
++        )
++        target = LocalRecipient("processor-a", lambda delivery: receive_local(store, delivery))
++        observed = reopened.dispatch_one("processor-a", target=target, **self.rights)
++        self.assertEqual(original, [(observed.delivery_id, observed.outcome.receipt_id)])
++        self.assertEqual(reopened.pending(**self.rights), before[1:])
++
++    def test_dispatch_does_not_restart_authorization_under_a_fresh_revision(self):
++        journal = self.journal()
++        before = journal.pending(**self.rights)
++        armed = [False]
++
++        def revision():
++            observed = self.revision
++            if armed[0]:
++                # Last read after receiver still observes the old lease. The next
++                # write-side authorization must not silently start a new one.
++                armed[0] = False
++                self.revision += 1
++            return observed
++
++        def receive(delivery):
++            armed[0] = True
++            return self.outcome(delivery)
++
++        switched = replace(journal, bridge=replace(self.bridge, authority_revision=revision))
++        with self.assertRaises(PermissionError):
++            switched.dispatch_one("processor-a", target=LocalRecipient("processor-a", receive), **self.rights)
++        self.assertEqual(self.revision, 9)
++        self.assertEqual(journal.pending(**self.rights), before)

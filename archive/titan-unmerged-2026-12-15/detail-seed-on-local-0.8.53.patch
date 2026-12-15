@@ -1,0 +1,1296 @@
+From 80af147588118662e70edf91726372e41444d719 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:07:49 +0000
+Subject: [PATCH 1/4] =?UTF-8?q?[add-f12-i04]=20=D0=AF=D0=B2=D0=BD=D0=B0?=
+ =?UTF-8?q?=D1=8F=20=D0=BB=D0=BE=D0=BA=D0=B0=D0=BB=D1=8C=D0=BD=D0=B0=D1=8F?=
+ =?UTF-8?q?=20=D0=B7=D0=B0=D0=BC=D0=B5=D0=BD=D0=B0=20=D0=B4=D0=B5=D1=82?=
+ =?UTF-8?q?=D0=B0=D0=BB=D0=B8=20=D0=B2=20=D0=B2=D1=8B=D1=80=D0=BE=D0=B2?=
+ =?UTF-8?q?=D0=BD=D0=B5=D0=BD=D0=BD=D0=BE=D0=BC=20RGB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Опциональный replacement использует существующую композицию, различает маску 1/255 и 1.0, считает фактические RGB8-изменения и не меняет прежний edit. Готовый PNG публикуется без неявного overwrite. API: 18/18 целевых проверок на синтетике, GPU и модели не запускались.
+---
+ docs/TITAN-F12-I04.ru.md             |  37 ++++++++
+ nexus_image/continuity.py            | 127 +++++++++++++++++++++++++-
+ tests_image/test_titan_f12_detail.py | 132 +++++++++++++++++++++++++++
+ 3 files changed, 295 insertions(+), 1 deletion(-)
+ create mode 100644 docs/TITAN-F12-I04.ru.md
+ create mode 100644 tests_image/test_titan_f12_detail.py
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+new file mode 100644
+index 0000000..eb96c64
+--- /dev/null
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -0,0 +1,37 @@
++# F12 I04. Локальная замена детали без модели
++
++Оригинал и замена должны иметь одинаковые размеры и быть уже совмещены.
++Передайте маску той же геометрии или прямоугольник. Маска 0 сохраняет
++исходный пиксель; 255 берёт пиксель замены; 1 в восьмибитной маске
++смешивает с весом 1/255. Для числовой float-маски диапазон 0…1, для
++bool — False/True. Для прямоугольника применяется штатный плавный край.
++
++```python
++from nexus_image import edit_image_region
++
++result = edit_image_region("before.png", replacement="after.png",
++                           mask="mask.png", output_path="detail.png")
++print(result["changed_pixels"], result["locked_pixels"])
++
++# Или ровно одна область: left, top, right, bottom в долях кадра.
++result = edit_image_region("before.png", replacement="after.png",
++                           bbox=(0.1, 0.2, 0.6, 0.7))
++rgb = result["rgb"]  # float RGB 0…1, если output_path не задан
++```
++
++RGB сохраняется в исходной геометрии. Файлы читаются как RGB;
++для массивов целые каналы — 0…255, float — 0…1. Альфа входа, профиль
++цвета и метаданные не переносятся. Режим не подгоняет кадры, не
++дорисовывает по тексту и не загружает модель. Без параметра replacement
++прежний edit_image_region не меняется.
++
++`edited_pixels` — размер положительной маски, `changed_pixels` —
++фактически изменившиеся RGB-пиксели в восьмибитной точности PNG.
++Нулевое изменение, пустая маска или несовпадающая геометрия приводят к
++отказу. Результат с `output_path` создаётся атомарно; по умолчанию не
++заменяет файл. Явный `overwrite=True` разрешает замену обычного выхода,
++но не входов, их жёстких ссылок или символической ссылки назначения.
++Файловая система должна поддерживать жёсткие ссылки для публикации без
++перезаписи. При ошибке исходные файлы и прежний выход сохраняются.
++
++Тест API: `python -m pytest -q tests_image/test_titan_f12_detail.py`.
+diff --git a/nexus_image/continuity.py b/nexus_image/continuity.py
+index 3328033..2d8a6bd 100644
+--- a/nexus_image/continuity.py
++++ b/nexus_image/continuity.py
+@@ -12,7 +12,9 @@ from copy import deepcopy
+ from dataclasses import asdict, dataclass, field
+ import json
+ import math
++import os
+ from pathlib import Path
++from tempfile import TemporaryDirectory
+ import time
+ from typing import Any, Sequence
+ 
+@@ -281,6 +283,118 @@ def _resolve_edit_mask(
+     return _resolve_edit_mask(h, w, bbox=(0.25, 0.25, 0.75, 0.75))
+ 
+ 
++def _detail_rgb(source):
++    """Decode aligned inputs to finite RGB with an explicit range for each dtype."""
++    if isinstance(source, (str, Path)):
++        try:
++            return load_rgb_image(Path(source).expanduser())
++        except _PILImage.DecompressionBombError as exc:
++            raise ValueError(f"image is too large: {exc}") from exc
++    if isinstance(source, TensorCanvas):
++        source = source._arr
++    if isinstance(source, _PILImage.Image):
++        source = _np.asarray(source.convert("RGB"))
++    raw = _np.asarray(source)
++    if raw.ndim != 3 or not raw.size or raw.shape[2] not in (3, 4):
++        raise ValueError("expected a nonempty H×W×3 (RGB) or H×W×4 (RGBA) image")
++    kind = raw.dtype.kind
++    if kind not in "uif":
++        raise ValueError("expected an RGB integer or floating point array")
++    upper = 1 if kind == "f" else 255
++    rgb = raw[..., :3]
++    if not _np.isfinite(rgb).all() or rgb.min() < 0 or rgb.max() > upper:
++        raise ValueError(f"RGB samples must be finite and in [0,{upper}]")
++    return rgb.astype(_np.float32) / upper
++
++
++def _detail_alpha(source, size):
++    """In this opt-in mode byte value 1 always means 1/255, never 100%."""
++    if isinstance(source, (str, Path)):
++        try:
++            with _PILImage.open(Path(source).expanduser()) as image:
++                return _detail_alpha(image, size)
++        except _PILImage.DecompressionBombError as exc:
++            raise ValueError(f"mask is too large: {exc}") from exc
++    if isinstance(source, _PILImage.Image):
++        source = _np.asarray(source.convert("L"))
++    raw = _np.asarray(source)
++    kind = raw.dtype.kind
++    if kind in "ui":
++        if not raw.size or raw.min() < 0 or raw.max() > 255:
++            raise ValueError("integer mask samples must be in [0,255]")
++        raw = raw.astype(_np.float32) / 255.0
++    elif kind not in "bf" or (raw.size and (raw.min() < 0 or raw.max() > 1)):
++        raise ValueError("float mask samples must be in [0,1]")
++    return mask_plane(raw, size)
++
++
++def _write_detail_png(rgb, output_path, inputs, overwrite: bool) -> str:
++    out = Path(output_path).expanduser()
++    if out.suffix.casefold() != ".png":
++        raise ValueError("use a lossless .png output")
++    input_files = tuple(Path(p).expanduser() for p in inputs if isinstance(p, (str, Path)))
++
++    def check_destination() -> None:
++        if out.is_symlink():
++            raise ValueError("output must not be a symlink or an input file")
++        if out.exists():
++            if not out.is_file() or any(out.samefile(path) for path in input_files):
++                raise ValueError("output must be a regular file, not an input file")
++            if not overwrite:
++                raise FileExistsError(f"{out} exists; choose a different output or explicitly overwrite")
++
++    check_destination()
++    out.parent.mkdir(parents=True, exist_ok=True)
++    with TemporaryDirectory(dir=out.parent, prefix=".nexus-detail-") as directory:
++        staged = Path(directory) / "detail.png"
++        _save_rgb_png(rgb, staged)
++        if overwrite:
++            check_destination()
++            os.replace(staged, out)
++        else:
++            # Atomically create the output without replacing a concurrent writer's file.
++            os.link(staged, out)
++    return str(out)
++
++
++def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: bool):
++    """Composite an aligned replacement without inference, grading or a second feather."""
++    if (mask is None) == (bbox is None):
++        raise ValueError("choose exactly one mask or bbox for local replacement")
++    base = _detail_rgb(source)
++    h, w = base.shape[:2]
++    alpha = _detail_alpha(mask, (w, h)) if mask is not None else box_alpha(h, w, bbox)
++    active = alpha > 0
++    count = int(_np.count_nonzero(active))
++    if not count:
++        raise ValueError("empty edit mask")
++    out = composite(base, _detail_rgb(replacement), alpha)
++
++    # Count actual differences in the same precision as _save_rgb_png, not support area.
++    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
++    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
++    changed = int(_np.count_nonzero(_np.any(before != after, axis=1)))
++    if not changed:
++        raise ValueError("replacement did not change any selected RGB pixel")
++    saved = (
++        _write_detail_png(out, output_path, (source, replacement, mask), overwrite)
++        if output_path is not None else ""
++    )
++    return {
++        "kind": "edit_region",
++        "width": w,
++        "height": h,
++        "edited_pixels": count,
++        "changed_pixels": changed,
++        "locked_pixels": h * w - count,
++        "locked_preservation_ratio": round((h * w - count) / (h * w), 4),
++        "style": None,
++        "micro_experts": [],
++        "image_path": saved,
++        "rgb": out if output_path is None else None,
++    }
++
++
+ def edit_image_region(
+     base_image: str | Path | TensorCanvas | Any,
+     *,
+@@ -295,8 +409,19 @@ def edit_image_region(
+     memory: Any | None = None,
+     expert_registry: MicroExpertRegistry | None = None,
+     seed: int = 42,
++    replacement: Any | None = None,
++    overwrite: bool = False,
+ ) -> dict[str, Any]:
+-    """Modify ONLY the masked/specified region of an existing image without re-rendering untouched pixels."""
++    """Edit a selected region, or composite an aligned replacement without inference."""
++    if replacement is not None:
++        if (
++            prompt or region or patch_layers or patch_prefabs or style
++            or memory is not None or expert_registry is not None
++        ):
++            raise ValueError("an aligned replacement cannot be combined with generated edits")
++        return _replace_detail(base_image, replacement, mask, bbox, output_path, overwrite)
++    if overwrite:
++        raise ValueError("overwrite applies only to explicit replacement")
+     base_rgb = load_rgb_image(base_image)
+     h, w = base_rgb.shape[:2]
+     pseudo_depth, normals, det_regions = estimate_pseudo_depth_and_regions(base_rgb)
+diff --git a/tests_image/test_titan_f12_detail.py b/tests_image/test_titan_f12_detail.py
+new file mode 100644
+index 0000000..9878e72
+--- /dev/null
++++ b/tests_image/test_titan_f12_detail.py
+@@ -0,0 +1,132 @@
++"""F12 aligned local detail: only the opt-in RGB replacement is evaluated here."""
++
++import os
++
++import numpy as np
++from PIL import Image
++import pytest
++
++from nexus_image import edit_image_region
++from nexus_image import continuity
++
++
++@pytest.fixture
++def aligned(tmp_path):
++    base = np.full((19, 37, 3), [0, 1, 0], np.uint8)
++    patch = np.full_like(base, [1, 0, 1])
++    patch[5:12, 3:11] = [240, 120, 60]
++    mask = np.zeros(base.shape[:2], np.uint8)
++    mask[5:12, 3:11] = 255
++    mask[12, 11] = 128
++    return base, patch, mask, tmp_path / "replacement.png"
++
++
++def test_replacement_is_local_and_no_inference(aligned, monkeypatch):
++    base, patch, mask, out = aligned
++
++    def unexpected(*_args, **_kwargs):
++        pytest.fail("procedural or neural path used for explicit RGB replacement")
++
++    monkeypatch.setattr(continuity, "estimate_pseudo_depth_and_regions", unexpected)
++    monkeypatch.setattr(continuity, "render_frame_pro", unexpected)
++    monkeypatch.setattr(continuity, "MicroExpertRegistry", unexpected)
++    res = edit_image_region(base, replacement=patch, mask=mask, output_path=out)
++    with Image.open(out) as image:
++        rgb = np.asarray(image.convert("RGB"))
++    assert res["edited_pixels"] == res["changed_pixels"] == 57
++    assert res["locked_pixels"] == 646 and res["micro_experts"] == []
++    np.testing.assert_array_equal(rgb[mask == 0], base[mask == 0])
++    np.testing.assert_array_equal(rgb[mask == 255], patch[mask == 255])
++    assert tuple(rgb[12, 11]) == (1, 0, 1)
++
++
++@pytest.mark.parametrize("mask_kind", ["uint8", "png", "pillow"])
++def test_byte_mask_one_is_not_opaque(aligned, mask_kind):
++    base, patch, mask, out = aligned
++    base[:] = 0
++    patch[:] = 255
++    mask[:] = 0
++    mask[9, 15] = 1
++    if mask_kind == "png":
++        mask_path = out.with_name("one.png")
++        Image.fromarray(mask).save(mask_path)
++        mask = mask_path
++    elif mask_kind == "pillow":
++        mask = Image.fromarray(mask)
++    res = edit_image_region(base, replacement=patch, mask=mask)
++    assert round(float(res["rgb"][9, 15, 0]) * 255) == 1
++    assert res["edited_pixels"] == res["changed_pixels"] == 1
++
++
++def test_dark_byte_inputs_and_boolean_support(aligned):
++    base, patch, mask, _ = aligned
++    patch[:] = 1
++    res = edit_image_region(base, replacement=patch, mask=mask.astype(bool))
++    np.testing.assert_array_equal(res["rgb"][mask == 0] * 255, base[mask == 0])
++    np.testing.assert_array_equal(res["rgb"][mask > 0] * 255, patch[mask > 0])
++
++
++def test_normalized_box_keeps_outside_and_does_not_modify_inputs(aligned):
++    base, patch, _mask, _path = aligned
++    before, after = base.copy(), patch.copy()
++    res = edit_image_region(base, replacement=patch, bbox=(0.1, 0.2, 0.6, 0.7))
++    outside = np.ones(base.shape[:2], dtype=bool)
++    outside[4:13, 4:22] = False
++    assert res["changed_pixels"] > 0 and res["edited_pixels"] == 9 * 18
++    np.testing.assert_array_equal(res["rgb"][outside] * 255, base[outside])
++    np.testing.assert_array_equal(base, before)
++    np.testing.assert_array_equal(patch, after)
++
++
++@pytest.mark.parametrize("invalid", [
++    "empty", "wrong_mask", "wrong_image", "same_rgb", "below_png_precision",
++    "both", "neither", "generated", "nan", "out_of_range", "mask_range",
++])
++def test_bad_replacement_does_not_touch_destination(aligned, invalid):
++    base, patch, mask, out = aligned
++    kw = {"mask": mask}
++    if invalid == "empty":
++        kw["mask"] = np.zeros_like(mask)
++    elif invalid == "wrong_mask":
++        kw["mask"] = mask[:-1]
++    elif invalid == "wrong_image":
++        patch = patch[:-1]
++    elif invalid == "same_rgb":
++        patch = base
++    elif invalid == "below_png_precision":
++        kw["mask"] = np.ones_like(mask)
++        patch = base + 1
++    elif invalid == "both":
++        kw["bbox"] = (0, 0, 1, 1)
++    elif invalid == "neither":
++        kw = {}
++    elif invalid == "generated":
++        kw["prompt"] = "draw anew"
++    elif invalid == "nan":
++        patch = patch.astype(np.float32) / 255
++        patch[0, 0, 1] = np.nan
++    elif invalid == "out_of_range":
++        patch = patch.astype(np.int16)
++        patch[0, 0, 0] = 256
++    elif invalid == "mask_range":
++        kw["mask"] = mask.astype(np.float32)
++    out.write_bytes(b"keep")
++    with pytest.raises(ValueError):
++        edit_image_region(base, replacement=patch, output_path=out, overwrite=True, **kw)
++    assert out.read_bytes() == b"keep"
++    assert not list(out.parent.glob(".nexus-detail-*"))
++
++
++def test_api_accepts_paths_but_never_overwrites_an_input(aligned):
++    base, patch, mask, out = aligned
++    paths = [out.with_name(name) for name in ("before.png", "after.png", "mask.png")]
++    for arr, path in zip((base, patch, mask), paths):
++        Image.fromarray(arr).save(path)
++    original_bytes = [p.read_bytes() for p in paths]
++    os.link(paths[0], out)
++    for target in (*paths, out):
++        with pytest.raises(ValueError, match="input"):
++            edit_image_region(paths[0], replacement=paths[1], mask=paths[2],
++                              output_path=target, overwrite=True)
++    assert [p.read_bytes() for p in paths] == original_bytes
++    assert out.read_bytes() == original_bytes[0]
+
+From f850ef844fa5c7ad4e07e82e7c8d3043ec478837 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:09:07 +0000
+Subject: [PATCH 2/4] =?UTF-8?q?[add-cli-detail]=20=D0=9B=D0=BE=D0=BA=D0=B0?=
+ =?UTF-8?q?=D0=BB=D1=8C=D0=BD=D1=8B=D0=B9=20nexus=20replace=20=D0=BF=D0=BE?=
+ =?UTF-8?q?=20=D0=BC=D0=B0=D1=81=D0=BA=D0=B5=20=D0=B8=D0=BB=D0=B8=20=D0=BE?=
+ =?UTF-8?q?=D0=B1=D0=BB=D0=B0=D1=81=D1=82=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Отдельная команда использует F12 API без модели, сохраняет готовый PNG и выдаёт проверяемый JSON. Минимальный wheel показывает справку, обычная правка не меняется. Адресные и прежние CLI: 23/23, включая сохранение результата при ошибке и позднем конкурентном создании.
+---
+ docs/TITAN-F12-I04.ru.md       |  22 +++++
+ nexus_simple/nexus_cli.py      |  37 ++++++++
+ tests/test_titan_detail_cli.py | 152 +++++++++++++++++++++++++++++++++
+ 3 files changed, 211 insertions(+)
+ create mode 100644 tests/test_titan_detail_cli.py
+
+diff --git a/docs/TITAN-F12-I04.ru.md b/docs/TITAN-F12-I04.ru.md
+index eb96c64..6473db7 100644
+--- a/docs/TITAN-F12-I04.ru.md
++++ b/docs/TITAN-F12-I04.ru.md
+@@ -35,3 +35,25 @@ RGB сохраняется в исходной геометрии. Файлы ч
+ перезаписи. При ошибке исходные файлы и прежний выход сохраняются.
+ 
+ Тест API: `python -m pytest -q tests_image/test_titan_f12_detail.py`.
++
++## Командная строка
++
++```console
++nexus replace before.png after.png --mask mask.png -o detail.png --json
++nexus replace before.png after.png --region 0.1,0.2,0.6,0.7 -o region.png
++```
++
++Команда `nexus replace --help` доступна даже без необязательных
++зависимостей. Для замены нужны NumPy и Pillow; в минимальном окружении
++их можно добавить через `python -m pip install "numpy>=1.24" "Pillow>=10.0"`.
++Штатная `nexus edit` для правки по текстовому запросу не меняется.
++
++Должен быть ровно один способ выделения: `--mask` или `--region`.
++Координаты области нормализованы 0…1, оси идут слева направо и сверху
++вниз. Если не передать `--out`, выход `nexus_replaced.png`.
++`--overwrite` разрешает заменить прежний результат, но никогда вход.
++Код 2 означает ошибку аргументов, код 1 — правка или сохранение не
++удались. При успехе с `--json` выводятся в том числе `image_path`,
++`changed_pixels`, `edited_pixels` и `locked_pixels`.
++
++Тест CLI: `python -m pytest -q tests/test_titan_detail_cli.py tests/test_nexus_cli.py`.
+diff --git a/nexus_simple/nexus_cli.py b/nexus_simple/nexus_cli.py
+index 9e5d61e..47f5932 100644
+--- a/nexus_simple/nexus_cli.py
++++ b/nexus_simple/nexus_cli.py
+@@ -234,6 +234,31 @@ def _cmd_image(args: argparse.Namespace) -> int:
+     return 0
+ 
+ 
++def _cmd_replace(args: argparse.Namespace) -> int:
++    """Replace a selected detail using aligned local pixels instead of a model."""
++    try:
++        from nexus_image import edit_image_region
++    except ModuleNotFoundError as exc:
++        if exc.name not in {"numpy", "PIL"}:
++            raise
++        raise RuntimeError(
++            f'{exc}\nInstall image dependencies: python -m pip install "numpy>=1.24" "Pillow>=10.0"'
++        ) from None
++
++    try:
++        result = edit_image_region(
++            args.image, replacement=args.replacement, mask=args.mask, bbox=args.region,
++            output_path=args.out, overwrite=args.overwrite,
++        )
++    except FileExistsError as exc:
++        raise ValueError(f"{exc}; use --overwrite only to replace an existing output") from None
++    if args.json:
++        print(json.dumps(result, ensure_ascii=False))
++    else:
++        print(f"Saved {result['image_path']} (changed={result['changed_pixels']}, locked={result['locked_pixels']})")
++    return 0
++
++
+ def _cmd_native_chat(args: argparse.Namespace) -> int:
+     from dataclasses import replace
+ 
+@@ -373,6 +398,16 @@ def build_parser() -> argparse.ArgumentParser:
+     p_edit.add_argument("--seed", type=int, default=None, help="Deterministic seed")
+     p_edit.add_argument("--model-dir", default=None, help="Local diffusion model directory")
+ 
++    p_replace = sub.add_parser("replace", help="Replace an aligned image detail locally without a model")
++    p_replace.add_argument("image", help="Original RGB image")
++    p_replace.add_argument("replacement", help="Aligned replacement image of the same size")
++    selection = p_replace.add_mutually_exclusive_group(required=True)
++    selection.add_argument("--mask", help="Grayscale mask: black keeps, white replaces, gray blends")
++    selection.add_argument("--region", type=_parse_region, help="Normalized left,top,right,bottom (0..1)")
++    p_replace.add_argument("-o", "--out", default="nexus_replaced.png", help="Destination PNG")
++    p_replace.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
++    p_replace.add_argument("--json", action="store_true", help="Print output path and pixel counts as JSON")
++
+     p_nchat = sub.add_parser("native", help="Run local GGUF inference directly on native nexus-engine")
+     p_nchat.add_argument("--model", required=True, help="Path to local .gguf model")
+     p_nchat.add_argument("prompt", help="Prompt text")
+@@ -443,6 +478,8 @@ def main(argv: list[str] | None = None) -> int:
+     try:
+         if args.command in ("draw", "edit"):
+             return _cmd_image(args)
++        if args.command == "replace":
++            return _cmd_replace(args)
+         if args.command == "native":
+             return _cmd_native_chat(args)
+         if args.command == "joined":
+diff --git a/tests/test_titan_detail_cli.py b/tests/test_titan_detail_cli.py
+new file mode 100644
+index 0000000..c6dcccf
+--- /dev/null
++++ b/tests/test_titan_detail_cli.py
+@@ -0,0 +1,152 @@
++"""The installed nexus command adds explicit CPU replacement, not model-based edit."""
++
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++import pytest
++
++from nexus_simple import nexus_cli
++
++
++def test_replace_help_and_dependency_message_without_extras(tmp_path):
++    root = Path(__file__).resolve().parents[1]
++    command = [sys.executable, "-S", "-m", "nexus_simple.nexus_cli", "replace"]
++    options = {
++        "cwd": root,
++        "env": {**os.environ, "PYTHONPATH": "", "PYTHONIOENCODING": "utf-8"},
++        "capture_output": True, "timeout": 15, "text": True, "encoding": "utf-8",
++    }
++    help_result = subprocess.run([*command, "--help"], check=False, **options)
++    assert help_result.returncode == 0
++    assert "--mask" in help_result.stdout and "--region" in help_result.stdout
++    source = tmp_path / "input.png"
++    source.touch()
++    output = tmp_path / "out.png"
++    error = subprocess.run([*command, str(source), str(source), "--mask", str(source),
++                            "-o", str(output)], check=False, **options)
++    assert error.returncode == 1
++    assert "python -m pip install" in error.stderr and "Pillow" in error.stderr
++    assert "Traceback" not in error.stderr and " -e " not in error.stderr
++    assert not error.stdout and not output.exists()
++
++
++@pytest.fixture
++def originals(tmp_path):
++    image = pytest.importorskip("PIL.Image")
++    pytest.importorskip("numpy")
++    base, patch, mask = [tmp_path / f"{name}.png" for name in ("before", "after", "mask")]
++    image.new("RGB", (37, 19), (1, 2, 3)).save(base)
++    image.new("RGB", (37, 19), (240, 120, 60)).save(patch)
++    selection = image.new("L", (37, 19), 0)
++    selection.paste(255, (3, 5, 11, 12))
++    selection.save(mask)
++    return ["replace", str(base), str(patch), "--mask", str(mask)]
++
++
++def test_local_png_and_json(originals, tmp_path, capsys):
++    from PIL import Image
++
++    out = tmp_path / "папка" / "result.png"
++    assert nexus_cli.main([*originals, "-o", str(out), "--json"]) == 0
++    captured = capsys.readouterr()
++    assert not captured.err
++    data = json.loads(captured.out)
++    assert data["image_path"] == str(out)
++    assert data["changed_pixels"] == data["edited_pixels"] == 56
++    assert data["locked_pixels"] == 37 * 19 - 56
++    with Image.open(out) as image:
++        rgb = image.convert("RGB")
++        assert rgb.getpixel((0, 0)) == (1, 2, 3)
++        assert rgb.getpixel((3, 5)) == (240, 120, 60)
++        assert rgb.getpixel((11, 12)) == (1, 2, 3)
++
++
++def test_one_normalized_region_or_mask(originals, tmp_path, capsys):
++    args = [*originals[:3], "-o", str(tmp_path / "out.png")]
++    for invalid in (
++        [], ["--region", ".1,.2,9,.4"], ["--region", "nan,0,1,1"],
++        [*originals[3:], "--region", "0,0,.5,.5"],
++    ):
++        with pytest.raises(SystemExit) as exc:
++            nexus_cli.main([*args, *invalid])
++        assert exc.value.code == 2
++    assert nexus_cli.main([*args, "--region", ".1,.2,.6,.7"]) == 0
++    assert "changed" in capsys.readouterr().out
++
++
++def test_no_input_destinations_even_with_overwrite(originals, tmp_path, capsys):
++    paths = [Path(originals[i]) for i in (1, 2, 4)]
++    alias = tmp_path / "hardlink.png"
++    os.link(paths[0], alias)
++    symlink = tmp_path / "symlink.png"
++    symlink.symlink_to(paths[0])
++    dangling = tmp_path / "dangling.png"
++    dangling.symlink_to(tmp_path / "absent.png")
++    original_contents = [path.read_bytes() for path in paths]
++    for path in (*paths, alias, symlink, dangling):
++        assert nexus_cli.main([*originals, "-o", str(path), "--overwrite"]) == 1
++        captured = capsys.readouterr()
++        assert not captured.out and "input" in captured.err
++    assert [path.read_bytes() for path in paths] == original_contents
++    assert symlink.is_symlink() and dangling.is_symlink() and not dangling.exists()
++
++
++def test_existing_output_consent_and_no_partial_png(originals, tmp_path, capsys, monkeypatch):
++    from nexus_image import continuity
++
++    out = tmp_path / "keep.png"
++    args = [*originals, "-o", str(out)]
++    out.write_bytes(b"old")
++    assert nexus_cli.main(args) == 1
++    assert "--overwrite" in capsys.readouterr().err
++    assert out.read_bytes() == b"old"
++    assert nexus_cli.main([*args, "--overwrite"]) == 0
++    image = out.read_bytes()
++    assert image.startswith(b"\x89PNG")
++    files = set(tmp_path.iterdir())
++
++    def partial_write(_rgb, path):
++        Path(path).write_bytes(b"partial")
++        raise OSError("disk full")
++
++    monkeypatch.setattr(continuity, "_save_rgb_png", partial_write)
++    assert nexus_cli.main([*args, "--overwrite"]) == 1
++    assert "disk full" in capsys.readouterr().err
++    assert out.read_bytes() == image
++    assert set(tmp_path.iterdir()) == files
++
++
++def test_late_destination_is_not_overwritten(originals, tmp_path, capsys, monkeypatch):
++    from nexus_image import continuity
++
++    out = tmp_path / "late.png"
++    actual_link = os.link
++
++    def link_after_concurrent_write(source, target):
++        assert target == out
++        target.write_bytes(b"concurrent writer wins")
++        return actual_link(source, target)
++
++    monkeypatch.setattr(continuity.os, "link", link_after_concurrent_write)
++    assert nexus_cli.main([*originals, "-o", str(out)]) == 1
++    assert "--overwrite" in capsys.readouterr().err
++    assert out.read_bytes() == b"concurrent writer wins"
++    assert not list(tmp_path.glob(".nexus-detail-*"))
++
++
++def test_refuse_no_change_lossy_or_corrupt_file(originals, tmp_path, capsys):
++    out = tmp_path / "absent.png"
++    out_jpg = out.with_suffix(".jpg")
++    assert nexus_cli.main([*originals, "-o", str(out_jpg)]) == 1
++    assert "lossless" in capsys.readouterr().err
++    patch = Path(originals[2])
++    patch.write_bytes(b"bad PNG")
++    assert nexus_cli.main([*originals, "-o", str(out)]) == 1
++    assert "cannot identify" in capsys.readouterr().err
++    originals[2] = originals[1]
++    assert nexus_cli.main([*originals, "-o", str(out)]) == 1
++    assert "did not change" in capsys.readouterr().err
++    assert not out.exists() and not out_jpg.exists()
+
+From e92ca2761012c9ff347ab618ce44e6f6e486daf1 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:18:46 +0000
+Subject: [PATCH 3/4] =?UTF-8?q?[add-f12-seed]=20=D0=AF=D0=B2=D0=BD=D1=8B?=
+ =?UTF-8?q?=D0=B9=20=D0=B2=D0=BE=D1=81=D0=BF=D1=80=D0=BE=D0=B8=D0=B7=D0=B2?=
+ =?UTF-8?q?=D0=BE=D0=B4=D0=B8=D0=BC=D1=8B=D0=B9=20CPU-=D1=8D=D0=BA=D1=81?=
+ =?UTF-8?q?=D0=BF=D0=B5=D1=80=D1=82=20=D0=B4=D0=BB=D1=8F=20=D0=BB=D0=BE?=
+ =?UTF-8?q?=D0=BA=D0=B0=D0=BB=D1=8C=D0=BD=D0=BE=D0=B9=20=D0=BF=D1=80=D0=B0?=
+ =?UTF-8?q?=D0=B2=D0=BA=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Опциональный cpu_expert_seed выбирает стабильные встроенные веса и NumPy backend, не переключая прежний edit или replace. Пустое выделение, отсутствие RGB8-изменения, недопустимый seed и смешивание с внешними экспертами отклоняются. Целевые API без межпроцессной серии: 19/19.
+---
+ docs/TITAN-F12-SEED.ru.md          |  44 ++++++++
+ nexus_image/continuity.py          |  61 ++++++++++--
+ nexus_image/micro_experts.py       |  49 +++++++--
+ tests_image/test_titan_f12_seed.py | 155 +++++++++++++++++++++++++++++
+ 4 files changed, 297 insertions(+), 12 deletions(-)
+ create mode 100644 docs/TITAN-F12-SEED.ru.md
+ create mode 100644 tests_image/test_titan_f12_seed.py
+
+diff --git a/docs/TITAN-F12-SEED.ru.md b/docs/TITAN-F12-SEED.ru.md
+new file mode 100644
+index 0000000..3eafb16
+--- /dev/null
++++ b/docs/TITAN-F12-SEED.ru.md
+@@ -0,0 +1,44 @@
++# F12. Повторяемая правка встроенным CPU-экспертом
++
++Если результат нужно воспроизвести в другом процессе, явно передайте
++`cpu_expert_seed`. Без него прежний `edit_image_region` действует
++как раньше. Это коррекция деталей выделенной области встроенным
++NumPy-экспертом, не правка сцены по текстовому запросу.
++
++```python
++from nexus_image import edit_image_region
++
++result = edit_image_region(
++    "original.png", mask="mask.png", cpu_expert_seed=0, output_path="edited-cpu.png",
++)
++print(result["cpu_expert_seed"], result["changed_pixels"])
++```
++
++Seed — целый номер от 0 до 2⁶⁴−1, не bool. Для одного и того же seed,
++исходника, выделения, встроенного эксперта и окружения соль
++`PYTHONHASHSEED` не меняет байты. Другой seed может поменять рисунок
++деталей. Значение 0 для каждого встроенного эксперта закрепляет
++последовательность инициализации Hero 0.7.4 при CPython 3.12 x86-64
++и `PYTHONHASHSEED=0`. Пользователю менять переменную не нужно.
++Совпадение между разными версиями NumPy, архитектурами или с
++нейронной правкой не гарантировано.
++
++Передайте либо маску той же геометрии, либо `bbox`. Маска 0
++сохраняет RGB; 255 применяет полный вес до штатного плавного
++перехода. Целая маска нормализуется из 0…255, float из 0…1.
++Изменение считается в RGB8 точности PNG. Выход не меняется, если
++выделение пустое или после расчёта не изменился ни один RGB-пиксель.
++
++По умолчанию используется `plumage_fur`. Чтобы выбрать другой
++встроенный эксперт, задайте `region="water"` (варианты: `sky`,
++`water`, `foliage`, `plumage_fur`, `architecture`, `ground_rock`).
++Режим не использует внешние веса, registry, Torch backend или GPU.
++Его нельзя совмещать с replacement, запросом, сгенерированным слоем,
++перекраской, памятью или старым seed рендера.
++
++Путь записи — новый PNG. `overwrite=True` явно разрешает заменить
++обычный выход, но не входы или ссылки на них. По умолчанию существующий
++выход и входы остаются неизменными. Если `output_path` не задан,
++`result["rgb"]` содержит RGB в памяти, диапазон 0…1.
++
++Тест API: `python -m pytest -q tests_image/test_titan_f12_seed.py`.
+diff --git a/nexus_image/continuity.py b/nexus_image/continuity.py
+index 2d8a6bd..0075dd3 100644
+--- a/nexus_image/continuity.py
++++ b/nexus_image/continuity.py
+@@ -33,7 +33,7 @@ from nexus_simple.media.math_core import TensorCanvas, clamp, encode_png
+ from .regions import box_alpha, composite, cosine, mask_plane, smooth
+ from .ai_composer import detect_prefabs_from_prompt, expand_ai_scene_spec
+ from .generative_diffusion import apply_detail_micro_enhance_np
+-from .micro_experts import MicroExpertRegistry
++from .micro_experts import MicroExpertRegistry, MicroRegionExpert, VALID_REGIONS
+ from .neural_prior import SpectralTexturePrior
+ from .photoreal import fbm_value_np
+ from .render_pro import render_frame_pro
+@@ -357,6 +357,13 @@ def _write_detail_png(rgb, output_path, inputs, overwrite: bool) -> str:
+     return str(out)
+ 
+ 
++def _changed_rgb8_pixels(base, out, active) -> int:
++    """Count actual differences at the same precision as _save_rgb_png."""
++    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
++    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
++    return int(_np.count_nonzero(_np.any(before != after, axis=1)))
++
++
+ def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: bool):
+     """Composite an aligned replacement without inference, grading or a second feather."""
+     if (mask is None) == (bbox is None):
+@@ -370,10 +377,7 @@ def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: boo
+         raise ValueError("empty edit mask")
+     out = composite(base, _detail_rgb(replacement), alpha)
+ 
+-    # Count actual differences in the same precision as _save_rgb_png, not support area.
+-    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
+-    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
+-    changed = int(_np.count_nonzero(_np.any(before != after, axis=1)))
++    changed = _changed_rgb8_pixels(base, out, active)
+     if not changed:
+         raise ValueError("replacement did not change any selected RGB pixel")
+     saved = (
+@@ -395,6 +399,43 @@ def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: boo
+     }
+ 
+ 
++def _seeded_cpu_edit(source, mask, bbox, region, output_path, overwrite: bool, cpu_expert_seed: int):
++    if (mask is None) == (bbox is None):
++        raise ValueError("choose exactly one mask or bbox for a seeded CPU edit")
++    target = "plumage_fur" if region is None else str(region).strip().lower()
++    if target not in VALID_REGIONS:
++        raise ValueError(f"unknown built-in region expert: {target}; choose {', '.join(VALID_REGIONS)}")
++    base = _detail_rgb(source)
++    h, w = base.shape[:2]
++    plane = _detail_alpha(mask, (w, h)) if mask is not None else None
++    alpha, edited = _resolve_edit_mask(h, w, mask=plane, bbox=bbox)
++    if not edited:
++        raise ValueError("empty edit mask")
++
++    expert = MicroRegionExpert(region=target, source="builtin_seeded_v1", _cpu_expert_seed=cpu_expert_seed)
++    depth, normals, _ = estimate_pseudo_depth_and_regions(base)
++    adjusted = expert.apply_to_region(base, region_mask=alpha, depth_norm=depth, normals=normals)
++    out = composite(base, adjusted, alpha)
++    changed = _changed_rgb8_pixels(base, out, alpha > 0)
++    if not changed:
++        raise ValueError("seeded CPU edit did not change any selected RGB pixel")
++    saved = _write_detail_png(out, output_path, (source, mask), overwrite) if output_path is not None else ""
++    return {
++        "kind": "edit_region",
++        "width": w,
++        "height": h,
++        "edited_pixels": edited,
++        "changed_pixels": changed,
++        "locked_pixels": h * w - edited,
++        "locked_preservation_ratio": round((h * w - edited) / (h * w), 4),
++        "style": None,
++        "micro_experts": [{"region": target, "source": expert.source, "backend": expert.backend}],
++        "cpu_expert_seed": int(cpu_expert_seed),
++        "image_path": saved,
++        "rgb": out if output_path is None else None,
++    }
++
++
+ def edit_image_region(
+     base_image: str | Path | TensorCanvas | Any,
+     *,
+@@ -411,8 +452,16 @@ def edit_image_region(
+     seed: int = 42,
+     replacement: Any | None = None,
+     overwrite: bool = False,
++    cpu_expert_seed: int | None = None,
+ ) -> dict[str, Any]:
+-    """Edit a selected region, or composite an aligned replacement without inference."""
++    """Edit a selected region; an explicit cpu_expert_seed fixes the built-in NumPy expert."""
++    if cpu_expert_seed is not None:
++        if (
++            replacement is not None or prompt or patch_layers or patch_prefabs or style
++            or memory is not None or expert_registry is not None or seed != 42
++        ):
++            raise ValueError("seeded CPU edit cannot use replacement, generated edits, external experts or legacy seed")
++        return _seeded_cpu_edit(base_image, mask, bbox, region, output_path, overwrite, cpu_expert_seed)
+     if replacement is not None:
+         if (
+             prompt or region or patch_layers or patch_prefabs or style
+diff --git a/nexus_image/micro_experts.py b/nexus_image/micro_experts.py
+index 7012099..4905d10 100644
+--- a/nexus_image/micro_experts.py
++++ b/nexus_image/micro_experts.py
+@@ -10,10 +10,12 @@ Each loaded Micro-Expert runs strictly inside its semantic region mask (`sky`, `
+ """
+ from __future__ import annotations
+ 
+-from dataclasses import dataclass, field
++from dataclasses import InitVar, dataclass, field
++import hashlib
+ import io
+ import json
+ import math
++from numbers import Integral
+ from pathlib import Path
+ from typing import Any, Sequence
+ 
+@@ -44,9 +46,35 @@ VALID_REGIONS = (
+ )
+ 
+ 
+-def _init_region_kernels_np(region: str, *, in_ch: int = 7, hidden: int = 16) -> dict[str, Any]:
+-    """Build deterministic domain-specialized residual conv weights usable both in PyTorch & pure NumPy."""
+-    rng = _np.random.default_rng(abs(hash(region)) % (2**31) + 101)
++# Compatibility anchor for the explicit CPU path only: Hero 0.7.4 with
++# CPython 3.12 x86-64 and PYTHONHASHSEED=0. Legacy calls keep their own policy.
++_HERO_ZERO_REGION_SEEDS = {
++    "sky": 664075299,
++    "water": 542723751,
++    "foliage": 425360922,
++    "plumage_fur": 1414664352,
++    "architecture": 1771655047,
++    "ground_rock": 380610834,
++}
++
++
++def _seeded_kernel_seed(region: str, seed: int) -> int:
++    if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**64:
++        raise ValueError("cpu_expert_seed must be an integer in [0, 2**64-1], not bool")
++    seed = int(seed)
++    if seed == 0 and region in _HERO_ZERO_REGION_SEEDS:
++        return _HERO_ZERO_REGION_SEEDS[region]
++    payload = seed.to_bytes(8, "big") + region.encode("utf-8")
++    return int.from_bytes(hashlib.sha256(b"nexus/f12/cpu-expert/v1\0" + payload).digest()[:16], "big")
++
++
++def _init_region_kernels_np(
++    region: str, *, in_ch: int = 7, hidden: int = 16, kernel_seed: int | None = None,
++) -> dict[str, Any]:
++    """Build domain-specialized residual conv weights for PyTorch and NumPy."""
++    if kernel_seed is None:
++        kernel_seed = abs(hash(region)) % (2**31) + 101
++    rng = _np.random.default_rng(kernel_seed)
+     # w1: (hidden, in_ch, 3, 3), b1: (hidden,), w2: (3, hidden, 1, 1), b2: (3,)
+     w1 = rng.normal(0.0, 0.04, size=(hidden, in_ch, 3, 3)).astype(_np.float32)
+     b1 = _np.zeros((hidden,), dtype=_np.float32)
+@@ -181,18 +209,27 @@ class MicroRegionExpert:
+     torch_module: Any = None
+     in_ch: int = 7
+     hidden: int = 16
++    _cpu_expert_seed: InitVar[int | None] = None
+ 
+-    def __post_init__(self) -> None:
++    def __post_init__(self, _cpu_expert_seed: int | None = None) -> None:
+         if _np is None:
+             return
++        kernel_seed = None
++        if _cpu_expert_seed is not None:
++            if self.weights_np or self.torch_module is not None:
++                raise ValueError("seeded CPU experts cannot use external weights or a Torch module")
++            kernel_seed = _seeded_kernel_seed(self.region, _cpu_expert_seed)
+         if not self.weights_np:
+-            raw = _init_region_kernels_np(self.region, in_ch=self.in_ch, hidden=self.hidden)
++            raw = _init_region_kernels_np(self.region, in_ch=self.in_ch, hidden=self.hidden, kernel_seed=kernel_seed)
+             self.weights_np = {
+                 "conv1.weight": raw["w1"],
+                 "conv1.bias": raw["b1"],
+                 "conv2.weight": raw["w2"],
+                 "conv2.bias": raw["b2"],
+             }
++        if _cpu_expert_seed is not None:
++            self.backend = "numpy"
++            return
+         if _torch is not None and self.torch_module is None:
+             net = _MicroRegionConvNet(in_ch=self.in_ch, hidden=self.hidden)
+             with _torch.no_grad():
+diff --git a/tests_image/test_titan_f12_seed.py b/tests_image/test_titan_f12_seed.py
+new file mode 100644
+index 0000000..89f22b0
+--- /dev/null
++++ b/tests_image/test_titan_f12_seed.py
+@@ -0,0 +1,155 @@
++"""T-F12-SEED only changes the explicit NumPy route, not the legacy expert policy."""
++
++from hashlib import sha256
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++import numpy as np
++from PIL import Image
++import pytest
++
++from nexus_image import continuity, edit_image_region, micro_experts
++
++
++@pytest.fixture
++def scene():
++    rgb = np.arange(19 * 37 * 3, dtype=np.uint16).reshape((19, 37, 3))
++    rgb = (rgb % 253).astype(np.uint8)
++    mask = np.zeros(rgb.shape[:2], dtype=np.uint8)
++    mask[3:16, 5:32] = 255
++    mask[6:9, 8:16] = 0
++    mask[12:16, 20:24] = 127
++    return rgb, mask
++
++
++_CHILD = r"""
++from hashlib import sha256
++import json
++from pathlib import Path
++import sys
++import numpy as np
++from nexus_image import edit_image_region
++p = Path(sys.argv[1])
++s = int(sys.argv[2])
++rgb = (np.arange(19 * 37 * 3, dtype=np.uint16).reshape((19, 37, 3)) % 253).astype(np.uint8)
++mask = np.zeros(rgb.shape[:2], dtype=np.uint8)
++mask[3:16, 5:32] = 255
++mask[6:9, 8:16] = 0
++mask[12:16, 20:24] = 127
++r = edit_image_region(rgb, mask=mask, cpu_expert_seed=s, output_path=p)
++print(json.dumps({"png": sha256(p.read_bytes()).hexdigest(), "salt": hash("nexus-salt-probe-v1"),
++                  "changed": r["changed_pixels"], "backend": r["micro_experts"][0]["backend"]}))
++"""
++
++
++def test_process_to_process_png_and_new_seed(scene, tmp_path):
++    base, mask = scene
++    opts = [sys.executable, "-s", "-B", "-c", _CHILD]
++    work = Path(__file__).resolve().parents[1]
++    paths = [tmp_path / f"result-{i}.png" for i in range(4)]
++    results = []
++    for path, salt, seed in zip(paths, ("0", "193", "4294967295", "193"), (0, 0, 0, 43)):
++        r = subprocess.run(
++            [*opts, str(path), str(seed)], cwd=work, check=True, timeout=30, capture_output=True, text=True,
++            env={**os.environ, "PYTHONHASHSEED": salt, "PYTHONPATH": "",
++                 "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"},
++        )
++        results.append(json.loads(r.stdout))
++    assert len({r["salt"] for r in results[:3]}) == 3
++    assert len({r["png"] for r in results[:3]}) == 1
++    assert results[1]["salt"] == results[3]["salt"] and results[1]["png"] != results[3]["png"]
++    for path, result in zip(paths, results):
++        assert result["backend"] == "numpy" and result["changed"] > 0
++        with Image.open(path) as image:
++            out = np.asarray(image.convert("RGB"))
++        np.testing.assert_array_equal(out[mask == 0], base[mask == 0])
++        assert sha256(path.read_bytes()).hexdigest() == result["png"]
++
++
++def test_explicit_cpu_never_constructs_torch_or_looks_up_a_registry(scene, monkeypatch):
++    base, mask = scene
++
++    def unexpected(*_a, **_kw):
++        pytest.fail("seeded CPU edit invoked Torch, registry or the renderer")
++
++    monkeypatch.setattr(micro_experts, "_torch", object())
++    monkeypatch.setattr(micro_experts, "_MicroRegionConvNet", unexpected, raising=False)
++    monkeypatch.setattr(continuity, "MicroExpertRegistry", unexpected)
++    monkeypatch.setattr(continuity, "render_frame_pro", unexpected)
++    r = edit_image_region(base, mask=mask, cpu_expert_seed=43, region="water")
++    assert r["micro_experts"] == [{"region": "water", "source": "builtin_seeded_v1", "backend": "numpy"}]
++    assert r["cpu_expert_seed"] == 43 and r["changed_pixels"] > 0
++
++
++@pytest.mark.parametrize("seed", [False, True, -1, 2**64, 1.5, "1"])
++def test_invalid_cpu_seed_leaves_destination_untouched(scene, seed, tmp_path):
++    base, mask = scene
++    out = tmp_path / "untouched.png"
++    out.write_bytes(b"old")
++    with pytest.raises(ValueError, match="cpu_expert_seed"):
++        edit_image_region(base, mask=mask, cpu_expert_seed=seed, output_path=out, overwrite=True)
++    assert out.read_bytes() == b"old"
++
++
++def test_seed_range_allows_both_boundaries_and_selects_region(scene):
++    base, mask = scene
++    a = edit_image_region(base, mask=mask, cpu_expert_seed=0)
++    b = edit_image_region(base, mask=mask, cpu_expert_seed=np.uint64(2**64 - 1))
++    w = edit_image_region(base, mask=mask, cpu_expert_seed=0, region="water")
++    assert a["cpu_expert_seed"] == 0 and b["cpu_expert_seed"] == 2**64 - 1
++    assert not np.array_equal(a["rgb"], b["rgb"])
++    assert not np.array_equal(a["rgb"], w["rgb"])
++
++
++@pytest.mark.parametrize("blocked", [
++    "none", "both", "empty", "no-op", "prompt", "replacement", "memory", "expert",
++    "external seed", "wrong region",
++])
++def test_cpu_route_rejects_mixed_or_empty_inputs(scene, tmp_path, blocked):
++    base, mask = scene
++    kw = {"mask": mask}
++    if blocked == "none":
++        kw = {}
++    elif blocked == "both":
++        kw["bbox"] = (0, 0, 1, 1)
++    elif blocked == "empty":
++        kw["mask"] = np.zeros_like(mask)
++    elif blocked == "no-op":
++        kw["mask"] = np.ones_like(mask)
++    elif blocked == "prompt":
++        kw["prompt"] = "make a different scene"
++    elif blocked == "replacement":
++        kw["replacement"] = base
++    elif blocked == "memory":
++        kw["memory"] = object()
++    elif blocked == "expert":
++        kw["expert_registry"] = object()
++    elif blocked == "external seed":
++        kw["seed"] = 27
++    elif blocked == "wrong region":
++        kw["region"] = "custom"
++    out = tmp_path / "refused.png"
++    with pytest.raises(ValueError):
++        edit_image_region(base, cpu_expert_seed=0, output_path=out, **kw)
++    assert not out.exists()
++
++
++def test_cpu_bbox_and_alias_guard(scene, tmp_path):
++    base, _ = scene
++    source = tmp_path / "base.png"
++    Image.fromarray(base).save(source)
++    before = source.read_bytes()
++    alias = tmp_path / "alias.png"
++    os.link(source, alias)
++    with pytest.raises(ValueError, match="input"):
++        edit_image_region(source, cpu_expert_seed=0, bbox=(0.1, 0.2, 0.6, 0.7),
++                          output_path=alias, overwrite=True)
++    result = edit_image_region(source, cpu_expert_seed=0, bbox=(0.1, 0.2, 0.6, 0.7))
++    outside = np.ones(base.shape[:2], dtype=bool)
++    outside[4:13, 4:22] = False
++    assert result["edited_pixels"] == 162
++    np.testing.assert_array_equal(result["rgb"][outside] * 255, base[outside])
++    assert source.read_bytes() == alias.read_bytes() == before
+
+From 1b86ced8f566b80905d5236cb4c3dd3e894b72d9 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:19:40 +0000
+Subject: [PATCH 4/4] =?UTF-8?q?[add-cli-f12-seed]=20=D0=92=D0=BE=D1=81?=
+ =?UTF-8?q?=D0=BF=D1=80=D0=BE=D0=B8=D0=B7=D0=B2=D0=BE=D0=B4=D0=B8=D0=BC?=
+ =?UTF-8?q?=D0=B0=D1=8F=20=D0=BB=D0=BE=D0=BA=D0=B0=D0=BB=D1=8C=D0=BD=D0=B0?=
+ =?UTF-8?q?=D1=8F=20=D0=BF=D1=80=D0=B0=D0=B2=D0=BA=D0=B0=20nexus=20edit-cp?=
+ =?UTF-8?q?u?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Явный seed и ровно одна область работы NumPy; отдельная команда не меняет legacy edit или прямое смешивание replace. JSON фиксирует seed, backend и изменённые RGB-пиксели. Адресные и прежние CLI: 26/26.
+---
+ docs/TITAN-F12-SEED.ru.md    |  21 ++++++
+ nexus_simple/nexus_cli.py    |  38 +++++++++++
+ tests/test_titan_seed_cli.py | 128 +++++++++++++++++++++++++++++++++++
+ 3 files changed, 187 insertions(+)
+ create mode 100644 tests/test_titan_seed_cli.py
+
+diff --git a/docs/TITAN-F12-SEED.ru.md b/docs/TITAN-F12-SEED.ru.md
+index 3eafb16..1446660 100644
+--- a/docs/TITAN-F12-SEED.ru.md
++++ b/docs/TITAN-F12-SEED.ru.md
+@@ -42,3 +42,24 @@ Seed — целый номер от 0 до 2⁶⁴−1, не bool. Для одн
+ `result["rgb"]` содержит RGB в памяти, диапазон 0…1.
+ 
+ Тест API: `python -m pytest -q tests_image/test_titan_f12_seed.py`.
++
++## Командная строка
++
++```console
++nexus edit-cpu original.png --seed 0 --mask mask.png -o refined.png --json
++nexus edit-cpu original.png --seed 43 --region 0.1,0.2,0.6,0.7 --expert water -o refined-water.png
++```
++
++`--seed` обязателен. Выберите `--mask` или `--region`, где
++координаты — нормализованные left,top,right,bottom. `--expert`
++выбирает встроенного эксперта, а не модель или путь к весам.
++`--json` возвращает seed, фактический backend и счётчики пикселей.
++Без `--out` файл называется `nexus_cpu_edited.png`.
++`--overwrite` действует только для обычного существующего выхода.
++
++Справка работает и без image extras. Для CPU-правки нужны NumPy и
++Pillow: `python -m pip install "numpy>=1.24" "Pillow>=10.0"`.
++Штатные команды `nexus edit` и `nexus replace` не изменились.
++Код 2 означает ошибку синтаксиса, код 1 — правка или сохранение не удались.
++
++Тест CLI: `python -m pytest -q tests/test_titan_seed_cli.py tests/test_nexus_cli.py`.
+diff --git a/nexus_simple/nexus_cli.py b/nexus_simple/nexus_cli.py
+index 47f5932..a0a3578 100644
+--- a/nexus_simple/nexus_cli.py
++++ b/nexus_simple/nexus_cli.py
+@@ -259,6 +259,31 @@ def _cmd_replace(args: argparse.Namespace) -> int:
+     return 0
+ 
+ 
++def _cmd_edit_cpu(args: argparse.Namespace) -> int:
++    """Apply a reproducible built-in NumPy expert to one local selection."""
++    try:
++        from nexus_image import edit_image_region
++    except ModuleNotFoundError as exc:
++        if exc.name not in {"numpy", "PIL"}:
++            raise
++        raise RuntimeError(
++            f'{exc}\nInstall image dependencies: python -m pip install "numpy>=1.24" "Pillow>=10.0"'
++        ) from None
++
++    try:
++        result = edit_image_region(
++            args.image, mask=args.mask, bbox=args.region, region=args.expert,
++            cpu_expert_seed=args.seed, output_path=args.out, overwrite=args.overwrite,
++        )
++    except FileExistsError as exc:
++        raise ValueError(f"{exc}; use --overwrite only to replace an existing output") from None
++    if args.json:
++        print(json.dumps(result, ensure_ascii=False))
++    else:
++        print(f"Saved {result['image_path']} (CPU seed={args.seed}, changed={result['changed_pixels']})")
++    return 0
++
++
+ def _cmd_native_chat(args: argparse.Namespace) -> int:
+     from dataclasses import replace
+ 
+@@ -408,6 +433,17 @@ def build_parser() -> argparse.ArgumentParser:
+     p_replace.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
+     p_replace.add_argument("--json", action="store_true", help="Print output path and pixel counts as JSON")
+ 
++    p_cpu = sub.add_parser("edit-cpu", help="Repeatable selected-region edit with a built-in NumPy expert")
++    p_cpu.add_argument("image", help="Original RGB image")
++    p_cpu.add_argument("--seed", required=True, type=int, help="CPU expert seed (integer from 0 to 2**64-1)")
++    p_cpu.add_argument("--expert", help="Built-in region expert, default plumage_fur")
++    cpu_selection = p_cpu.add_mutually_exclusive_group(required=True)
++    cpu_selection.add_argument("--mask", help="Grayscale mask: black keeps the original RGB")
++    cpu_selection.add_argument("--region", type=_parse_region, help="Normalized left,top,right,bottom (0..1)")
++    p_cpu.add_argument("-o", "--out", default="nexus_cpu_edited.png", help="Destination PNG")
++    p_cpu.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
++    p_cpu.add_argument("--json", action="store_true", help="Print seed, backend, and pixel counts as JSON")
++
+     p_nchat = sub.add_parser("native", help="Run local GGUF inference directly on native nexus-engine")
+     p_nchat.add_argument("--model", required=True, help="Path to local .gguf model")
+     p_nchat.add_argument("prompt", help="Prompt text")
+@@ -480,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
+             return _cmd_image(args)
+         if args.command == "replace":
+             return _cmd_replace(args)
++        if args.command == "edit-cpu":
++            return _cmd_edit_cpu(args)
+         if args.command == "native":
+             return _cmd_native_chat(args)
+         if args.command == "joined":
+diff --git a/tests/test_titan_seed_cli.py b/tests/test_titan_seed_cli.py
+new file mode 100644
+index 0000000..694b28c
+--- /dev/null
++++ b/tests/test_titan_seed_cli.py
+@@ -0,0 +1,128 @@
++"""The offline, explicitly seeded CPU command is separate from edit and replace."""
++
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++import pytest
++
++from nexus_simple import nexus_cli
++
++
++def test_help_and_missing_extras(tmp_path):
++    root = Path(__file__).resolve().parents[1]
++    command = [sys.executable, "-S", "-m", "nexus_simple.nexus_cli", "edit-cpu"]
++    opts = {
++        "cwd": root, "env": {**os.environ, "PYTHONPATH": ""},
++        "capture_output": True, "timeout": 15, "text": True, "encoding": "utf-8",
++    }
++    help_result = subprocess.run([*command, "--help"], check=False, **opts)
++    assert help_result.returncode == 0
++    assert "--seed" in help_result.stdout and "--mask" in help_result.stdout
++    output = tmp_path / "out.png"
++    r = subprocess.run([*command, "no-file.png", "--seed", "0", "--mask", "no-mask.png",
++                        "-o", str(output)], check=False, **opts)
++    assert r.returncode == 1 and not r.stdout and not output.exists()
++    assert "python -m pip install" in r.stderr and "Pillow" in r.stderr
++    assert "Traceback" not in r.stderr and " -e " not in r.stderr
++
++
++@pytest.fixture
++def fixture(tmp_path):
++    np = pytest.importorskip("numpy")
++    image = pytest.importorskip("PIL.Image")
++    rgb = (np.arange(19 * 37 * 3, dtype=np.uint16).reshape((19, 37, 3)) % 253).astype(np.uint8)
++    base, mask = [tmp_path / f"{n}.png" for n in ("original", "mask")]
++    plane = np.zeros((19, 37), np.uint8)
++    plane[3:16, 5:32] = 255
++    plane[6:9, 8:16] = 0
++    image.fromarray(rgb).save(base)
++    image.fromarray(plane).save(mask)
++    return ["edit-cpu", str(base), "--seed", "0", "--mask", str(mask)]
++
++
++def test_mask_and_region_cli_json(fixture, tmp_path, capsys):
++    import numpy as np
++    from PIL import Image
++
++    output = tmp_path / "папка" / "edited.png"
++    assert nexus_cli.main([*fixture, "--expert", "water", "-o", str(output), "--json"]) == 0
++    captured = capsys.readouterr()
++    assert captured.err == ""
++    data = json.loads(captured.out)
++    assert data["image_path"] == str(output) and data["cpu_expert_seed"] == 0
++    assert data["micro_experts"] == [{"region": "water", "source": "builtin_seeded_v1", "backend": "numpy"}]
++    assert data["changed_pixels"] > 0 and data["locked_pixels"] > 0
++    with Image.open(fixture[1]) as b, Image.open(fixture[5]) as m, Image.open(output) as o:
++        zero = np.asarray(m) == 0
++        np.testing.assert_array_equal(np.asarray(o.convert("RGB"))[zero], np.asarray(b)[zero])
++    assert nexus_cli.main([*fixture[:4], "--region", "0.1,0.2,0.6,0.7",
++                           "-o", str(output.with_name("region.png"))]) == 0
++    assert "CPU seed=0" in capsys.readouterr().out
++
++
++@pytest.mark.parametrize("removed", ["seed", "selection", "both", "bad type"])
++def test_mode_requires_a_real_seed_and_one_selection(fixture, tmp_path, removed):
++    args = fixture.copy()
++    if removed == "seed":
++        args = fixture[:2] + fixture[4:]
++    elif removed == "selection":
++        args = fixture[:4]
++    elif removed == "both":
++        args += ["--region", "0,0,1,1"]
++    elif removed == "bad type":
++        args[3] = "False"
++    out = tmp_path / "no.png"
++    with pytest.raises(SystemExit) as exc:
++        nexus_cli.main([*args, "-o", str(out)])
++    assert exc.value.code == 2 and not out.exists()
++
++
++@pytest.mark.parametrize("seed", ["-1", str(2**64)])
++def test_bad_seed_range_writes_nothing(fixture, seed, tmp_path, capsys):
++    fixture[3] = seed
++    out = tmp_path / "no.png"
++    assert nexus_cli.main([*fixture, "-o", str(out)]) == 1
++    assert "cpu_expert_seed" in capsys.readouterr().err and not out.exists()
++
++
++def test_refuse_input_alias_or_unapproved_overwrite(fixture, tmp_path, capsys):
++    source, mask = (Path(fixture[i]) for i in (1, 5))
++    source_bytes, mask_bytes = source.read_bytes(), mask.read_bytes()
++    out = tmp_path / "old.png"
++    out.write_bytes(b"old")
++    assert nexus_cli.main([*fixture, "-o", str(out)]) == 1
++    assert "--overwrite" in capsys.readouterr().err and out.read_bytes() == b"old"
++    hard = tmp_path / "hard.png"
++    os.link(source, hard)
++    symlink = tmp_path / "soft.png"
++    symlink.symlink_to(source)
++    for target in (source, mask, hard, symlink):
++        assert nexus_cli.main([*fixture, "-o", str(target), "--overwrite"]) == 1
++        assert "input" in capsys.readouterr().err
++    assert source.read_bytes() == source_bytes and mask.read_bytes() == mask_bytes
++    assert hard.samefile(source) and symlink.is_symlink()
++    assert nexus_cli.main([*fixture, "-o", str(out), "--overwrite"]) == 0
++    assert out.read_bytes().startswith(b"\x89PNG")
++    assert not list(tmp_path.glob(".nexus-detail-*"))
++
++
++def test_legacy_edit_still_calls_the_separate_api(fixture, tmp_path, capsys, monkeypatch):
++    import nexus_image
++
++    calls = []
++
++    def legacy(image, prompt, **kwargs):
++        calls.append((image, prompt, kwargs))
++        kwargs["output"].write_bytes(b"legacy response")
++        return {"profile": kwargs["profile"]}
++
++    monkeypatch.setattr(nexus_image, "edit", legacy)
++    out = tmp_path / "legacy.png"
++    args = ["edit", fixture[1], "legacy prompt", "--seed", "17", "--region", "0,0,.5,.5",
++            "--strength", ".25", "-o", str(out)]
++    assert nexus_cli.main(args) == 0 and "profile=eco" in capsys.readouterr().out
++    assert calls == [(fixture[1], "legacy prompt",
++                      {"area": (0, 0, 0.5, 0.5), "strength": 0.25, "profile": "eco", "output": out, "seed": 17})]

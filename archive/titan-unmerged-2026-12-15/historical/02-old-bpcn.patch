@@ -1,0 +1,479 @@
+From 728a5c01a273cc11434a5699f1fbbbbea417341a Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:41:04 +0100
+Subject: [PATCH 1/2] [T-F06-B06-OPT] Select a standalone BPCN budget provider
+
+---
+ nexus_simple/bpcn/bridge.py         | 25 +-----------
+ nexus_simple/components.py          |  3 +-
+ nexus_simple/context/bpcn_budget.py | 51 +++++++++++++++++++++++++
+ nexus_simple/contracts.py           |  9 +++--
+ nexus_simple/memory.py              |  3 +-
+ tests/test_titan_f06_budget.py      | 59 +++++++++++++++++++++++++++++
+ 6 files changed, 122 insertions(+), 28 deletions(-)
+ create mode 100644 nexus_simple/context/bpcn_budget.py
+ create mode 100644 tests/test_titan_f06_budget.py
+
+diff --git a/nexus_simple/bpcn/bridge.py b/nexus_simple/bpcn/bridge.py
+index e018b9c..d7f7ffb 100644
+--- a/nexus_simple/bpcn/bridge.py
++++ b/nexus_simple/bpcn/bridge.py
+@@ -5,6 +5,7 @@ import hashlib
+ import re
+ from typing import Any, Sequence
+ 
++from ..context.bpcn_budget import budget_from_drive
+ from .legacy import load_continuous
+ from .svyaz import BANKS
+ 
+@@ -114,29 +115,7 @@ class BPCNEngine:
+         long_n = float(probe_state.long.norm().item()) if probe_state is not None else 0.0
+         # Normalized load: how strongly BPCN reacts relative to stored long-term state
+         drive_ratio = (salience + attention) / max(1.0, hippo + long_n)
+-        if drive_ratio < 1.05:
+-            # Focused/low-novelty query: aggressively compress context
+-            mode = "tight"
+-            top_k_delta = -2
+-            min_score_delta = 0.05
+-            budget_scale = 0.65
+-        elif drive_ratio < 1.35:
+-            mode = "balanced"
+-            top_k_delta = -1
+-            min_score_delta = 0.02
+-            budget_scale = 0.80
+-        else:
+-            mode = "expand"
+-            top_k_delta = 0
+-            min_score_delta = 0.0
+-            budget_scale = 1.0
+-        return {
+-            "bpcn_gate": mode,
+-            "drive_ratio": round(drive_ratio, 4),
+-            "top_k_delta": top_k_delta,
+-            "min_score_delta": min_score_delta,
+-            "budget_scale": budget_scale,
+-        }
++        return budget_from_drive(drive_ratio)
+ 
+     def weight_bytes(self) -> int:
+         from ..runtimes.packed_layers import module_tensor_bytes
+diff --git a/nexus_simple/components.py b/nexus_simple/components.py
+index d007545..3b84c1f 100644
+--- a/nexus_simple/components.py
++++ b/nexus_simple/components.py
+@@ -3,7 +3,7 @@ from __future__ import annotations
+ from dataclasses import dataclass
+ from typing import Callable, TYPE_CHECKING
+ from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBackend,
+-                        BudgetBackend, TextClient, Chunker, FusionPolicy, ContextBudgetPolicy,
++                        BudgetBackend, BudgetProvider, TextClient, Chunker, FusionPolicy, ContextBudgetPolicy,
+                         ExpertPredictor, LongQueryBackend)
+ from .context.chunking import chunk_text
+ from .context.budget import adaptive_budget
+@@ -85,3 +85,4 @@ class ComponentFactories:
+     weightopt_client: Callable = make_weightopt
+     acsoe_client: Callable = make_acsoe
+     long_query: Callable[[NexusMemory, Chunker], LongQueryBackend] = make_long_query
++    retrieval_budget_provider: BudgetProvider | None = None
+diff --git a/nexus_simple/context/bpcn_budget.py b/nexus_simple/context/bpcn_budget.py
+new file mode 100644
+index 0000000..43d3959
+--- /dev/null
++++ b/nexus_simple/context/bpcn_budget.py
+@@ -0,0 +1,51 @@
++"""Read-only BPCN budget gate. The source of drive values is explicitly supplied."""
++
++from __future__ import annotations
++
++import math
++from dataclasses import dataclass
++from typing import Callable
++
++
++def budget_from_drive(drive_ratio: float) -> dict:
++    """Map a measured BPCN drive ratio to the legacy budget policy."""
++    if drive_ratio < 1.05:
++        mode, top_k, score, scale = "tight", -2, 0.05, 0.65
++    elif drive_ratio < 1.35:
++        mode, top_k, score, scale = "balanced", -1, 0.02, 0.80
++    else:
++        mode, top_k, score, scale = "expand", 0, 0.0, 1.0
++    return {
++        "bpcn_gate": mode,
++        "drive_ratio": round(drive_ratio, 4),
++        "top_k_delta": top_k,
++        "min_score_delta": score,
++        "budget_scale": scale,
++    }
++
++
++@dataclass(frozen=True, slots=True)
++class BPCNBudgetProvider:
++    """Adapt a read-only BPCN runtime probe; does not instantiate the runtime.
++
++    The caller owns the probe and its dependencies. The probe receives only
++    the current query, never retrieved documents or permission decisions.
++    """
++
++    probe: Callable[[str], float]
++
++    def __post_init__(self) -> None:
++        if not callable(self.probe):
++            raise TypeError("a callable BPCN drive probe is required")
++
++    def recommend_budget(self, question: str) -> dict:
++        raw = self.probe(question)
++        if type(raw) not in (int, float):
++            raise TypeError("BPCN drive ratio must be a number")
++        try:
++            drive = float(raw)
++        except OverflowError as exc:
++            raise ValueError("BPCN drive ratio is not representable") from exc
++        if not math.isfinite(drive) or drive < 0:
++            raise ValueError("BPCN drive ratio must be finite and non-negative")
++        return budget_from_drive(drive)
+diff --git a/nexus_simple/contracts.py b/nexus_simple/contracts.py
+index 2da3173..635a30e 100644
+--- a/nexus_simple/contracts.py
++++ b/nexus_simple/contracts.py
+@@ -59,9 +59,12 @@ class VectorBackend(Protocol):
+     def close(self) -> None: ...
+ 
+ 
+-class BudgetBackend(Protocol):
+-    def step(self, text: str, *, write: bool = False) -> dict: ...
++class BudgetProvider(Protocol):
+     def recommend_budget(self, question: str) -> dict: ...
++
++
++class BudgetBackend(BudgetProvider, Protocol):
++    def step(self, text: str, *, write: bool = False) -> dict: ...
+     def telemetry(self) -> dict: ...
+     def reset(self) -> None: ...
+ 
+@@ -81,7 +84,7 @@ class FusionPolicy(Protocol):
+ 
+ 
+ class ContextBudgetPolicy(Protocol):
+-    def __call__(self, question: str, count: int, bpcn: BudgetBackend | None, *,
++    def __call__(self, question: str, count: int, bpcn: BudgetProvider | None, *,
+                  model_ctx_tokens: int, reserve_reply_tokens: int,
+                  min_mem_tokens: int, max_mem_tokens: int) -> RetrievalBudget: ...
+ 
+diff --git a/nexus_simple/memory.py b/nexus_simple/memory.py
+index fcda2ff..47bb97b 100644
+--- a/nexus_simple/memory.py
++++ b/nexus_simple/memory.py
+@@ -420,10 +420,11 @@ class NexusMemory:
+     ) -> dict:
+         """Dynamically adapt retrieval depth and token budget to query and memory size."""
+         count = self.ctrl.vec_db.record_count() if self.ctrl.vec_db is not None else 0
++        provider = self.components.retrieval_budget_provider
+         budget = self.components.context_budget(
+             question,
+             count,
+-            self.ctrl.bpcn,
++            self.ctrl.bpcn if provider is None else provider,
+             model_ctx_tokens=model_ctx_tokens,
+             reserve_reply_tokens=reserve_reply_tokens,
+             min_mem_tokens=min_mem_tokens,
+diff --git a/tests/test_titan_f06_budget.py b/tests/test_titan_f06_budget.py
+new file mode 100644
+index 0000000..72ccc51
+--- /dev/null
++++ b/tests/test_titan_f06_budget.py
+@@ -0,0 +1,59 @@
++"""Public dynamic-context budget selection without a model or optional dependency."""
++
++import os
++import subprocess
++import sys
++import unittest
++
++from nexus_simple import ComponentFactories, NexusMemory
++from nexus_simple.context.bpcn_budget import BPCNBudgetProvider
++
++
++class LegacyBackend:
++    def step(self, text, *, write=False):
++        return {}
++
++    def recommend_budget(self, question):
++        return dict(bpcn_gate="legacy", budget_scale=0.8, top_k_delta=-1, min_score_delta=0.02)
++
++    def telemetry(self):
++        return {"enabled": True}
++
++
++class BudgetProviderTests(unittest.TestCase):
++    def test_select_provider_and_return_to_legacy(self):
++        legacy = LegacyBackend()
++        provider = BPCNBudgetProvider(lambda _: 1.0)
++        for override, gate, tokens in [(provider, "tight", 780), (None, "legacy", 960)]:
++            factories = ComponentFactories(budget=lambda _: legacy, retrieval_budget_provider=override)
++            with NexusMemory(components=factories, use_vector_db=False) as mem:
++                result = mem.ask_context_dynamic("sensor")
++                self.assertEqual(result["bpcn_gate"]["bpcn_gate"], gate)
++                self.assertEqual(result["mem_token_budget"], tokens)
++                self.assertIs(mem.ctrl.bpcn, legacy)
++
++    def test_tiers_and_invalid_signals(self):
++        for ratio, mode in [(0, "tight"), (1.04999, "tight"), (1.05, "balanced"), (1.35, "expand")]:
++            with self.subTest(ratio=ratio):
++                self.assertEqual(BPCNBudgetProvider(lambda _: ratio).recommend_budget("status")["bpcn_gate"], mode)
++        for ratio in [float("nan"), float("inf"), -0.5, 10**400]:
++            with self.subTest(ratio=ratio), self.assertRaises(ValueError):
++                BPCNBudgetProvider(lambda _: ratio).recommend_budget("status")
++        for ratio in [True, "1.0", None]:
++            with self.subTest(ratio=ratio), self.assertRaises(TypeError):
++                BPCNBudgetProvider(lambda _: ratio).recommend_budget("status")
++
++    def test_python_without_site_packages_uses_only_budget_probe(self):
++        cmd = """
++import sys
++from nexus_simple import ComponentFactories, NexusMemory
++from nexus_simple.context.bpcn_budget import BPCNBudgetProvider
++with NexusMemory(use_bpcn=False, use_vector_db=False, components=ComponentFactories(
++        retrieval_budget_provider=BPCNBudgetProvider(lambda _: 1.2))) as mem:
++    assert mem.ask_context_dynamic('sensor')['mem_token_budget'] == 960
++    assert mem.bpcn_status() == {'enabled': False}
++assert not any(x == 'torch' or x.startswith(('torch.', 'nexus_simple.bpcn')) for x in sys.modules)
++"""
++        result = subprocess.run([sys.executable, "-S", "-c", cmd], env=os.environ.copy(),
++                                capture_output=True, text=True, timeout=30)
++        self.assertEqual(result.returncode, 0, result.stderr)
+
+From 536bf7b594d07cab4a283fe0e8d6c3e8ef1d1e40 Mon Sep 17 00:00:00 2001
+From: Fenrir <fenrir@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 06:42:01 +0100
+Subject: [PATCH 2/2] [T-F06-B07] Observe opt-in budgets in public answers
+
+---
+ docs/TITAN-F06-BUDGET.ru.md         |  42 ++++++++++++
+ nexus_simple/runtimes/qa_runner.py  |  20 +++++-
+ tests/test_titan_f06_integration.py | 100 ++++++++++++++++++++++++++++
+ 3 files changed, 161 insertions(+), 1 deletion(-)
+ create mode 100644 docs/TITAN-F06-BUDGET.ru.md
+ create mode 100644 tests/test_titan_f06_integration.py
+
+diff --git a/docs/TITAN-F06-BUDGET.ru.md b/docs/TITAN-F06-BUDGET.ru.md
+new file mode 100644
+index 0000000..a9bf23c
+--- /dev/null
++++ b/docs/TITAN-F06-BUDGET.ru.md
+@@ -0,0 +1,42 @@
++# Titan F06: явный провайдер бюджета BPCN
++
++По умолчанию ничего не меняется. Фабрика `retrieval_budget_provider` в
++`ComponentFactories` задаёт только вычисление бюджета поиска. Она не включает
++BPCN-память, не выбирает документы и не записывает факты. Например:
++
++```python
++from nexus_simple import ComponentFactories, NexusMemory
++from nexus_simple.context.bpcn_budget import BPCNBudgetProvider
++
++# drive_probe(question) предоставляется вызывающим кодом; нужен достоверный
++# конечный неотрицательный drive_ratio от выбранного read-only движка BPCN.
++components = ComponentFactories(
++    retrieval_budget_provider=BPCNBudgetProvider(drive_probe),
++)
++with NexusMemory(use_bpcn=False, embed_provider="hash_offline", components=components) as memory:
++    context = memory.ask_context_dynamic("Статус датчика")
++```
++
++Адаптер не загружает веса, D08, PyTorch или внешний runtime. Это не реализация
++независимого выполнения весов: реальный источник сигнала подключает и контролирует
++вызывающий код. При `use_bpcn=True` штатное нейронное состояние по-прежнему
++используется контроллером; отдельный провайдер заменяет только рекомендацию
++бюджета. Для возврата создайте экземпляр без `retrieval_budget_provider`:
++`use_bpcn=True` возвращает штатный режим, `False` — бюджет без BPCN. Сложные
++запросы, как и раньше, не сжимаются по сигналу BPCN.
++
++Отдельный провайдер получает только вопрос, не результаты поиска. Прежняя
++проверка источников и удаление через `forget_entity` не меняются. `ask`
++показывает фактические параметры запроса в `retrieval_budget`; обычный
++результат без opt-in сохраняет прежнюю форму. Пока внешний сигнал не предоставляет
++версию состояния, `ask` с отдельным провайдером обходит кэш готовых ответов
++(даже при `use_cache=True`). Удаление и повторное открытие дисковой памяти не
++восстанавливают удалённый источник. Для запроса, на котором probe вернул
++некорректный сигнал, генерация не начинается; следующий корректный вызов
++может завершиться без перезапуска.
++
++Проверено на синтетических источниках и локальном тестовом генераторе через
++`NexusMemory` и `NexusEngine`. Это наблюдаемое изменение размера контекста и
++глубины поиска, но не измеренная экономия модели, не численная сверка с
++контрольными весами и не жёсткий предел для всего prompt: штатный холодный
++архив может добавить контекст восстановления по собственному бюджету.
+diff --git a/nexus_simple/runtimes/qa_runner.py b/nexus_simple/runtimes/qa_runner.py
+index f159c2a..896b3bc 100644
+--- a/nexus_simple/runtimes/qa_runner.py
++++ b/nexus_simple/runtimes/qa_runner.py
+@@ -141,8 +141,14 @@ class QARunner:
+         allow_fast_nl = getattr(mem, "fast_exact_reply", False) if fast_exact_reply is None else fast_exact_reply
+ 
+         eff_temp = cfg.temperature if temperature is None else temperature
++        separate_budget = (
++            getattr(getattr(mem, "components", None), "retrieval_budget_provider", None) is not None
++        )
++        # The opt-in provider owns its state. We have no trustworthy revision
++        # for it in the answer cache, so do not reuse or store its answers.
+         cache_enabled = (
+-            (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
++            not separate_budget
++            and (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
+             and self._cache_size > 0
+             and eff_temp == 0.0
+         )
+@@ -185,6 +191,14 @@ class QARunner:
+         )
+         retrieve_ms = (time.perf_counter() - t0) * 1000.0
+         ctx = dyn["context"]
++        budget_meta = {
++            "retrieval_budget": {
++                "top_k": dyn["dynamic_top_k"],
++                "min_score": dyn["dynamic_min_score"],
++                "mem_token_budget": dyn["mem_token_budget"],
++                "gate": dyn["bpcn_gate"],
++            }
++        } if separate_budget else {}
+         ctx_meta = dict(getattr(mem.pipeline, "last_context_meta", {}) or {})
+         topic = mem.working.active_topic() if hasattr(mem, "working") else ""
+         intents_n = len(mem.intents.list(limit=100)) if hasattr(mem, "intents") else 0
+@@ -205,6 +219,7 @@ class QARunner:
+                 "est_context_tokens": dyn["est_context_tokens"],
+                 "active_topic": topic,
+                 "intents": intents_n,
++                **budget_meta,
+             },
+         )
+ 
+@@ -226,6 +241,7 @@ class QARunner:
+                 "tok_per_sec": 0.0,
+                 "cache_hit": False,
+                 "llm_calls": 0,
++                **budget_meta,
+             }
+             _emit_event(on_event, "done", "metrics", "exact_fact_fast_path=0ms", t0, mode, {"result": res})
+             return res
+@@ -255,6 +271,7 @@ class QARunner:
+                     "tok_per_sec": 0.0,
+                     "cache_hit": False,
+                     "llm_calls": 0,
++                    **budget_meta,
+                 }
+                 _emit_event(on_event, "done", "metrics", "literal_fast_path=0ms", t0, mode, {"result": res})
+                 return res
+@@ -364,6 +381,7 @@ class QARunner:
+             "tok_per_sec": tps,
+             "cache_hit": False,
+             "llm_calls": llm_calls,
++            **budget_meta,
+         }
+         if cache_enabled and reply.text:
+             with self._cache_lock:
+diff --git a/tests/test_titan_f06_integration.py b/tests/test_titan_f06_integration.py
+new file mode 100644
+index 0000000..18aaff7
+--- /dev/null
++++ b/tests/test_titan_f06_integration.py
+@@ -0,0 +1,100 @@
++"""Public host integration of the opt-in budget gate on local synthetic data."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import unittest
++
++from nexus_simple import ComponentFactories, NexusEngine, NexusMemory
++from nexus_simple.context.bpcn_budget import BPCNBudgetProvider
++from nexus_simple.local_llm import LocalLLMReply
++
++
++class PromptClient:
++    def __init__(self, cfg):
++        self.cfg = cfg
++        self.prompts = []
++
++    def chat(self, system, prompt, **kwargs):
++        self.prompts.append(prompt)
++        return LocalLLMReply("Q7-verified" if "Q7-verified" in prompt else "UNKNOWN", 20, 2, 1.0)
++
++
++class PublicBudgetIntegration(unittest.TestCase):
++    def test_public_context_generation_revocation_and_reopen(self):
++        for host in (NexusMemory, NexusEngine):
++            with self.subTest(host=host), TemporaryDirectory() as tmp:
++                drive = [1.0]
++                queries = []
++                def probe(question):
++                    queries.append(question)
++                    return drive[0]
++                components = ComponentFactories(text_client=PromptClient, retrieval_budget_provider=BPCNBudgetProvider(probe))
++                opts = dict(components=components, use_bpcn=False, embed_provider="hash_offline", save_dir=Path(tmp))
++                question = "What is Sensor Zorb primary code?"
++                with host(**opts) as engine:
++                    mem = engine if host is NexusMemory else engine.memory
++                    mem.ingest("Sensor Zorb | primary code = Q7-verified")
++                    mem.ingest("Sensor Zorb primary code is Q7-verified.")
++                    ctx = mem.ask_context_dynamic(question)
++                    self.assertIn("Q7-verified", ctx["context"].prompt_context)
++                    first = mem.ask(question)
++                    self.assertEqual(first["answer"], "Q7-verified")
++                    self.assertEqual(first["retrieval_budget"]["gate"]["bpcn_gate"], "tight")
++                    drive[0] = 1.4
++                    again = mem.ask(question, use_cache=True)
++                    self.assertFalse(again["cache_hit"])
++                    self.assertEqual(again["answer"], "Q7-verified")
++                    self.assertGreater(again["retrieval_budget"]["mem_token_budget"],
++                                       first["retrieval_budget"]["mem_token_budget"])
++                    self.assertEqual(queries, [question] * 3)
++                with host(**opts) as engine:
++                    mem = engine if host is NexusMemory else engine.memory
++                    self.assertEqual(mem.ask(question)["answer"], "Q7-verified")
++                    mem.forget_entity("Sensor Zorb")
++                    self.assertNotIn("Q7-verified", mem.ask_context_dynamic(question)["context"].prompt_context)
++                    self.assertEqual(mem.ask(question, use_cache=True)["answer"], "UNKNOWN")
++                    self.assertTrue(all("Q7-verified" not in p for p in mem.llm.prompts[1:]))
++                with host(**opts) as engine:
++                    mem = engine if host is NexusMemory else engine.memory
++                    self.assertEqual(mem.ask(question)["answer"], "UNKNOWN")
++                    self.assertNotIn("Q7-verified", mem.llm.prompts[-1])
++
++    def test_default_answer_cache_and_result_shape_unchanged(self):
++        factories = ComponentFactories(text_client=PromptClient)
++        with NexusMemory(components=factories, use_bpcn=False, use_vector_db=False) as mem:
++            first = mem.ask("sensor", enable_cold_fallback=False)
++            again = mem.ask("sensor", enable_cold_fallback=False)
++            self.assertNotIn("retrieval_budget", first)
++            self.assertTrue(again["cache_hit"])
++            self.assertEqual(len(mem.llm.prompts), 1)
++
++    def test_tight_budget_changes_context_and_retrieval_depth(self):
++        question = "Atlas sensor calibration"
++        texts = [
++            "Atlas sensor calibration " + "readings specification " * 22 + f" item-{i}"
++            for i in range(40)
++        ]
++        snapshots = []
++        for ratio in (1.0, 1.4):
++            provider = BPCNBudgetProvider(lambda _: ratio)
++            factories = ComponentFactories(retrieval_budget_provider=provider)
++            with NexusMemory(components=factories, use_bpcn=False, embed_provider="hash_offline") as mem:
++                mem.ingest_many(texts)
++                result = mem.ask_context_dynamic(question, min_mem_tokens=64, max_mem_tokens=200)
++                snapshots.append(result)
++        tight, expanded = snapshots
++        self.assertEqual((tight["dynamic_top_k"], expanded["dynamic_top_k"]), (2, 4))
++        self.assertLess(len(tight["context"].prompt_context), len(expanded["context"].prompt_context))
++        self.assertIn(question, tight["context"].prompt_context)
++
++    def test_probe_failure_does_not_send_prompt_and_next_request_recovers(self):
++        drive = [float("nan")]
++        factories = ComponentFactories(text_client=PromptClient, retrieval_budget_provider=BPCNBudgetProvider(
++            lambda _: drive[0]
++        ))
++        with NexusMemory(components=factories, use_bpcn=False, use_vector_db=False) as mem:
++            with self.assertRaises(ValueError):
++                mem.ask("sensor")
++            self.assertEqual(mem.llm.prompts, [])
++            drive[0] = 1.0
++            self.assertEqual(mem.ask("sensor")["retrieval_budget"]["gate"]["bpcn_gate"], "tight")
++            self.assertEqual(len(mem.llm.prompts), 1)
