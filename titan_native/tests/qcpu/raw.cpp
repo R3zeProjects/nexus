@@ -59,6 +59,8 @@ struct Tiny {
 };
 constexpr W one[]{1},pair[]{1,1};
 void rejected(const q::Result& r,E why) {
+    if (r || r.error().code!=why)
+        std::cerr << "expected " << int(why) << ", got " << (r ? "success" : q::reason(r.error())) << '\n';
     CHECK(!r && r.error().code==why && !q::reason(r.error()).empty());
 }
 void layout(const q::Result& r,d::Error why) {
@@ -274,16 +276,18 @@ void projection_pair() {
         CHECK(!s->stats().live && !s->stats().slots && s->stats().peak<=1024);
         return result;
     };
-    auto baseline=model.open(1024);
-    const auto a=q::run(baseline,pair,{2}),b=run(model);
+    auto baseline=wt::Store::attach(std::make_shared<Source>(model.bytes),{1024,1});
+    CHECK(baseline);
+    const auto a=q::run(*baseline,pair,{2}),b=run(model);
     CHECK(a && b && a->ids==b->ids);
     CHECK(std::ranges::equal(std::as_bytes(std::span(a->logits)),std::as_bytes(std::span(b->logits))));
     CHECK(a->stats.prefill==b->stats.prefill && a->stats.decode==b->stats.decode &&
           a->stats.history==b->stats.history && a->stats.kv_rows==b->stats.kv_rows &&
           a->stats.outputs==b->stats.outputs && a->budget.work_bytes==b->budget.work_bytes);
-    rejected(dt::observe(baseline,pair,parallel,{},nullptr),E::invalid_projection_workers);
-    rejected(q::run(baseline,pair,parallel),E::invalid_projection_workers);
-    CHECK(q::run_text(baseline,"abc",parallel).error()=="invalid_projection_workers");
+    rejected(dt::observe(*baseline,pair,parallel,{},nullptr),E::invalid_projection_workers);
+    rejected(q::run(*baseline,pair,parallel),E::invalid_projection_workers);
+    const auto literal=q::run_text(*baseline,"abc",parallel);
+    CHECK(!literal && literal.error()=="invalid_projection_workers");
 
     // Gate has precedence even when up also fails on a different arithmetic error.
     Tiny faulty;faulty.nonzero();
