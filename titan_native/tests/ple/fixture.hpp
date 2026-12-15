@@ -3,9 +3,11 @@
 
 namespace ple_fixture {
 using namespace sample;
-inline Writer header(V change={},U base=0) {
+inline Writer header(V change={},U base=0,bool project=false) {
     Writer w;
-    w.put(W{0x46554747});w.put(W{3});w.put(U{1});w.put(U{14});
+    const bool extra=project && (change=="scale" || change=="bias");
+    w.put(W{0x46554747});w.put(W{3});
+    w.put(project?(extra?U{4}:U{3}):U{1});w.put(project?U{16}:U{14});
     auto text=[&](V k,V x){w.text(k);w.put(W{8});w.text(x);};
     auto number=[&](V k,W x){w.text(k);w.put(W{4});w.put(x);};
     auto array=[&](V k,W type,U n){w.text(k);w.put(W{9});w.put(type);w.put(n);};
@@ -28,8 +30,25 @@ inline Writer header(V change={},U base=0) {
     array("qwen4exp.ple.head_vocab_sizes",10,16);
     for (U i=0;i<16;++i)
         w.put(i!=15?U{11}:change=="empty"?U{0}:change=="overflow"?U{UINT64_MAX}:U{11});
+    if (project) {
+        number("qwen4exp.embedding_length",change=="width"?1024U:2048U);
+        number("qwen4exp.hyper_connection.count",change=="hc"?3U:4U);
+    }
     w.text(change=="table"?"other":"per_layer_token_embd.weight");
-    w.put(W{2});w.put(U{128});w.put(base+176);w.put(W{7});w.put(U{0});w.align();
+    w.put(W{2});w.put(U{128});w.put(base+176);w.put(W{7});w.put(U{0});
+    if (project) {
+        const U start=(base+176)*96;
+        w.text(change=="key"?"other":"blk.1.ple_key.weight");
+        w.put(W{2});w.put(U{2048});w.put(change=="shape"?U{8191}:U{8192});
+        w.put(change=="type"?W{12}:W{13});w.put(start);
+        w.text(change=="value"?"other":"blk.1.ple_value.weight");
+        w.put(W{2});w.put(U{2048});w.put(U{2048});w.put(W{13});w.put(start+(change=="shape"?8191U:8192U)*(change=="type"?1152U:1408U));
+        if (extra) {
+            w.text(change=="scale"?"per_layer_token_embd.scale":"blk.1.ple_value.bias");
+            w.put(W{1});w.put(U{1});w.put(W{0});w.put(start+10240*1408);
+        }
+    }
+    w.align();
     return w;
 }
 } // namespace ple_fixture
