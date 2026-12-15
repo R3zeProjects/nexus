@@ -2,12 +2,15 @@
 #include "packed_layout.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cfenv>
 #include <cmath>
 #include <cstring>
+#include <emmintrin.h>
 #include <limits>
 #include <new>
+#include <optional>
 #include <xmmintrin.h>
 
 namespace titan::numeric::v1 {
@@ -103,11 +106,47 @@ Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) no
     return Plan{code,size,chunk,k,m,direct && code==0,direct && code>=10 && code<=14};
 }
 
+// SIMD lanes are independent rows, not partial sums of one row. The scalar
+// loop handles malformed data and overflow in the original row/error order.
+std::optional<std::array<float,4>> ordered_head_four(const std::byte* src,
+                                                    std::span<const float> x) noexcept {
+    const auto stride=x.size()*sizeof(Word);
+    const auto* row1=src+stride;
+    const auto* row2=row1+stride;
+    const auto* row3=row2+stride;
+    const auto exponent=_mm_set1_epi32(0x7f800000);
+    auto low=_mm_setzero_pd(),high=_mm_setzero_pd();
+    for (Count j=0;j<x.size();++j) {
+        const Count at=j*sizeof(Word);
+        std::int32_t a,b,c,d;
+        std::memcpy(&a,src+at,sizeof(a));
+        std::memcpy(&b,row1+at,sizeof(b));
+        std::memcpy(&c,row2+at,sizeof(c));
+        std::memcpy(&d,row3+at,sizeof(d));
+        const auto weights=_mm_set_epi32(d,c,b,a);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(weights,exponent),exponent)))
+            return {};
+        const auto f=_mm_castsi128_ps(weights);
+        const auto v=_mm_set1_pd(double(x[j]));
+        low=_mm_add_pd(low,_mm_mul_pd(v,_mm_cvtps_pd(f)));
+        high=_mm_add_pd(high,_mm_mul_pd(v,_mm_cvtps_pd(_mm_movehl_ps(f,f))));
+    }
+    std::array<double,4> sums;
+    _mm_storeu_pd(sums.data(),low);
+    _mm_storeu_pd(sums.data()+2,high);
+    for (double sum:sums)
+        if (std::abs(sum)>std::numeric_limits<float>::max()) return {};
+    return std::array{static_cast<float>(sums[0]),static_cast<float>(sums[1]),
+                      static_cast<float>(sums[2]),static_cast<float>(sums[3])};
+}
+
 Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return reject(E::cancelled);
     const auto spec=plan_for(store,req,opts);
     if (!spec) return std::unexpected(spec.error());
     const auto [code,size,chunk,cols,rows,direct,kdot]=*spec;
+    // Live/cancellable requests keep the established 1024-element polling cadence.
+    const bool head4=direct && !stop.stop_possible() && req.name=="output.weight";
     const auto* quant=packed::find(code);
     const Count units=quant ? cols/quant->columns() : cols;
     const Count length=req.multiply ? rows*units : units;
@@ -146,6 +185,13 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
                 // Two finite binary32 factors and <=2^20 terms cannot overflow binary64.
                 for (Count i=0;i<n;) {
                     if (!(i%1024) && stop.stop_requested()) return reject(E::cancelled);
+                    if (head4 && !column && n-i>=4*cols) {
+                        if (const auto block=ordered_head_four(payload.data()+i*sizeof(Word),req.input)) {
+                            for (float val:*block) result[out++]=val;
+                            i+=4*cols;
+                            continue;
+                        }
+                    }
                     const Count count=std::min({n-i,cols-column,1024-i%1024});
                     const auto* src=payload.data()+i*sizeof(Word);
                     const auto* x=req.input.data()+column;
