@@ -8,11 +8,13 @@ import math
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import wave
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
@@ -190,3 +192,44 @@ class ExportTests(unittest.TestCase):
                     self.assertAlmostEqual(observed["audio_s"], 1, delta=0.045)
                     self.assertGreater(observed["peak"], 5000)
                     self.assertLess(observed["tail_peak"], 100 if seconds < 1 else 4000)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg suite optional")
+    def test_v06_duration_uses_emitted_frames(self):
+        result = self.engine.generate({**self.body, "fps": 6})
+        asset = result["asset"]
+        observed = _probe(self.engine.assets.resolve_path(asset["id"]))
+        self.assertEqual(observed["frames"], 8)
+        self.assertAlmostEqual(observed["duration_s"], 8 / 6, places=5)
+        self.assertAlmostEqual(asset["meta"]["duration_s"], observed["duration_s"], places=5)
+        self.assertAlmostEqual(observed["audio_s"], observed["duration_s"], delta=0.045)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg suite optional")
+    def test_v07_native_export_boundary_only_synthetic_frames(self):
+        # Supply only the external model boundary; exercise the actual shared encoder.
+        model = SimpleNamespace(path="fixture", name="fake")
+        self.engine.registry = SimpleNamespace(require=lambda _: model)
+        frames = [Image.new("RGB", (256, 256), (i * 25, 0, 180)) for i in range(9)]
+
+        def pipeline(**kwargs):
+            return SimpleNamespace(frames=[frames])
+
+        self.engine._video_pipe_cache["fixture|nano"] = pipeline, {}
+        stub = SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: False),
+            Generator=lambda device: SimpleNamespace(manual_seed=lambda value: value),
+        )
+        modules = {"torch": stub, "diffusers": SimpleNamespace(DiffusionPipeline=object)}
+        body = {**self.body, "generation_mode": "native_video", "num_frames": 9}
+        with patch.dict(sys.modules, modules):
+            asset = self.engine.generate(body)["asset"]
+        observed = _probe(self.engine.assets.resolve_path(asset["id"]))
+        self.assertEqual((observed["frames"], observed["fps"], observed["duration_s"]), (9, 12, 0.75))
+        self.assertAlmostEqual(observed["audio_s"], 0.75, delta=0.045)
+        self.assertEqual(asset["meta"]["duration_s"], 0.75)
+        with (
+            patch.dict(sys.modules, modules),
+            patch("shutil.which", return_value=None),
+            self.assertRaises(RuntimeError),
+        ):
+            self.engine.generate(body)
+        self.assertEqual(len(self.engine.assets.list("video")), 1)

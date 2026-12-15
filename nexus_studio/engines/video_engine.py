@@ -185,7 +185,7 @@ class VideoStudioEngine:
                 "width": width,
                 "height": height,
                 "fps": fps,
-                "duration_s": duration_s,
+                "duration_s": total_frames / fps if ext == "mp4" else duration_s,
                 "frames": total_frames,
                 "motion": motion,
                 "format": ext,
@@ -275,6 +275,7 @@ class VideoStudioEngine:
             "video", out_path, title=prompt[:44], prompt=prompt,
             meta={
                 "generation_mode": "native_video",
+                "duration_s": len(pil_frames) / fps,
                 "model": model.name,
                 "accelerator": accel_info,
                 "shots": len(shots),
