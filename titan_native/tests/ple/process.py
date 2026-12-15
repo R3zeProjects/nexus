@@ -1,4 +1,4 @@
-"""Address-only and selected-row public contracts on a tiny synthetic GGUF."""
+"""Public PLE contracts on deterministic, synthetic GGUF inputs."""
 
 import json
 import struct
@@ -9,6 +9,8 @@ from pathlib import Path
 
 MODE = "--qwen4-ple-index"
 READ = "--qwen4-ple-read"
+PROJECT = "--qwen4-ple-project"
+PROJECTION_BYTES = 14_419_456
 MULTIPLIERS = (2**64 - 17, 211, 37)
 
 
@@ -17,7 +19,7 @@ def require(ok, label):
         raise AssertionError(label)
 
 
-def fixture(*, pre=b"qwen4", sizes=(13,) * 16):
+def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False):
     def raw(fmt, *data):
         return struct.pack("<" + fmt, *data)
 
@@ -49,7 +51,12 @@ def fixture(*, pre=b"qwen4", sizes=(13,) * 16):
         array(b"qwen4exp.ple.head_vocab_sizes", sizes),
     ]
     table = label(b"per_layer_token_embd.weight") + raw("IQQIQ", 2, 128, 208, 7, 0)
-    prefix = b"GGUF" + raw("IQQ", 3, 1, len(keys)) + b"".join(keys) + table
+    if projection:
+        keys.append(entry(b"qwen4exp.embedding_length", 4, raw("I", 2048)))
+        keys.append(entry(b"qwen4exp.hyper_connection.count", 4, raw("I", 4)))
+        table += label(b"blk.1.ple_key.weight") + raw("IQQIQ", 2, 2048, 8192, 13, 208 * 96)
+        table += label(b"blk.1.ple_value.weight") + raw("IQQIQ", 2, 2048, 2048, 13, 208 * 96 + 8192 * 1408)
+    prefix = b"GGUF" + raw("IQQ", 3, 3 if projection else 1, len(keys)) + b"".join(keys) + table
     return prefix + bytes(-len(prefix) % 32), 208 * 96
 
 
@@ -276,11 +283,140 @@ def errors(exe, model):
     require(read_frame(exe, model, (3,), bits=True) == expected, "read recovery")
 
 
+def q5k_pattern(seed):
+    """Eight superblocks; keep the exact pre-pack coefficients and codes as the oracle."""
+    packed = bytearray()
+    original = []
+    for block in range(8):
+        n = seed * 8 + block
+        params = struct.pack("<ee", (n % 11 + 0.125) / 37, (n % 17 + 0.25) / 53)
+        step, bias = struct.unpack("<ee", params)
+        scales = [(n * 17 + g * 37 + 13) % 64 for g in range(8)]
+        mins = [(n * 31 + g * 23 + 1) % 64 for g in range(8)]
+        codes = [[(n * 3 + j * 7 + g * 19 + (n + j * g) // 5) % 32 for j in range(32)] for g in range(8)]
+        for g in range(8):
+            values = [step * scales[g] * code - bias * mins[g] for code in codes[g]]
+            original.extend(struct.unpack("<32f", struct.pack("<32f", *values)))
+        fields = bytearray(12)
+        for g in range(4):
+            fields[g] = scales[g] | ((scales[g + 4] >> 4) << 6)
+            fields[g + 4] = mins[g] | ((mins[g + 4] >> 4) << 6)
+            fields[g + 8] = (scales[g + 4] & 15) | ((mins[g + 4] & 15) << 4)
+        packed.extend(params + fields)
+        packed.extend(sum((codes[g][j] >> 4) << g for g in range(8)) for j in range(32))
+        for g in range(0, 8, 2):
+            packed.extend((codes[g][j] & 15) | ((codes[g + 1][j] & 15) << 4) for j in range(32))
+    return bytes(packed), original
+
+
+def projection_data():
+    prefix, size = fixture(projection=True)
+    table, decoded = payload()
+    patterns = [q5k_pattern(i) for i in range(29)]
+    order = [(i * 37 + i // 31 + (7 if i >= 8192 else 0)) % len(patterns) for i in range(10240)]
+    matrices = b"".join(patterns[i][0] for i in order)
+    require(len(table) == size and len(matrices) == 10240 * 1408, "Q5_K dimensions")
+    return prefix, table, decoded, matrices, patterns, order
+
+
+def projection_oracle(tokens, decoded, patterns, order):
+    selected = select(decoded, oracle(tokens)[-1], 512)
+    input_values = struct.unpack("<2048f", selected)
+    words = []
+    for _, weights in patterns:
+        total = 0.0
+        # Explicit order: not a vectorized or compensated sum.
+        for x, w in zip(input_values, weights, strict=True):
+            total += x * w
+        words.append(struct.pack("<f", total))
+    return b"".join(words[i] for i in order)
+
+
+def project_frame(exe, model, tokens, window=None, *, bits=False):
+    args = ["--id", str(tokens[-1])]
+    if tokens[:-1]:
+        args.extend(["--history", csv(tokens[:-1])])
+    if window is not None:
+        args.extend(["--window-bytes", str(window), "--weight-bytes", str(PROJECTION_BYTES)])
+    if bits:
+        args.insert(0, "--bits")
+    frame = invoke(exe, model, args, mode=PROJECT)
+    if bits:
+        key = struct.pack("<8192I", *frame.pop("key_u32"))
+        value = struct.pack("<2048I", *frame.pop("value_u32"))
+    limit = (1 << 20) if window is None else window
+    require(
+        frame
+        == {
+            "event": "result",
+            "protocol": "titan-qwen4-ple-project/1",
+            "backend": "cpu",
+            "type": "q5_k",
+            "generation": False,
+            "streams": 4,
+            "key_width": 8192,
+            "value_width": 2048,
+            "weight_bytes": PROJECTION_BYTES,
+            "window_bytes": limit,
+            "payload_bytes": PROJECTION_BYTES,
+            "peak_payload_bytes": min(limit // 176, 8192 * 8) * 176,
+            "live_payload_bytes": 0,
+            "rows": oracle(tokens)[-1],
+        },
+        "projection frame",
+    )
+    return key + value if bits else None
+
+
+def project(exe, model):
+    prefix, table, decoded, matrices, patterns, order = projection_data()
+    model.write_bytes(prefix + table + matrices)
+    project_frame(exe, model, (3,))
+    for tokens, limit in (((0,), 1 << 20), ((1, 4), 1407), ((4, 2, 1), 1 << 26), ((1, 4, 0), 176)):
+        actual = project_frame(exe, model, tokens, limit, bits=True)
+        require(actual == projection_oracle(tokens, decoded, patterns, order), "projection formula")
+
+
+def limits(exe, model):
+    prefix, table, _, matrices, _, _ = projection_data()
+    model.write_bytes(prefix + table + matrices)
+    base = ["--id", "3"]
+    for args in (
+        [],
+        ["--ids", "3"],
+        [*base, "--prefix-file-bytes", "1000"],
+        [*base, "--bits", "--bits"],
+        [*base, "--weight-bytes", "1", "--weight-bytes", "2"],
+        *([*base, "--weight-bytes", n] for n in ("0", "012", "-1", "18446744073709551616")),
+    ):
+        invoke(exe, model, args, 2, "invalid_arguments", mode=PROJECT)
+    invoke(exe, model, [*base, "--weight-bytes", "1"], 2, "invalid_arguments", mode=READ)
+    invoke(exe, model, [*base, "--window-bytes", "175"], 6, "window_too_small", mode=PROJECT)
+    invoke(exe, model, [*base, "--weight-bytes", str(PROJECTION_BYTES - 1)], 6, "weight_limit", mode=PROJECT)
+    invoke(exe, model, [*base, "--history", "5"], 6, "invalid_id", mode=PROJECT)
+    model.write_bytes(prefix.replace(b"blk.1.ple_value.weight", b"blk.1.ple_value.result") + table + matrices)
+    invoke(exe, model, base, 6, "invalid_ple_projection", mode=PROJECT)
+    model.write_bytes(prefix + table + matrices[:-1])
+    invoke(exe, model, base, 6, "truncated_gguf_weights", mode=PROJECT)
+    # A nonfinite scale in the last value block must not disclose a computed key.
+    bad = matrices[:-176] + struct.pack("<H", 0x7C00) + matrices[-174:]
+    model.write_bytes(prefix + table + bad)
+    invoke(exe, model, [*base, "--bits"], 6, "nonfinite_weight", mode=PROJECT)
+    model.write_bytes(prefix + table + matrices)
+    project_frame(exe, model, (3,))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
         group = sys.argv[2]
-        {"behavior": behavior, "header": header, "reject": reject, "read": read, "errors": errors}[group](
-            binary, Path(tmp) / "PRIVATE модель.gguf"
-        )
+        {
+            "behavior": behavior,
+            "header": header,
+            "reject": reject,
+            "read": read,
+            "errors": errors,
+            "project": project,
+            "limits": limits,
+        }[group](binary, Path(tmp) / "PRIVATE модель.gguf")
     print("PLE", group, "PASS")
