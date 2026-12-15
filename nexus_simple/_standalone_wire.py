@@ -322,8 +322,8 @@ def _counter(text: str) -> int:
     return int(text)
 
 
-def _read(line: bytes) -> dict:
-    if type(line) is not bytes or not 1 < len(line) <= MAX_LINE + 1 or not line.endswith(b"\n"):
+def _read(line: bytes, *, limit: int = MAX_LINE) -> dict:
+    if type(line) is not bytes or not 1 < len(line) <= limit + 1 or not line.endswith(b"\n"):
         _invalid()
     if line.count(b"\n") != 1 or b"\r" in line:
         _invalid()
