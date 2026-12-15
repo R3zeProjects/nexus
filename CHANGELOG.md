@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.56] - 2026-12-15 (engine candidate, unreleased)
+
+- Add the explicit `nexus-titan --qwen4-encode` and `--qwen4-render`
+  vocabulary commands for the checked Qwen4Exp GGUF profile. The standalone
+  tokenizer handles Unicode marks, whole-piece lookup, literal/control tokens,
+  and raw bytes. Text EOS is separate from PLE state. The profile does not
+  read tensor data or enable inference, and does not change Qwen2 or routing.
+  See [the vocabulary contract](titan_native/docs/Qwen4Exp-vocab.ru.md).
+
 ## [0.8.54] - 2026-12-15 (engine candidate, unreleased)
 
 - Add one opt-in Qwen2.5 chat turn through `nexus-titan --qwen2-chat` and
