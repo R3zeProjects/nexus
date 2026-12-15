@@ -53,9 +53,16 @@ def _prepare(path: Path, count: int) -> dict:
     return {"plans_sha256": digest.hexdigest(), "expected": asdict(cold.audit(allowed=True))}
 
 
-def _worker(root: Path, path: Path, mode: str) -> dict:
-    import resource
+def _peak_rss_mib() -> float:
+    # ru_maxrss may still reflect the parent process's peak from before exec.
+    with Path("/proc/self/status").open(encoding="ascii") as status:
+        for line in status:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    raise RuntimeError("Linux VmHWM is required for per-worker peak RSS")
 
+
+def _worker(root: Path, path: Path, mode: str) -> dict:
     sys.path.insert(0, str(root))
     from nexus_f04 import bridge
     from nexus_f04.archive import ArchiveReceipt, ColdArchive
@@ -102,7 +109,7 @@ def _worker(root: Path, path: Path, mode: str) -> dict:
     return {
         "cpu_ms": 1000 * (time.process_time() - before),
         "wall_ms": 1000 * (time.perf_counter() - start),
-        "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        "peak_rss_mib": _peak_rss_mib(),
         "batches": batches,
         "positions": positions,
     }
