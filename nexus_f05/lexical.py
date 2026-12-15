@@ -158,7 +158,8 @@ class LexicalAnalyzer:
         if self._processors:
             ru = any("а" <= c <= "я" or c == "ё" for c in word)
             return self._processors[int(ru)].stem(word)
-        if len(word) >= 4:
+        # Skip the ordered rule loop for words with no matching suffix.
+        if len(word) >= 4 and word.endswith(self._suffixes):
             for suffix in self._suffixes:
                 if len(word)-len(suffix) >= 3 and word.endswith(suffix):
                     return word[:-len(suffix)]
