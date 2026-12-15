@@ -13,7 +13,9 @@ import tempfile
 import unittest
 import wave
 from fractions import Fraction
+from http.client import HTTPConnection
 from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,6 +23,7 @@ from PIL import Image
 
 from nexus_studio.config import StudioConfig
 from nexus_studio.engines import AssetStore, ImageStudioEngine, VideoStudioEngine
+from nexus_studio.server import create_server
 
 
 def _storyboard(folder: str, audio_s: float = 0.0):
@@ -233,3 +236,66 @@ class ExportTests(unittest.TestCase):
         ):
             self.engine.generate(body)
         self.assertEqual(len(self.engine.assets.list("video")), 1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg suite optional")
+    def test_v08_studio_http_and_real_codec_rejection(self):
+        server = create_server(self.engine.cfg)
+        self.addCleanup(server.studio_ctx.chat.close)
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+
+        def post(body):
+            conn = HTTPConnection(*server.server_address, timeout=30)
+            try:
+                conn.request(
+                    "POST", "/api/video/generate", json.dumps(body), {"Content-Type": "application/json"}
+                )
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        # libx264 cannot encode an odd width with yuv420p.
+        status, error = post({**self.body, "width": 257})
+        self.assertEqual(status, 500)
+        self.assertFalse(error["ok"])
+        self.assertNotIn("asset", error)
+        (failure,) = server.studio_ctx.jobs.list()
+        self.assertEqual((failure["state"], failure["artifact_id"]), ("FAILED", None))
+        self.assert_no_video()
+        status, result = post(self.body)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        job = server.studio_ctx.jobs.get(result["job_id"])
+        self.assertEqual((job["state"], job["artifact_id"]), ("SUCCEEDED", result["asset"]["id"]))
+        self.assertTrue(result["quality_report"]["accepted"])
+        output = server.studio_ctx.assets.resolve_path(job["artifact_id"])
+        self.assertEqual(_probe(output)["frames"], 12)
+        self.assertEqual(list(self.video_dir.iterdir()), [output])
+
+    def test_v09_explicit_silent_preview_is_still_available(self):
+        with patch("shutil.which", return_value=None):
+            for fmt in ("gif", "webp"):
+                asset = self.engine.generate({**self.body, "format": fmt, "audio_asset_id": ""})["asset"]
+                with Image.open(self.engine.assets.resolve_path(asset["id"])) as decoded:
+                    self.assertEqual(decoded.format.lower(), fmt)
+                    self.assertEqual(decoded.n_frames, 12)
+
+    def test_v10_partial_progress_and_invalid_container(self):
+        for count, header in ((11, b"ftyp"), (12, b"nope")):
+
+            def incomplete(command, *args, count=count, header=header, **kwargs):
+                Path(command[-1]).write_bytes(b"0000" + header + b"." * 64)
+                progress = f"frame={count}\nprogress=end\n".encode()
+                return subprocess.CompletedProcess(command, 0, stdout=progress, stderr=b"")
+
+            with (
+                patch("shutil.which", return_value="ffmpeg"),
+                patch("subprocess.run", side_effect=incomplete),
+                self.assertRaises(RuntimeError),
+            ):
+                self.engine.generate(self.body)
+            self.assert_no_video()
