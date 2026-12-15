@@ -141,8 +141,14 @@ class QARunner:
         allow_fast_nl = getattr(mem, "fast_exact_reply", False) if fast_exact_reply is None else fast_exact_reply
 
         eff_temp = cfg.temperature if temperature is None else temperature
+        separate_budget = (
+            getattr(getattr(mem, "components", None), "retrieval_budget_provider", None) is not None
+        )
+        # The opt-in provider owns its state. We have no trustworthy revision
+        # for it in the answer cache, so do not reuse or store its answers.
         cache_enabled = (
-            (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
+            not separate_budget
+            and (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
             and self._cache_size > 0
             and eff_temp == 0.0
         )
@@ -185,6 +191,14 @@ class QARunner:
         )
         retrieve_ms = (time.perf_counter() - t0) * 1000.0
         ctx = dyn["context"]
+        budget_meta = {
+            "retrieval_budget": {
+                "top_k": dyn["dynamic_top_k"],
+                "min_score": dyn["dynamic_min_score"],
+                "mem_token_budget": dyn["mem_token_budget"],
+                "gate": dyn["bpcn_gate"],
+            }
+        } if separate_budget else {}
         ctx_meta = dict(getattr(mem.pipeline, "last_context_meta", {}) or {})
         topic = mem.working.active_topic() if hasattr(mem, "working") else ""
         intents_n = len(mem.intents.list(limit=100)) if hasattr(mem, "intents") else 0
@@ -205,6 +219,7 @@ class QARunner:
                 "est_context_tokens": dyn["est_context_tokens"],
                 "active_topic": topic,
                 "intents": intents_n,
+                **budget_meta,
             },
         )
 
@@ -226,6 +241,7 @@ class QARunner:
                 "tok_per_sec": 0.0,
                 "cache_hit": False,
                 "llm_calls": 0,
+                **budget_meta,
             }
             _emit_event(on_event, "done", "metrics", "exact_fact_fast_path=0ms", t0, mode, {"result": res})
             return res
@@ -255,6 +271,7 @@ class QARunner:
                     "tok_per_sec": 0.0,
                     "cache_hit": False,
                     "llm_calls": 0,
+                    **budget_meta,
                 }
                 _emit_event(on_event, "done", "metrics", "literal_fast_path=0ms", t0, mode, {"result": res})
                 return res
@@ -364,6 +381,7 @@ class QARunner:
             "tok_per_sec": tps,
             "cache_hit": False,
             "llm_calls": llm_calls,
+            **budget_meta,
         }
         if cache_enabled and reply.text:
             with self._cache_lock:
