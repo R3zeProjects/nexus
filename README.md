@@ -12,6 +12,10 @@
 > dispatch any data or change the default memory path.
 > [Inventory API, checks and timings](docs/TITAN-F04-INVENTORY.ru.md).
 >
+> [Explicit Titan + engine kit](docs/TITAN-JOIN.ru.md):
+> one source-pinned Titan wheel, a separately installed Linux CPU worker, and
+> a checked lock. Use `nexus joined` or `JoinedEngine`; default routes are unchanged.
+>
 > **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S08-P3 adds an opt-in bridge
