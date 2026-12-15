@@ -53,6 +53,7 @@
 | ✅ ГОТОВО (локальная приёмка engine 0.8.60) | E-QWEN4-HC-INIT · Начальное hidden Qwen4Exp по явному ID | Фенрир; перенесено в engine 0.8.60 | Одна Q5_K строка `token_embd.weight`, 4 потока ×2048, `--qwen4-hc-init`, 6/6 CTest на Linux GCC 14. |
 | ✅ ГОТОВО (локальная приёмка engine 0.8.60) | E-QWEN4-HC-ATTN-PRENORM · Преднормализация 4 потоков перед вниманием слоя 0 | Реализовано локально в engine 0.8.60 | `blk.0.hc_attn_norm.weight` F32 `[8192]`, `--qwen4-hc-attn-prenorm`: 6/6 CTest + 8192/8192 побитовая сверка с Hero `v0.7.4` ggml CPU на окнах 4096/8192/1 MiB. |
 | ✅ ГОТОВО (локальная приёмка engine 0.8.60) | E-QWEN4-HC-COMBINE · Сборка остаточного потока HC | Реализовано локально в engine 0.8.60 | `--qwen4-hc-combine`: `residual + block_out * (2 * sigmoid(inject))`, 4/4 CTest + 8192/8192 побитовая сверка с Hero `v0.7.4` ggml CPU. |
+| ✅ ГОТОВО (локальная приёмка engine 0.8.61) | E-PERF-SIMD-ROWLANE · Ускорение Q4_0/Q8_0/Q4_K/Q5_K/Q6_K matvec | Реализовано локально в engine 0.8.61 | SSE2 row-lane ядра в `titan_native/src/numeric.cpp` с побитным сохранением упорядоченного F64-накопления: ускорение **3.10×–6.63×** (1 ядро, 7 профилей Llama/Qwen2, `stdout_digest_exact: true`), 825/825 CTest + S0 audit PASS (`docs/benchmarks/2026-12-15-engine-simd-rowlane.ru.md`). |
 
 ## Зависимости и границы
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.61] - 2026-12-15 (engine local candidate, unreleased)
+
+- Accelerated bit-exact ordered CPU matvec in `titan_native/src/numeric.cpp`
+  with SSE2 independent row-lane kernels (strict per-row IEEE-754 binary64
+  accumulation, `-fno-fast-math -ffp-contract=off`):
+  - `Q4_0` 8-row/4-row SSE2 (`ordered_q4_eight`, `ordered_q4_four`, `ordered_q4_block`),
+  - `Q8_0` 8-row/4-row SSE2 (`ordered_q8_eight`, `ordered_q8_four`, `ordered_q8_block`),
+  - `Q4_K` / `Q5_K` / `Q6_K` 4-row SSE2 (`ordered_affine_k_four<4|5>`, `ordered_q6k_four`),
+  - Enabled universal ordered `F32` / `Q2_K` / `Q3_K` paths across all architectures.
+- Verified single-core paired AB/BA speedup (`benchmarks/engine_simd_rowlane/result-cpu.json`,
+  `docs/benchmarks/2026-12-15-engine-simd-rowlane.ru.md`):
+  - `llama_q4_0`: **6.63×** (`2709.80 -> 408.68 ms`, `−84.92%`),
+  - `qwen2_q4_0`: **6.50×** (`2741.60 -> 421.50 ms`, `−84.63%`),
+  - `llama_q8_0`: **5.30×** (`2702.32 -> 509.86 ms`, `−81.13%`),
+  - `qwen2_q8_0`: **5.28×** (`2776.60 -> 526.00 ms`, `−81.06%`),
+  - `llama_q5_k`: **4.77×** (`2657.43 -> 556.66 ms`, `−79.05%`),
+  - `llama_q4_k`: **3.77×** (`1747.76 -> 463.85 ms`, `−73.46%`),
+  - `llama_q6_k`: **3.10×** (`2007.31 -> 647.67 ms`, `−67.73%`),
+  with 100% bit-exact token IDs and stdout SHA-256 digests (`stdout_digest_exact: true`).
+- Full Linux GCC 14 CTest passes **825/825** and `titan_native/tools/audit.py` passes cleanly.
+
 ## [0.8.60] - 2026-12-15 (engine local candidate, unreleased)
 
 - Integrated `E-QWEN4-HC-INIT` (`nexus-titan --qwen4-hc-init`): bounded Q5_K
