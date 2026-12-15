@@ -4,10 +4,12 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib.util import find_spec
 import json
+import re
 import unicodedata
 
 _RULES = "09e557837bdde749d1118bd3c5a4231e3df7daccb36183ec6c339890d78c553c"
 _MAX = (1 << 63)-1
+_WORDS = re.compile(r"[^\W_]+")
 
 
 class LexicalLimit(ValueError):
@@ -92,16 +94,7 @@ def _words(text):
     # Runs of Unicode alphanumerics exclude underscores. Nonword separators,
     # including collapsed spaces, have no retained offsets in this derived view.
     norm = unicodedata.normalize("NFKC", text).casefold()
-    start = None
-    for pos, char in enumerate(norm):
-        if char.isalnum():
-            if start is None:
-                start = pos
-        elif start is not None:
-            yield norm[start:pos]
-            start = None
-    if start is not None:
-        yield norm[start:]
+    return _WORDS.findall(norm)
 
 
 def _snapshot(rules):
