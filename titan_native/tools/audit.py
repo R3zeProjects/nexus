@@ -265,6 +265,8 @@ def tree(root):
         "include/titan/qwen2_service.hpp",
         "app/qwen2_service.cpp",
         "src/qwen4_lex.cpp",
+        "src/qwen4_index.cpp",
+        "src/qwen4_index.hpp",
         "src/qwen4_detail.hpp",
         "src/qwen4_marks.hpp",
         "src/qwen2_lex.cpp",
@@ -276,6 +278,8 @@ def tree(root):
         "src/qwen2_index.hpp",
         "tests/qwen2/fixture.hpp",
         "tests/qwen4/lex.cpp",
+        "tests/qwen4/fixture.hpp",
+        "tests/qwen4/index.cpp",
         "tests/qwen2/lex.cpp",
         "tests/qwen2/index.cpp",
         "tests/qwen2/bpe.cpp",
@@ -551,6 +555,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "q2k_matrix",
                 "q6k_matrix",
                 "qwen4_lex",
+                "qwen4_index",
                 "qwen2_lex",
                 "qwen2_index",
                 "qwen2_bpe",
@@ -792,7 +797,7 @@ def executions(root, xml):
     names |= {f"S24.A0{n}" for n in range(1, 8)}
     names |= {"S24.process." + name for name in ("id", "raw", "reject", "isolate")}
     names |= {"S25.process." + name for name in ("behavior", "stopping", "rejects")}
-    names |= {f"Q4V.A0{n}" for n in range(1, 4)}
+    names |= {f"Q4V.{group}0{n}" for group in ("A", "B") for n in range(1, 4)}
     names |= {f"S26.A0{n}" for n in range(1, 4)}
     names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects")}
     names |= {f"S23.B0{n}" for n in range(1, 5)}
