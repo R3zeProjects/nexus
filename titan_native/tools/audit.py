@@ -239,6 +239,9 @@ def tree(root):
         "src/ple_step.cpp",
         "src/ple_conv_internal.hpp",
         "tests/ple/step.cpp",
+        "include/titan/qwen4_hc_init.hpp",
+        "src/qwen4_hc_init.cpp",
+        "tests/qwen4_hc/init.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -581,6 +584,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_conv",
                 "ple_residual",
                 "ple_step",
+                "qwen4_hc_init",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -752,6 +756,7 @@ def executions(root, xml):
     names |= {f"PLE.E0{n}" for n in range(1, 4)}
     names |= {f"PLE.F0{n}" for n in range(1, 4)}
     names |= {f"PLE.G0{n}" for n in range(1, 4)}
+    names |= {f"QWEN4_HC.A0{n}" for n in range(1, 5)}
     names |= {
         "PLE.process." + name
         for name in (
