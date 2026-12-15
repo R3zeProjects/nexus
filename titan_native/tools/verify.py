@@ -148,6 +148,7 @@ def negative(source, build, work, env):
         "ple_project",
         "ple_gate",
         "ple_conv",
+        "ple_residual",
         "weights",
         "numeric",
         "q8",
