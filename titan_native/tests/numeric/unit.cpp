@@ -196,6 +196,36 @@ void swap() {
         }
     }
 }
+void ordered_windows() {
+    // Cross both the 1024-element cancellation boundary and a partial last row.
+    constexpr U k=2053;
+    F data(3*k),x(k,1);
+    data[1023]=0x1p54F;
+    data[1024]=1;
+    data[1025]=-0x1p54F; // A reordered sum could keep the lost 1.
+    data[k-1]=small;
+    data[k+1024]=-small;
+    data[2*k]=big;
+    data[2*k+1]=-big;
+    data[3*k-1]=1.25F;
+    x[0]=x[1]=2;
+    const F expected{small,-small,1.25F};
+    for (U cap:{257U,4095U,4096U,4101U,8213U,32768U}) {
+        auto s=open(matrix(0,{k,3},data),cap);
+        for (auto next:{ordered,fused,ordered}) {
+            const auto v=matvec(s,"w",x,{k,next});
+            CHECK(v && v->size()==expected.size());
+            for (U i=0;i<expected.size();++i) CHECK(bits((*v)[i])==bits(expected[i]));
+            CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=cap);
+        }
+    }
+    data[2*k+1]=0;
+    data[3*k-1]=std::bit_cast<float>(0x7f800001U);
+    fail(matvec(open(matrix(0,{k,3},data),32768),"w",x),E::nonfinite_weight);
+    data[k]=big; // Earlier row overflow must win over the later malformed weight.
+    fail(matvec(open(matrix(0,{k,3},data),32768),"w",x),E::output_overflow);
+}
+
 void run(int group) {
     switch (group) {
     case 1: exhaustive(1); break;
@@ -208,7 +238,7 @@ void run(int group) {
     case 8: bad_numbers(); break;
     case 9: recovery(); break;
     case 10: environment(); break;
-    case 11: swap(); break;
+    case 11: swap(); ordered_windows(); break;
     default: CHECK(false);
     }
 }
