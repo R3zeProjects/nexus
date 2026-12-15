@@ -1,0 +1,2360 @@
+{
+  "scope": "local diagnostics, not a released executable or performance improvement",
+  "source": "fd52b26e9263cc9c3f5b25bad2393d570fd0852e",
+  "native_tree_before_probe": "c9db7cef583efb71dad8863b5171e74d53b33770",
+  "public074_source": "ca8ba5dcb3c320b23a0d600673d9ead735b5af7b",
+  "candidate_version": "0.8.46",
+  "executable_sha256": {
+    "worker": "09677820772729dc5226a333efa18c7066cdc2baf2e651a572deb67b9fcbe971",
+    "probe": "10aa342ddf189c38f7f8c860264c1e394c7b79ebfba94215b41fa7f01aa99bd7",
+    "public074": "9b3f6e533ac98c866849294cc8e083c70dbb958c0616f6a490ebbe50277b08cc"
+  },
+  "inputs_sha256": {
+    "instrument_patch": "063cabac56e56ef2a92054beb348beb267da1dc86f1e86729812f90ed89c8a62",
+    "runner": "67c0c208748c142b378c43faa7d57bb2387c8c645e8aa134a14b74862ea9d04b",
+    "qualification_report": "0682e1f987eaa3b96502e3f65d673e2ca84a246bc1467ae75755b6c4327f841b"
+  },
+  "model": {
+    "sha256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed",
+    "size_bytes": 428730208,
+    "revision": "9217f5db79a29953eb74d5343926648285ec7e67"
+  },
+  "host": {
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "cpu": 4,
+    "kernel": "6.18.64",
+    "architecture": "x86_64"
+  },
+  "design": {
+    "trials_per_case_per_side": 3,
+    "threads": 1,
+    "steps": 3,
+    "stop": "length",
+    "output": "bytes",
+    "kv": "F32",
+    "window_bytes": 1048576,
+    "work_bytes": 134217728,
+    "weight_bytes": 422782464,
+    "wall": "spawn through wait4, warmed file pages, one-shot, not TTFT",
+    "probe_timers": "monotonic ns, nested sites and source timings are included in phase timings",
+    "source": "completed catalog::File span bytes and call times, not syscall counts or disk I/O",
+    "stock_phase_latencies": "NOT RUN: no probes in shipped worker",
+    "public074_phase_comparison": "NOT RUN: different internal boundaries, only fresh whole-process A/B",
+    "unpack_vs_reduce": "NOT RUN: ordered decode and reduction are not separately timed by this probe",
+    "quality": "exact IDs/bytes smoke only"
+  },
+  "trace_availability": {
+    "strace_control_exit": 1,
+    "strace_control_stderr": "/usr/bin/strace: test_ptrace_get_syscall_info: PTRACE_TRACEME: Operation not permitted\n/usr/bin/strace: ptrace(PTRACE_TRACEME, ...): Operation not permitted\n/usr/bin/strace: PTRACE_SETOPTIONS: Operation not permitted\n/usr/bin/strace: cleanup: waitpid(-1, __WALL): No child processes",
+    "worker_syscall_trace": "NOT RUN: blocked by control",
+    "perf": "NOT RUN: no binary"
+  },
+  "cases": {
+    "ascii": {
+      "prompt": "Hello, world!",
+      "input_ids": [
+        9707,
+        11,
+        1879,
+        0
+      ],
+      "output_ids": [
+        358,
+        1079,
+        264
+      ],
+      "output_bytes_hex": "204920616d2061",
+      "trials": [
+        {
+          "order": [
+            "stock",
+            "probe",
+            "public074"
+          ],
+          "measurements": {
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 13158.880485,
+              "user_ms": 11610.945,
+              "sys_ms": 1347.261,
+              "rss_peak_kib": 38008,
+              "major_faults": 0,
+              "minor_faults": 10608,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 11033.387999,
+              "user_ms": 10156.892,
+              "sys_ms": 771.4839999999999,
+              "rss_peak_kib": 38040,
+              "major_faults": 0,
+              "minor_faults": 10622,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 1515.686872,
+              "cpu_ms": 1497.2779999999998,
+              "rss_peak_kib": 481948,
+              "major_faults": 0,
+              "minor_faults": 25954,
+              "proc_io_snapshot": {
+                "rchar": 11924432,
+                "read_bytes": 4096,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              9707,
+              11,
+              1879,
+              0
+            ],
+            "input_count": 4,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 16715,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 311749710,
+                "calls": 1,
+                "read_ns": 255271187,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 5280,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 277981555,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 10440,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 265485749,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 23216,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 693478,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 6259021528,
+                "calls": 4,
+                "read_ns": 342948137,
+                "read_calls": 15173,
+                "read_bytes": 950888928,
+                "verify_ns": 12426559,
+                "verify_calls": 3742
+              },
+              "decode": {
+                "ns": 3903173030,
+                "calls": 2,
+                "read_ns": 198702525,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 6186673,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 12812,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 10578,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 1761,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 38967,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 8530437,
+                  "calls": 485,
+                  "read_ns": 2847066,
+                  "read_calls": 485,
+                  "read_bytes": 1136096,
+                  "verify_ns": 1919327,
+                  "verify_calls": 970
+                },
+                "block_q4_0": {
+                  "ns": 5699940960,
+                  "calls": 672,
+                  "read_ns": 296867040,
+                  "read_calls": 12480,
+                  "read_bytes": 805109760,
+                  "verify_ns": 9788450,
+                  "verify_calls": 2496
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 539543075,
+                  "calls": 1,
+                  "read_ns": 43234031,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 718782,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 3186128,
+                  "calls": 244,
+                  "read_ns": 993787,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 912657,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 2799436656,
+                  "calls": 336,
+                  "read_ns": 115589924,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 3537123,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1094031128,
+                  "calls": 2,
+                  "read_ns": 82118814,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 1736893,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "probe",
+            "public074",
+            "stock"
+          ],
+          "measurements": {
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 11039.799771,
+              "user_ms": 10253.921,
+              "sys_ms": 699.012,
+              "rss_peak_kib": 38096,
+              "major_faults": 0,
+              "minor_faults": 10622,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 1504.125613,
+              "cpu_ms": 1490.329,
+              "rss_peak_kib": 481892,
+              "major_faults": 0,
+              "minor_faults": 25955,
+              "proc_io_snapshot": {
+                "rchar": 11924430,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 10985.554457,
+              "user_ms": 10239.23,
+              "sys_ms": 665.6489999999999,
+              "rss_peak_kib": 38004,
+              "major_faults": 0,
+              "minor_faults": 10610,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              9707,
+              11,
+              1879,
+              0
+            ],
+            "input_count": 4,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 18093,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 235815627,
+                "calls": 1,
+                "read_ns": 201481918,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4534,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 256748352,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 11899,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 249742949,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 20277,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 15193,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 6257693166,
+                "calls": 4,
+                "read_ns": 287622918,
+                "read_calls": 15173,
+                "read_bytes": 950888928,
+                "verify_ns": 10870864,
+                "verify_calls": 3742
+              },
+              "decode": {
+                "ns": 4023025503,
+                "calls": 2,
+                "read_ns": 210984217,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 6681094,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 13743,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 11184,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 29006,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 37466,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 7697668,
+                  "calls": 485,
+                  "read_ns": 2378827,
+                  "read_calls": 485,
+                  "read_bytes": 1136096,
+                  "verify_ns": 1974470,
+                  "verify_calls": 970
+                },
+                "block_q4_0": {
+                  "ns": 5682208564,
+                  "calls": 672,
+                  "read_ns": 243163086,
+                  "read_calls": 12480,
+                  "read_bytes": 805109760,
+                  "verify_ns": 7911220,
+                  "verify_calls": 2496
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 546399624,
+                  "calls": 1,
+                  "read_ns": 42081005,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 985174,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 4392148,
+                  "calls": 244,
+                  "read_ns": 2188686,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 810881,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 2920814780,
+                  "calls": 336,
+                  "read_ns": 124062636,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 3654243,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1091974129,
+                  "calls": 2,
+                  "read_ns": 84732895,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 2215970,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "public074",
+            "stock",
+            "probe"
+          ],
+          "measurements": {
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 1568.837085,
+              "cpu_ms": 1553.2810000000002,
+              "rss_peak_kib": 482068,
+              "major_faults": 0,
+              "minor_faults": 25958,
+              "proc_io_snapshot": {
+                "rchar": 11924430,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 13771.781677,
+              "user_ms": 12427.547,
+              "sys_ms": 1222.201,
+              "rss_peak_kib": 38004,
+              "major_faults": 0,
+              "minor_faults": 10611,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 14528.379676,
+              "user_ms": 13183.897,
+              "sys_ms": 1145.971,
+              "rss_peak_kib": 38052,
+              "major_faults": 0,
+              "minor_faults": 10620,
+              "stdout_sha256": "59f3c791664574f75c6d5bda3697bcce83aa8e4cff05cdc1f57bcf3576462859"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              9707,
+              11,
+              1879,
+              0
+            ],
+            "input_count": 4,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 15549,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 285106263,
+                "calls": 1,
+                "read_ns": 247579853,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4163,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 538372109,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 13855,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 302252764,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 68988,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 15804,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 7177921853,
+                "calls": 4,
+                "read_ns": 562371094,
+                "read_calls": 15173,
+                "read_bytes": 950888928,
+                "verify_ns": 16382704,
+                "verify_calls": 3742
+              },
+              "decode": {
+                "ns": 6196177467,
+                "calls": 2,
+                "read_ns": 392700617,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 9025039,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 70847,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 66808,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 22721,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 126818,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 8190260,
+                  "calls": 485,
+                  "read_ns": 2685148,
+                  "read_calls": 485,
+                  "read_bytes": 1136096,
+                  "verify_ns": 2324074,
+                  "verify_calls": 970
+                },
+                "block_q4_0": {
+                  "ns": 6367673396,
+                  "calls": 672,
+                  "read_ns": 384872243,
+                  "read_calls": 12480,
+                  "read_bytes": 805109760,
+                  "verify_ns": 12255094,
+                  "verify_calls": 2496
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 790665599,
+                  "calls": 1,
+                  "read_ns": 174813703,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1803536,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 5144987,
+                  "calls": 244,
+                  "read_ns": 1778785,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1329135,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 4135096743,
+                  "calls": 336,
+                  "read_ns": 216574110,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 4008176,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 2044050277,
+                  "calls": 2,
+                  "read_ns": 174347722,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 3687728,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        }
+      ],
+      "external_wall_median_ms": {
+        "stock": 13158.880485,
+        "probe": 11039.799771,
+        "public074": 1515.686872
+      },
+      "paired_probe_overhead_pct": [
+        -16.152532796561825,
+        0.4937876755545467,
+        5.493828008205948
+      ]
+    },
+    "unicode_ru": {
+      "prompt": "Привет, мир!",
+      "input_ids": [
+        53645,
+        26991,
+        8178,
+        11,
+        137144,
+        0
+      ],
+      "output_ids": [
+        128557,
+        481,
+        42796
+      ],
+      "output_bytes_hex": "20d0af202d20d098",
+      "trials": [
+        {
+          "order": [
+            "stock",
+            "probe",
+            "public074"
+          ],
+          "measurements": {
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 19204.755935,
+              "user_ms": 17892.762000000002,
+              "sys_ms": 1154.836,
+              "rss_peak_kib": 37936,
+              "major_faults": 0,
+              "minor_faults": 10610,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 16917.657882,
+              "user_ms": 15383.044,
+              "sys_ms": 1523.09,
+              "rss_peak_kib": 38184,
+              "major_faults": 0,
+              "minor_faults": 10621,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 2081.998365,
+              "cpu_ms": 2079.595,
+              "rss_peak_kib": 482040,
+              "major_faults": 0,
+              "minor_faults": 25956,
+              "proc_io_snapshot": {
+                "rchar": 11924474,
+                "read_bytes": 28672,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              53645,
+              26991,
+              8178,
+              11,
+              137144,
+              0
+            ],
+            "input_count": 6,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 18375,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 290747043,
+                "calls": 1,
+                "read_ns": 252907524,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 3874,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 336026318,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 2816476,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 337326381,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 421337,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 19704,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 11294467580,
+                "calls": 6,
+                "read_ns": 826091984,
+                "read_calls": 21655,
+                "read_bytes": 1354010064,
+                "verify_ns": 27362636,
+                "verify_calls": 5474
+              },
+              "decode": {
+                "ns": 4635705852,
+                "calls": 2,
+                "read_ns": 351725910,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 9654629,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 15556,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 12948,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 3871,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 40264,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 23073517,
+                  "calls": 727,
+                  "read_ns": 9587100,
+                  "read_calls": 727,
+                  "read_bytes": 1702352,
+                  "verify_ns": 4556172,
+                  "verify_calls": 1454
+                },
+                "block_q4_0": {
+                  "ns": 10708798878,
+                  "calls": 1008,
+                  "read_ns": 767811678,
+                  "read_calls": 18720,
+                  "read_bytes": 1207664640,
+                  "verify_ns": 21768526,
+                  "verify_calls": 3744
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 541250407,
+                  "calls": 1,
+                  "read_ns": 48693206,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1037938,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 4227374,
+                  "calls": 244,
+                  "read_ns": 1397669,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1186429,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 3288035519,
+                  "calls": 336,
+                  "read_ns": 195736849,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 5461450,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1335827766,
+                  "calls": 2,
+                  "read_ns": 154591392,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 3006750,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "probe",
+            "public074",
+            "stock"
+          ],
+          "measurements": {
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 16232.261949,
+              "user_ms": 14965.248000000001,
+              "sys_ms": 1239.9070000000002,
+              "rss_peak_kib": 38040,
+              "major_faults": 0,
+              "minor_faults": 10623,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 2164.204201,
+              "cpu_ms": 2158.443,
+              "rss_peak_kib": 481824,
+              "major_faults": 0,
+              "minor_faults": 25956,
+              "proc_io_snapshot": {
+                "rchar": 11924474,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 20010.377312,
+              "user_ms": 18673.495,
+              "sys_ms": 1294.0510000000002,
+              "rss_peak_kib": 38000,
+              "major_faults": 0,
+              "minor_faults": 10610,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              53645,
+              26991,
+              8178,
+              11,
+              137144,
+              0
+            ],
+            "input_count": 6,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 228254,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 250415686,
+                "calls": 1,
+                "read_ns": 210981832,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4816,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 318877738,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 39440,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 356720138,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 61995,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 20313,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 10060697645,
+                "calls": 6,
+                "read_ns": 487090872,
+                "read_calls": 21655,
+                "read_bytes": 1354010064,
+                "verify_ns": 18606253,
+                "verify_calls": 5474
+              },
+              "decode": {
+                "ns": 5192842696,
+                "calls": 2,
+                "read_ns": 427333440,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 10854196,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 21844,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 18137,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 1695,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 38507,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 14401393,
+                  "calls": 727,
+                  "read_ns": 4450385,
+                  "read_calls": 727,
+                  "read_bytes": 1702352,
+                  "verify_ns": 4114517,
+                  "verify_calls": 1454
+                },
+                "block_q4_0": {
+                  "ns": 9404550696,
+                  "calls": 1008,
+                  "read_ns": 427698266,
+                  "read_calls": 18720,
+                  "read_bytes": 1207664640,
+                  "verify_ns": 13199074,
+                  "verify_calls": 3744
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 623688668,
+                  "calls": 1,
+                  "read_ns": 54942221,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1292662,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 6104499,
+                  "calls": 244,
+                  "read_ns": 1693745,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 2327468,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 3633662072,
+                  "calls": 336,
+                  "read_ns": 238953115,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 5212297,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1543279860,
+                  "calls": 2,
+                  "read_ns": 186686580,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 3314431,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "public074",
+            "stock",
+            "probe"
+          ],
+          "measurements": {
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 3531.968359,
+              "cpu_ms": 3506.192,
+              "rss_peak_kib": 481828,
+              "major_faults": 0,
+              "minor_faults": 25954,
+              "proc_io_snapshot": {
+                "rchar": 11924476,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 15876.019347,
+              "user_ms": 14622.621000000001,
+              "sys_ms": 1122.984,
+              "rss_peak_kib": 38088,
+              "major_faults": 0,
+              "minor_faults": 10609,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 16103.344317,
+              "user_ms": 14701.762999999999,
+              "sys_ms": 1232.233,
+              "rss_peak_kib": 38096,
+              "major_faults": 0,
+              "minor_faults": 10621,
+              "stdout_sha256": "abf7dfcdbbccc42e6ddf6f738a28850427910100c5db721c2a916e50dd3af3ef"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              53645,
+              26991,
+              8178,
+              11,
+              137144,
+              0
+            ],
+            "input_count": 6,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 17948,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 311268166,
+                "calls": 1,
+                "read_ns": 268564850,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 5247,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 420673380,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 14909,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 285301425,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 14552,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 18954,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 10552612183,
+                "calls": 6,
+                "read_ns": 572493672,
+                "read_calls": 21655,
+                "read_bytes": 1354010064,
+                "verify_ns": 17547643,
+                "verify_calls": 5474
+              },
+              "decode": {
+                "ns": 4511899039,
+                "calls": 2,
+                "read_ns": 357790010,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 10460277,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 22412,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 18640,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 38466,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 63206,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 23063101,
+                  "calls": 727,
+                  "read_ns": 8069363,
+                  "read_calls": 727,
+                  "read_bytes": 1702352,
+                  "verify_ns": 4493137,
+                  "verify_calls": 1454
+                },
+                "block_q4_0": {
+                  "ns": 9864237532,
+                  "calls": 1008,
+                  "read_ns": 469001246,
+                  "read_calls": 18720,
+                  "read_bytes": 1207664640,
+                  "verify_ns": 11796472,
+                  "verify_calls": 3744
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 646349432,
+                  "calls": 1,
+                  "read_ns": 95423063,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1258034,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 4734818,
+                  "calls": 244,
+                  "read_ns": 1346014,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1115682,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 3192022021,
+                  "calls": 336,
+                  "read_ns": 222995728,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 5935086,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1307846034,
+                  "calls": 2,
+                  "read_ns": 133448268,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 3409509,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        }
+      ],
+      "external_wall_median_ms": {
+        "stock": 19204.755935,
+        "probe": 16232.261949,
+        "public074": 2164.204201
+      },
+      "paired_probe_overhead_pct": [
+        -11.909019103085006,
+        -18.880780227638727,
+        1.4318763729836093
+      ]
+    },
+    "arithmetic": {
+      "prompt": "2 + 2 =",
+      "input_ids": [
+        17,
+        488,
+        220,
+        17,
+        284
+      ],
+      "output_ids": [
+        220,
+        19,
+        198
+      ],
+      "output_bytes_hex": "20340a",
+      "trials": [
+        {
+          "order": [
+            "stock",
+            "probe",
+            "public074"
+          ],
+          "measurements": {
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 26923.85643,
+              "user_ms": 23678.057,
+              "sys_ms": 2572.529,
+              "rss_peak_kib": 38004,
+              "major_faults": 0,
+              "minor_faults": 10611,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 17741.000046,
+              "user_ms": 16025.164,
+              "sys_ms": 1607.46,
+              "rss_peak_kib": 38036,
+              "major_faults": 0,
+              "minor_faults": 10622,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 2676.556136,
+              "cpu_ms": 2641.0190000000002,
+              "rss_peak_kib": 481972,
+              "major_faults": 0,
+              "minor_faults": 25953,
+              "proc_io_snapshot": {
+                "rchar": 11924426,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              17,
+              488,
+              220,
+              17,
+              284
+            ],
+            "input_count": 5,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 17340,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 369248217,
+                "calls": 1,
+                "read_ns": 259654084,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4918,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 409374502,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 8255,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 501686529,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 22730,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 16870,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 10445514265,
+                "calls": 5,
+                "read_ns": 713980456,
+                "read_calls": 18414,
+                "read_bytes": 1152449496,
+                "verify_ns": 23060041,
+                "verify_calls": 4608
+              },
+              "decode": {
+                "ns": 5978021362,
+                "calls": 2,
+                "read_ns": 509405847,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 9868606,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 19554,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 16601,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 1263,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 110550,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 16116605,
+                  "calls": 606,
+                  "read_ns": 4279760,
+                  "read_calls": 606,
+                  "read_bytes": 1419224,
+                  "verify_ns": 6776666,
+                  "verify_calls": 1212
+                },
+                "block_q4_0": {
+                  "ns": 9551546104,
+                  "calls": 840,
+                  "read_ns": 585268782,
+                  "read_calls": 15600,
+                  "read_bytes": 1006387200,
+                  "verify_ns": 14829221,
+                  "verify_calls": 3120
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 860908640,
+                  "calls": 1,
+                  "read_ns": 124431914,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1454154,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 5142266,
+                  "calls": 244,
+                  "read_ns": 1724959,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1317863,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 4118907089,
+                  "calls": 336,
+                  "read_ns": 247893960,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 4793055,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1846787597,
+                  "calls": 2,
+                  "read_ns": 259786928,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 3757688,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "probe",
+            "public074",
+            "stock"
+          ],
+          "measurements": {
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 18643.03182,
+              "user_ms": 16920.722999999998,
+              "sys_ms": 1495.876,
+              "rss_peak_kib": 38100,
+              "major_faults": 0,
+              "minor_faults": 10621,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            },
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 2781.115751,
+              "cpu_ms": 2731.6010000000006,
+              "rss_peak_kib": 481880,
+              "major_faults": 1,
+              "minor_faults": 25958,
+              "proc_io_snapshot": {
+                "rchar": 11924426,
+                "read_bytes": 991232,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 18714.527677,
+              "user_ms": 17004.405,
+              "sys_ms": 1399.669,
+              "rss_peak_kib": 37928,
+              "major_faults": 0,
+              "minor_faults": 10609,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              17,
+              488,
+              220,
+              17,
+              284
+            ],
+            "input_count": 5,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 18530,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 326272557,
+                "calls": 1,
+                "read_ns": 282807857,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4652,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 397526305,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 6702,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 374800655,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 25903,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 17940,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 11442445787,
+                "calls": 5,
+                "read_ns": 833682456,
+                "read_calls": 18414,
+                "read_bytes": 1152449496,
+                "verify_ns": 26225482,
+                "verify_calls": 4608
+              },
+              "decode": {
+                "ns": 6072487566,
+                "calls": 2,
+                "read_ns": 427907380,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 11444232,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 16109,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 13192,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 14770,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 66241,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 17355211,
+                  "calls": 606,
+                  "read_ns": 4175633,
+                  "read_calls": 606,
+                  "read_bytes": 1419224,
+                  "verify_ns": 5117981,
+                  "verify_calls": 1212
+                },
+                "block_q4_0": {
+                  "ns": 10453856034,
+                  "calls": 840,
+                  "read_ns": 674434439,
+                  "read_calls": 15600,
+                  "read_bytes": 1006387200,
+                  "verify_ns": 17415472,
+                  "verify_calls": 3120
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 951917088,
+                  "calls": 1,
+                  "read_ns": 155072384,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 3692029,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 11105293,
+                  "calls": 244,
+                  "read_ns": 2228899,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1309017,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 4485227379,
+                  "calls": 336,
+                  "read_ns": 288564778,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 4687146,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1564390172,
+                  "calls": 2,
+                  "read_ns": 137113703,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 5448069,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        },
+        {
+          "order": [
+            "public074",
+            "stock",
+            "probe"
+          ],
+          "measurements": {
+            "public074": {
+              "exit": 0,
+              "timed_out": false,
+              "wall_ms": 3360.202912,
+              "cpu_ms": 3316.393,
+              "rss_peak_kib": 481928,
+              "major_faults": 0,
+              "minor_faults": 25956,
+              "proc_io_snapshot": {
+                "rchar": 11924426,
+                "read_bytes": 0,
+                "zombie_sample": false
+              },
+              "kv_f32_observed": true
+            },
+            "stock": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 20710.071123,
+              "user_ms": 18237.426,
+              "sys_ms": 2053.081,
+              "rss_peak_kib": 37924,
+              "major_faults": 1,
+              "minor_faults": 10607,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            },
+            "probe": {
+              "exit": 0,
+              "timeout": false,
+              "wall_ms": 20207.149262,
+              "user_ms": 18109.024,
+              "sys_ms": 1746.791,
+              "rss_peak_kib": 38096,
+              "major_faults": 0,
+              "minor_faults": 10623,
+              "stdout_sha256": "c86d2fb085215a4c1dc9ac4b6e83c1176c356d79f39ad27ded5c180d4983d2e9"
+            }
+          },
+          "probe": {
+            "profile": "s25-local-v1",
+            "input_ids": [
+              17,
+              488,
+              220,
+              17,
+              284
+            ],
+            "input_count": 5,
+            "phases": {
+              "outside": {
+                "ns": 0,
+                "calls": 0,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "input": {
+                "ns": 18422,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "catalog": {
+                "ns": 355316271,
+                "calls": 1,
+                "read_ns": 304467085,
+                "read_calls": 608692,
+                "read_bytes": 5947741,
+                "verify_ns": 4534,
+                "verify_calls": 2
+              },
+              "vocabulary": {
+                "ns": 389544811,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "tokenize": {
+                "ns": 6425,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "plan": {
+                "ns": 454611930,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 23823,
+                "verify_calls": 4
+              },
+              "kv_init": {
+                "ns": 17590,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "prefill": {
+                "ns": 12622766182,
+                "calls": 5,
+                "read_ns": 949852714,
+                "read_calls": 18414,
+                "read_bytes": 1152449496,
+                "verify_ns": 26941835,
+                "verify_calls": 4608
+              },
+              "decode": {
+                "ns": 6305576764,
+                "calls": 2,
+                "read_ns": 475587111,
+                "read_calls": 10900,
+                "read_bytes": 692414448,
+                "verify_ns": 15899841,
+                "verify_calls": 2288
+              },
+              "verify": {
+                "ns": 31953,
+                "calls": 3,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 26725,
+                "verify_calls": 6
+              },
+              "render": {
+                "ns": 2280,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              },
+              "wire": {
+                "ns": 182000,
+                "calls": 1,
+                "read_ns": 0,
+                "read_calls": 0,
+                "read_bytes": 0,
+                "verify_ns": 0,
+                "verify_calls": 0
+              }
+            },
+            "sites": {
+              "prefill": {
+                "row": {
+                  "ns": 47993949,
+                  "calls": 606,
+                  "read_ns": 30665555,
+                  "read_calls": 606,
+                  "read_bytes": 1419224,
+                  "verify_ns": 5207740,
+                  "verify_calls": 1212
+                },
+                "block_q4_0": {
+                  "ns": 11400671810,
+                  "calls": 840,
+                  "read_ns": 772582767,
+                  "read_calls": 15600,
+                  "read_bytes": 1006387200,
+                  "verify_ns": 19871242,
+                  "verify_calls": 3120
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 1149621115,
+                  "calls": 1,
+                  "read_ns": 146604392,
+                  "read_calls": 2208,
+                  "read_bytes": 144643072,
+                  "verify_ns": 1862853,
+                  "verify_calls": 276
+                }
+              },
+              "decode": {
+                "row": {
+                  "ns": 6734843,
+                  "calls": 244,
+                  "read_ns": 2238627,
+                  "read_calls": 244,
+                  "read_bytes": 573424,
+                  "verify_ns": 1534427,
+                  "verify_calls": 488
+                },
+                "block_q4_0": {
+                  "ns": 4140308149,
+                  "calls": 336,
+                  "read_ns": 181210478,
+                  "read_calls": 6240,
+                  "read_bytes": 402554880,
+                  "verify_ns": 9582993,
+                  "verify_calls": 1248
+                },
+                "block_other": {
+                  "ns": 0,
+                  "calls": 0,
+                  "read_ns": 0,
+                  "read_calls": 0,
+                  "read_bytes": 0,
+                  "verify_ns": 0,
+                  "verify_calls": 0
+                },
+                "output": {
+                  "ns": 2146580888,
+                  "calls": 2,
+                  "read_ns": 292138006,
+                  "read_calls": 4416,
+                  "read_bytes": 289286144,
+                  "verify_ns": 4782421,
+                  "verify_calls": 552
+                }
+              }
+            }
+          }
+        }
+      ],
+      "external_wall_median_ms": {
+        "stock": 20710.071123,
+        "probe": 18643.03182,
+        "public074": 2781.115751
+      },
+      "paired_probe_overhead_pct": [
+        -34.106764786369794,
+        -0.38203399110021685,
+        -2.4283927274468486
+      ]
+    }
+  },
+  "error_parity": {
+    "short_weight_budget": {
+      "reason": "weight_limit",
+      "identical_stdout": true,
+      "exit": 6
+    },
+    "invalid_input_utf8": {
+      "reason": "invalid_utf8",
+      "identical_stdout": true,
+      "exit": 6
+    },
+    "invalid_window_limit": {
+      "reason": "invalid_limits",
+      "identical_stdout": true,
+      "exit": 6
+    }
+  }
+}

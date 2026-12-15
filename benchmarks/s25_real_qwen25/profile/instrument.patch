@@ -1,0 +1,353 @@
+diff --git a/titan_native/app/qcpu_service.cpp b/titan_native/app/qcpu_service.cpp
+index 1875f8d..b916e86 100644
+--- a/titan_native/app/qcpu_service.cpp
++++ b/titan_native/app/qcpu_service.cpp
+@@ -2,6 +2,7 @@
+ #include "titan/qcpu.hpp"
+ #include "nexus_next/wire.hpp"
+ #include "plain_json.hpp"
++#include "../src/s25_local_profile.hpp"
+ #include "titan/qwen2.hpp"
+ #include "titan/tokenizer.hpp"
+
+@@ -178,21 +179,25 @@ int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+         wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
+         return 2;
+     }
++    probe::Trace trace;
+     std::string frame;
+     try {
+         std::string prompt;
+-        for (;;) {
+-            const int c=std::fgetc(in);
+-            if (c==EOF) {
+-                if (std::ferror(in)) throw wire::Closed::input;
+-                break;
++        {
++            const probe::PhaseScope timing{probe::Phase::input};
++            for (;;) {
++                const int c=std::fgetc(in);
++                if (c==EOF) {
++                    if (std::ferror(in)) throw wire::Closed::input;
++                    break;
++                }
++                if (prompt.size()==titan::qwen2::v1::max_input) return reject(out,"input_limit");
++                prompt.push_back(std::bit_cast<char>(static_cast<unsigned char>(c)));
+             }
+-            if (prompt.size()==titan::qwen2::v1::max_input) return reject(out,"input_limit");
+-            prompt.push_back(std::bit_cast<char>(static_cast<unsigned char>(c)));
++            if (prompt.empty()) return reject(out,"invalid_prompt");
++            if (!titan::tokenizer::v1::utf8_valid(prompt)) return reject(out,"invalid_utf8");
+         }
+-        if (prompt.empty()) return reject(out,"invalid_prompt");
+-        if (!titan::tokenizer::v1::utf8_valid(prompt)) return reject(out,"invalid_utf8");
+-        auto store=wt::Store::open(argv[2],{request->window,1});
++        auto store=probe::phase(probe::Phase::catalog,[&]{return probe::open(argv[2],{request->window,1});});
+         if (!store) return reject(out,wt::reason(store.error()));
+         const auto reply=run_text(*store,prompt,request->options,request->stop);
+         if (!reply) return reject(out,reply.error());
+@@ -203,12 +208,14 @@ int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+             return reject(out,"invalid_output_utf8");
+         auto encoded=result(*request,reply->raw,stats,reply->stopped,reply->bytes);
+         if (!encoded) return reject(out,"internal_error");
+-        if (auto valid=store->verify();!valid) return reject(out,wt::reason(valid.error()));
++        if (auto valid=probe::phase(probe::Phase::verify,[&]{return store->verify();});!valid)
++            return reject(out,wt::reason(valid.error()));
+         frame=std::move(*encoded);
+     } catch (const std::bad_alloc&) {
+         return reject(out,"allocation_failed");
+     }
+-    wire::publish(out,frame);
++    probe::phase(probe::Phase::wire,[&]{return wire::publish(out,frame);});
++    trace.done=true;
+     return 0;
+ }
+ } // namespace titan::qcpu::v1
+diff --git a/titan_native/src/qcpu.cpp b/titan_native/src/qcpu.cpp
+index 6ab23b7..fc81705 100644
+--- a/titan_native/src/qcpu.cpp
++++ b/titan_native/src/qcpu.cpp
+@@ -1,4 +1,5 @@
+ #include "qcpu_detail.hpp"
++#include "s25_local_profile.hpp"
+ #include "titan/qwen2.hpp"
+
+ #include <algorithm>
+@@ -59,16 +60,20 @@ struct Context final {
+     std::stop_token stop;
+     detail::Observer* observer;
+
+-    View name(R role,Word layer) const {
++    const schema::Entry& entry(R role,Word layer) const {
+         const auto slot=model.slot(role,layer);
+         ensure(slot.has_value());
+-        return model.entries()[*slot].name;
++        return model.entries()[*slot];
+     }
+     Vector row(R role,Word layer,Word idx=0) const {
+-        return take(num::read_row(store,name(role,layer),idx,math,stop));
++        const probe::SiteScope timer{probe::Site::row};
++        return take(num::read_row(store,entry(role,layer).name,idx,math,stop));
+     }
+     Vector linear(R role,Word layer,Values x) const {
+-        return take(num::matvec(store,name(role,layer),x,math,stop));
++        const auto& tensor=entry(role,layer);
++        const probe::SiteScope timer{role==R::logits ? probe::Site::output
++            : tensor.code==2 ? probe::Site::block_q4_0 : probe::Site::block_other};
++        return take(num::matvec(store,tensor.name,x,math,stop));
+     }
+     Vector biased(R role,R bias,Word layer,Values x) const {
+         auto y=linear(role,layer,x);
+@@ -196,9 +201,12 @@ void feed_forward(const Context& c,Location at,Vector& x) {
+ Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word steps,std::optional<Word> eos) {
+     Reply r{{},{},{},budget};
+     r.ids.reserve(steps);
+-    KV cache(c.model.shape(),budget.kv_bytes,r.stats);
++    auto cache=probe::phase(probe::Phase::kv_init,[&] {
++        return KV(c.model.shape(),budget.kv_bytes,r.stats);
++    });
+     const auto count=static_cast<Word>(ids.size())+steps-1;
+     for (Word p=0;p<count;++p) {
++        const probe::PhaseScope timing{p<ids.size() ? probe::Phase::prefill : probe::Phase::decode};
+         poll(c.stop);
+         const auto id=p<ids.size() ? ids[p] : r.ids.back();
+         auto x=c.row(R::embedding,schema::global,id);
+@@ -233,7 +241,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
+         ensure(o.method==Method::ordered || o.method==Method::fused,E::invalid_method);
+         if (!num::environment_ok()) throw Failure{E::numeric,{},{num::Error::floating_environment}};
+         const schema::Request req{ids.size()+o.steps-1,o.work_bytes,o.weight_bytes};
+-        auto plan=schema::evaluate(s,req,false,stop);
++        auto plan=probe::phase(probe::Phase::plan,[&]{return schema::evaluate(s,req,false,stop);});
+         if (!plan) {
+             ensure(plan.error().code!=schema::Error::cancelled,E::cancelled);
+             throw Failure{E::layout,plan.error()};
+@@ -243,7 +251,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
+         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
+         const Context c{s,*plan->model,math,stop,observer};
+         auto r=execute(c,ids,plan->budget,o.steps,eos);
+-        if (auto verify=s.verify(stop);!verify) {
++        if (auto verify=probe::phase(probe::Phase::verify,[&]{return s.verify(stop);});!verify) {
+             poll(stop);
+             throw Failure{E::layout,{schema::Error::storage,verify.error()}};
+         }
+@@ -265,18 +273,22 @@ TextResult run_text(const wt::Store& store,View text,Options o,Stop policy,
+     if (text.size()>bpe::max_input) return std::unexpected(View{"input_limit"});
+     const auto* catalog=store.catalog();
+     if (!catalog) return std::unexpected(wt::reason({wt::Error::store_closed}));
+-    const auto vocab=bpe::load(*catalog,stop);
++    const auto vocab=probe::phase(probe::Phase::vocabulary,[&]{return bpe::load(*catalog,stop);});
+     if (!vocab) return std::unexpected(bpe::reason(vocab.error()));
+-    const auto ids=(*vocab)->encode(text,{bpe::Special::literal},stop);
++    const auto ids=probe::phase(probe::Phase::tokenize,[&]{
++        return (*vocab)->encode(text,{bpe::Special::literal},stop);
++    });
+     if (!ids) return std::unexpected(bpe::reason(ids.error()));
++    probe::input_ids(*ids);
+     const auto eos=policy==Stop::eos ? std::optional<Word>{(*vocab)->eos()} : std::nullopt;
+     auto reply=detail::observe(store,*ids,o,stop,nullptr,eos);
+     if (!reply) return std::unexpected(reason(reply.error()));
+     const bool stopped=eos && reply->ids.back()==*eos;
+     const auto visible=Prompt{reply->ids}.first(reply->ids.size()-(stopped ? 1U : 0U));
+-    auto bytes=(*vocab)->render(visible,false,stop);
++    auto bytes=probe::phase(probe::Phase::render,[&]{return (*vocab)->render(visible,false,stop);});
+     if (!bytes) return std::unexpected(bpe::reason(bytes.error()));
+-    if (auto verify=store.verify(stop);!verify) return std::unexpected(wt::reason(verify.error()));
++    if (auto verify=probe::phase(probe::Phase::verify,[&]{return store.verify(stop);});!verify)
++        return std::unexpected(wt::reason(verify.error()));
+     return TextReply{std::move(*reply),std::move(*bytes),stopped};
+ }
+ View reason(Failure f) noexcept {
+diff --git a/titan_native/src/s25_local_profile.hpp b/titan_native/src/s25_local_profile.hpp
+new file mode 100644
+index 0000000..5d38304
+--- /dev/null
++++ b/titan_native/src/s25_local_profile.hpp
+@@ -0,0 +1,188 @@
++#pragma once
++
++// Out-of-tree S25 benchmark probe. Never install or ship this worker.
++#include "nexus_next/model_source.hpp"
++#include "titan/qcpu.hpp"
++
++#include <algorithm>
++#include <array>
++#include <chrono>
++#include <cinttypes>
++#include <cstdio>
++#include <utility>
++
++namespace titan::qcpu::v1::probe {
++enum class Phase : std::size_t {
++    outside, input, catalog, vocabulary, tokenize, plan, kv_init, prefill, decode, verify, render, wire, end
++};
++enum class Site : std::size_t { row, block_q4_0, block_other, output, end };
++inline constexpr std::array phases{"outside", "input", "catalog", "vocabulary", "tokenize", "plan",
++                                   "kv_init", "prefill", "decode", "verify", "render", "wire"};
++inline constexpr std::array sites{"row", "block_q4_0", "block_other", "output"};
++static_assert(phases.size()==std::size_t(Phase::end) && sites.size()==std::size_t(Site::end));
++using Clock=std::chrono::steady_clock;
++inline Count since(Clock::time_point start) noexcept {
++    return static_cast<Count>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++        Clock::now()-start).count());
++}
++
++struct Metrics final {
++    Count ns{}, calls{}, read_ns{}, read_calls{}, read_bytes{}, verify_ns{}, verify_calls{};
++    void emit(const char* key) const noexcept {
++        std::fprintf(stderr,
++            "\"%s\":{\"ns\":%" PRIu64 ",\"calls\":%" PRIu64 ",\"read_ns\":%" PRIu64
++            ",\"read_calls\":%" PRIu64 ",\"read_bytes\":%" PRIu64 ",\"verify_ns\":%" PRIu64
++            ",\"verify_calls\":%" PRIu64 "}",
++            key,ns,calls,read_ns,read_calls,read_bytes,verify_ns,verify_calls);
++    }
++};
++
++struct Trace;
++inline thread_local Trace* active=nullptr;
++struct Trace final {
++    Trace* const prior=std::exchange(active,this);
++    Phase phase=Phase::outside;
++    Metrics* site=nullptr;
++    std::array<Metrics,phases.size()> by_phase{};
++    std::array<std::array<Metrics,sites.size()>,2> by_site{};
++    std::array<Word,64> ids{};
++    std::size_t input_count{};
++    bool done=false;
++    Trace()=default;
++    Trace(const Trace&)=delete;
++    Trace& operator=(const Trace&)=delete;
++    ~Trace() noexcept {
++        active=prior;
++        if (!done) return;
++        std::fputs(R"({"profile":"s25-local-v1","input_ids":[)",stderr);
++        for (std::size_t i=0;i<std::min(ids.size(),input_count);++i)
++            std::fprintf(stderr,"%s%" PRIu32,i ? "," : "",ids[i]);
++        std::fprintf(stderr,R"(],"input_count":%zu,"phases":{)",input_count);
++        for (std::size_t i=0;i<by_phase.size();++i) {
++            if (i) std::fputc(',',stderr);
++            by_phase[i].emit(phases[i]);
++        }
++        constexpr std::array stages{"prefill","decode"};
++        std::fputs(R"(},"sites":{)",stderr);
++        for (std::size_t stage=0;stage<by_site.size();++stage) {
++            std::fprintf(stderr,"%s\"%s\":{",stage ? "," : "",stages[stage]);
++            for (std::size_t i=0;i<sites.size();++i) {
++                if (i) std::fputc(',',stderr);
++                by_site[stage][i].emit(sites[i]);
++            }
++            std::fputc('}',stderr);
++        }
++        std::fputs("}}\n",stderr);
++    }
++
++    Metrics& phase_row() noexcept { return by_phase[std::size_t(phase)]; }
++    void read(Count ns,Count bytes) noexcept {
++        auto record=[&](Metrics& m){m.read_ns+=ns; ++m.read_calls; m.read_bytes+=bytes;};
++        record(phase_row());
++        if (site) record(*site);
++    }
++    void verify(Count ns) noexcept {
++        auto record=[&](Metrics& m){m.verify_ns+=ns; ++m.verify_calls;};
++        record(phase_row());
++        if (site) record(*site);
++    }
++};
++
++class PhaseScope final {
++    Trace* const trace_=active;
++    Phase previous_=Phase::outside;
++    Clock::time_point start_{};
++public:
++    explicit PhaseScope(Phase phase) noexcept {
++        if (!trace_) return;
++        previous_=std::exchange(trace_->phase,phase);
++        start_=Clock::now();
++    }
++    PhaseScope(const PhaseScope&)=delete;
++    PhaseScope& operator=(const PhaseScope&)=delete;
++    ~PhaseScope() noexcept {
++        if (!trace_) return;
++        auto& m=trace_->phase_row();
++        m.ns+=since(start_);
++        ++m.calls;
++        trace_->phase=previous_;
++    }
++};
++template<class Op> auto phase(Phase label,Op&& op) {
++    const PhaseScope timer{label};
++    return std::forward<Op>(op)();
++}
++
++class SiteScope final {
++    Trace* const trace_=active;
++    Metrics* previous_=nullptr;
++    Metrics* cell_=nullptr;
++    Clock::time_point start_{};
++public:
++    explicit SiteScope(Site site) noexcept {
++        if (!trace_ || (trace_->phase!=Phase::prefill && trace_->phase!=Phase::decode)) return;
++        const auto stage=trace_->phase==Phase::prefill ? 0U : 1U;
++        cell_=&trace_->by_site[stage][std::size_t(site)];
++        previous_=std::exchange(trace_->site,cell_);
++        start_=Clock::now();
++    }
++    SiteScope(const SiteScope&)=delete;
++    SiteScope& operator=(const SiteScope&)=delete;
++    ~SiteScope() noexcept {
++        if (!cell_) return;
++        cell_->ns+=since(start_);
++        ++cell_->calls;
++        trace_->site=previous_;
++    }
++};
++
++inline void input_ids(Prompt ids) noexcept {
++    if (!active) return;
++    active->input_count=ids.size();
++    std::copy_n(ids.begin(),std::min(ids.size(),active->ids.size()),active->ids.begin());
++}
++
++// Same ModelSource + catalog::File as Store::open, using the public attach seam.
++// Both paths keep the pin on a single open file and perform the same span reads.
++class File final : public wt::input::SourceV1 {
++    nexus::next::v1::ModelSource owner_;
++    wt::input::File reader_;
++public:
++    explicit File(nexus::next::v1::ModelSource file) noexcept
++        : owner_(std::move(file)), reader_(owner_) {}
++    [[nodiscard]] Count extent() const noexcept override {return reader_.extent();}
++    [[nodiscard]] wt::input::Error read(Count offset,std::span<std::byte> bytes) noexcept override {
++        const auto start=Clock::now();
++        const auto result=reader_.read(offset,bytes);
++        if (active) active->read(since(start),result==wt::input::Error::ok ? bytes.size() : 0U);
++        return result;
++    }
++    [[nodiscard]] wt::input::Error verify() const noexcept override {
++        const auto start=Clock::now();
++        const auto result=reader_.verify();
++        if (active) active->verify(since(start));
++        return result;
++    }
++};
++inline wt::Result<wt::Store> open(View path,const wt::Options& limits) noexcept {
++    using Cause=wt::input::Error;
++    using E=wt::Error;
++    using L=nexus::next::v1::LoadError;
++    if (!limits.bytes || limits.bytes>wt::max_bytes || !limits.windows || limits.windows>wt::max_windows)
++        return std::unexpected(wt::Failure{E::invalid_limits});
++    try {
++        auto source=nexus::next::v1::ModelSource::open(path);
++        if (source) return wt::Store::attach(std::make_shared<File>(std::move(*source)),limits);
++        const auto e=source.error();
++        const auto cause=e==L::unavailable ? Cause::model_not_found
++                         : e==L::invalid_path ? Cause::invalid_model_path
++                         : e==L::not_regular ? Cause::model_not_regular
++                         : e==L::source_changed ? Cause::model_source_changed : Cause::model_file_io_error;
++        return std::unexpected(wt::Failure{E::source,cause,0});
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(wt::Failure{E::allocation_failed});
++    } catch (...) {
++        return std::unexpected(wt::Failure{E::internal_error});
++    }
++}
++} // namespace titan::qcpu::v1::probe
