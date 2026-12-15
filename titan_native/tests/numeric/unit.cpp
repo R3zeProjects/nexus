@@ -268,6 +268,35 @@ void head_order() {
     }
 }
 
+void head_failures() {
+    constexpr U cols=5,rows=7,capacity=4*cols*rows;
+    const F x{2,1,1,1,1};
+    const auto snan=std::bit_cast<float>(0x7f800001U);
+    F data(cols*rows,1);
+    data[2*cols+1]=snan;
+    data[0]=big;
+    auto first_overflow=open(head_source(cols,rows,data),capacity);
+    fail(matvec(first_overflow,head_name,x),E::output_overflow);
+    CHECK(!first_overflow.stats().live && !first_overflow.stats().slots);
+    data[0]=snan;
+    data[2*cols+1]=1;
+    data[2*cols]=big;
+    auto first_invalid=open(head_source(cols,rows,data),capacity);
+    fail(matvec(first_invalid,head_name,x),E::nonfinite_weight);
+    CHECK(!first_invalid.stats().live && !first_invalid.stats().slots);
+    data[0]=data[2*cols]=1;
+    auto src=head_source(cols,rows,data);
+    auto s=open(src,capacity);
+    fail(matvec(s,head_name,x,{max_values,invalid_reduction}),E::nonfinite_accumulator);
+    std::stop_source stop;
+    src->stop=&stop;
+    fail(matvec(s,head_name,x,{},stop.get_token()),E::cancelled);
+    src->stop=nullptr;
+    fail(matvec(s,head_name,x,{},stop.get_token()),E::cancelled);
+    CHECK(matvec(s,head_name,x)==F(rows,6));
+    CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=capacity);
+}
+
 void run(int group) {
     switch (group) {
     case 1: exhaustive(1); break;
@@ -277,7 +306,7 @@ void run(int group) {
     case 5: mixed(); break;
     case 6: invalid(); break;
     case 7: rounding(); break;
-    case 8: bad_numbers(); break;
+    case 8: bad_numbers(); head_failures(); break;
     case 9: recovery(); break;
     case 10: environment(); break;
     case 11: swap(); ordered_windows(); head_order(); break;
