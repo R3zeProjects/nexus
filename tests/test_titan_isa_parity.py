@@ -42,7 +42,7 @@ def test_policy_rejects_an_invalid_name_that_is_silently_coerced(monkeypatch):
 
 def test_independent_host_report_checks_all_affinity_cpu_rows_not_only_first(monkeypatch):
     cpuinfo = "processor: 0\nflags: sse4_2 avx\n\nprocessor: 1\nflags: sse4_2\n"
-    monkeypatch.setattr(gate.os, "sched_getaffinity", lambda _: {0, 1})
+    monkeypatch.setattr(gate.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: cpuinfo)
     state = gate.linux_visible_flags("avx")
     assert state["flag_rows"] == state["affinity_cpu_count"] == 2

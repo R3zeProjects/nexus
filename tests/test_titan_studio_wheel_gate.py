@@ -17,9 +17,14 @@ def test_launcher_blob_and_nonregular_path_are_checked(tmp_path, monkeypatch):
     monkeypatch.setattr(gate,"LAUNCHER_BLOB",blob)
     assert gate.trusted_launcher(script)==blob
     link = tmp_path / "link.py"
-    link.symlink_to(script)
-    with pytest.raises(gate.NotRun,match="nonregular_input"):
-        gate.trusted_launcher(link)
+    try:
+        link.symlink_to(script)
+        nonregular = link
+    except OSError:
+        nonregular = tmp_path / "nonregular_dir"
+        nonregular.mkdir()
+    with pytest.raises(gate.NotRun, match="nonregular_input"):
+        gate.trusted_launcher(nonregular)
     script.write_bytes(b"changed")
     with pytest.raises(gate.NotRun,match="launcher_blob_mismatch"):
         gate.trusted_launcher(script)
@@ -110,7 +115,8 @@ def test_cleanup_starts_int_and_reaps_process_group(monkeypatch):
         if sig:
             events.append(sig)
             p.alive=False
-    monkeypatch.setattr(gate.os,"killpg",killpg)
+    monkeypatch.setattr(gate.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(gate.signal, "SIGKILL", getattr(gate.signal, "SIGKILL", 9), raising=False)
     assert gate.shutdown(p)=={"exit":0,"signal":"SIGINT","process_group_gone":True}
     assert events==[gate.signal.SIGINT]
 
