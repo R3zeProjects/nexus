@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
+import os
 import platform
 import runpy
 import shutil
@@ -12,6 +14,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -312,3 +315,53 @@ def benchmark(args, folder):
         "builds": {role: entry["identity"] for role, entry in engines.items()},
         "cases": cases,
     }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--build", required=True, type=Path, help="trusted CMake Release directory")
+    parser.add_argument("--worker", type=Path, help="optional installed copy of build/nexus-titan")
+    parser.add_argument("--baseline-build", type=Path, help="switch A to a second build on identical GGUF")
+    parser.add_argument("--baseline-worker", type=Path)
+    parser.add_argument("--stories15m", type=Path, help="local pinned S17 GGUF instead of synthetic weights")
+    parser.add_argument("--quant", type=int, choices=range(2, 7), help="one K layout (default: all five)")
+    parser.add_argument("--pairs", type=int, default=4, help="even number of AB/BA pairs per input")
+    parser.add_argument("--steps", type=int, default=2)
+    parser.add_argument("--window-bytes", type=int, default=1 << 20)
+    parser.add_argument("--cpu", type=int, help="logical CPU (default: first allowed)")
+    parser.add_argument("--out", type=Path, help="new JSON file (default: stdout)")
+    args = parser.parse_args()
+    if not __debug__ or sys.platform != "linux" or platform.machine() != "x86_64":
+        parser.error("requires Linux x86-64 and Python assertions")
+    if args.baseline_worker and not args.baseline_build:
+        parser.error("--baseline-worker requires --baseline-build")
+    if not 1 <= args.window_bytes <= 64 << 20 or not 1 <= args.steps <= 256:
+        parser.error("window must be in [1,67108864] bytes and steps in [1,256]")
+    if args.out and args.out.exists():
+        parser.error("--out must be a new file")
+    allowed = os.sched_getaffinity(0)
+    if args.cpu is None:
+        args.cpu = min(allowed)
+    if args.cpu not in allowed:
+        parser.error("CPU is outside the current affinity mask")
+    pair_order(args.pairs)
+    try:
+        # Worker and probe inherit the same mask. Do not change settings system-wide.
+        os.sched_setaffinity(0, {args.cpu})
+        with tempfile.TemporaryDirectory(prefix="engine-cpu-") as tmp:
+            report = benchmark(args, Path(tmp))
+    finally:
+        os.sched_setaffinity(0, allowed)
+    payload = json.dumps(report, indent=2, allow_nan=False)
+    if args.out:
+        with args.out.open("x", encoding="utf-8") as file:
+            print(payload, file=file)
+    else:
+        print(payload)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"engine_cpu: {error}") from error
