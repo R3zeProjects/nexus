@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import math
+import runpy
+import sys
 import statistics
 import struct
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+TRAINED = "61b50d457809a5194818fd22e6724b456cd7bb9a6264c52c8110684c53f3704a"
 METRICS = (
     "open_ns",
     "request_ns",
@@ -104,3 +107,46 @@ def summary(rows):
             subset = [r for r in rows if r["role"] == role and r["mode"] == mode]
             result[role][mode] = {key: stats(row[key] for row in subset) for key in METRICS}
     return result
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def models(folder, quant, stories):
+    """Reuse the independent controls; only the selected layout is resident on disk."""
+    label = f"Q{quant}_K"
+    packed, dense = folder / "packed.gguf", folder / "expanded.gguf"
+    if stories is None:
+        fixture = runpy.run_path(str(ROOT / "titan_native/tests/quant/models.py"))["fixture"]
+        for path, kind in ((packed, "quant"), (dense, "dense")):
+            path.write_bytes(fixture(kind, storage=quant + 8))
+        return {"A": dense, "B": packed}, [([1, 259, 91], [260] * 256)]
+
+    if stories.stat().st_size != 98357920 or digest(stories) != TRAINED:
+        raise ValueError("requires pinned S17 TinyStories 15M GGUF")
+    # These verification scripts import the local client but use only stdlib for conversion.
+    sys.path.insert(0, str(ROOT))
+    try:
+        kit = runpy.run_path(str(ROOT / f"scripts/verify_titan_q{quant}k.py"))
+    finally:
+        sys.path.pop(0)
+    if quant == 4:
+        raw = kit["transform"](stories.read_bytes())
+        pins = kit["PACKED"], kit["EXPANDED"]
+    else:
+        raw = kit["transform"](stories.read_bytes(), mixed=False)
+        pins = kit["PINS"][label]
+    for path, data, pin in zip((packed, dense), raw, pins, strict=True):
+        if hashlib.sha256(data).hexdigest() != pin:
+            raise ValueError(f"{label} fixture mismatch")
+        path.write_bytes(data)
+    expected = kit["CASES"][label] if quant == 2 else kit["CASES"]
+    return {"A": dense, "B": packed}, [
+        ([1, 9038], list(expected["Once"])),
+        ([1, 450, 2217, 7826], list(expected["The little girl"])),
+    ]
