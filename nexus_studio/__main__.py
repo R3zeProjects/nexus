@@ -13,7 +13,6 @@ import webbrowser
 
 from . import __app_name__, __version__
 from .config import StudioConfig
-from .server import create_server
 
 
 def _open_app_window(url: str) -> None:
@@ -39,9 +38,9 @@ def _open_app_window(url: str) -> None:
     webbrowser.open(url)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, *, prog: str | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="nexus-code",
+        prog=prog,
         description=f"{__app_name__} v{__version__} — Universal AI IDE & Multimodal Creative Studio",
     )
     parser.add_argument("--host", default="127.0.0.1")
@@ -49,7 +48,20 @@ def main() -> None:
     parser.add_argument("--workspace", default=os.getcwd(), help="Project folder to open in Code IDE")
     parser.add_argument("--data-dir", default=None, help="Directory for studio assets, chats & config")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open desktop window")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    # Help, invalid flags and missing extras must not start Studio or persist configuration.
+    try:
+        from .server import create_server
+    except ImportError as exc:
+        print(f"Cannot load Nexus Studio: {exc}", file=sys.stderr)
+        if isinstance(exc, ModuleNotFoundError) and exc.name in {"numpy", "PIL", "scipy"}:
+            print(
+                'Install Studio dependencies in this environment:\n'
+                'python -m pip install "numpy>=1.24" "Pillow>=10.0" "scipy>=1.11"',
+                file=sys.stderr,
+            )
+        return 1
 
     cfg = StudioConfig.load(data_dir=args.data_dir, workspace_dir=args.workspace)
     cfg.host = args.host
@@ -71,7 +83,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nShutting down Nexus Code...")
         server.shutdown()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
