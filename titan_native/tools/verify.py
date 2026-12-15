@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S18 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S19 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
 PUBLIC += [
     (kind, item)
-    for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k")
+    for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k", "q5k")
     for item in ("behavior", "rejection", "active")
 ]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
@@ -384,7 +384,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_NAMED_CHAT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_NAMED_CHAT",
     }
 
 
@@ -427,13 +427,14 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_MATRICES",
+        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
+        "q5_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q6_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q8_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
@@ -472,7 +473,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S18 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_MATRICES: synthetic fixture. All requested local gates passed."
+        "S19 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 

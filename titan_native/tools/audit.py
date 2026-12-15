@@ -1,4 +1,4 @@
-"""S0–S18 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S19 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -235,10 +235,13 @@ def tree(root):
         "include/titan/q5_1.hpp",
         "src/q5_1.cpp",
         "include/titan/q4_k.hpp",
+        "include/titan/q5_k.hpp",
         "include/titan/q6_k.hpp",
         "src/q4_k.cpp",
+        "src/q5_k.cpp",
         "src/q6_k.cpp",
         "src/q5_codes.hpp",
+        "src/affine_k.hpp",
         "src/packed_layout.hpp",
         "tests/q4/block.cpp",
         "tests/q4/matrix.cpp",
@@ -250,8 +253,10 @@ def tree(root):
         "tests/q51/block.cpp",
         "tests/q51/matrix.cpp",
         "tests/q4k/block.cpp",
+        "tests/q5k/block.cpp",
         "tests/q6k/block.cpp",
         "tests/q4k/matrix.cpp",
+        "tests/q5k/matrix.cpp",
         "tests/q6k/matrix.cpp",
         "tests/quant/block.cpp",
         "tests/quant/matrix.cpp",
@@ -461,8 +466,10 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "q51_block",
                 "q51_matrix",
                 "q4k_block",
+                "q5k_block",
                 "q6k_block",
                 "q4k_matrix",
+                "q5k_matrix",
                 "q6k_matrix",
                 "quant_block",
                 "quant_matrix",
@@ -517,6 +524,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::numeric::v1::q5::decode(",
         "titan::numeric::v1::q5_1::decode(",
         "titan::numeric::v1::q4_k::decode(",
+        "titan::numeric::v1::q5_k::decode(",
         "titan::numeric::v1::q6_k::decode(",
         "titan::numeric::v1::q8::decode(",
         "titan::decoder::v1::detail::admit(",
@@ -621,7 +629,7 @@ def executions(root, xml):
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
     names.add("S17.P01")
-    for stage in ("S12", "S13", "S14", "S15", "S16", "S17", "S18"):
+    for stage in ("S12", "S13", "S14", "S15", "S16", "S17", "S18", "S19"):
         names |= {f"{stage}.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
         names |= {f"{stage}.C0{n}" for n in range(1, 5)}
         names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}

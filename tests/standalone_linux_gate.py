@@ -294,6 +294,12 @@ def test_q6k_real_client(installed, tmp_path, profile, kind):
     _packed_real_client(installed, tmp_path, profile, kind, storage=14)
 
 
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q5k_real_client(installed, tmp_path, profile, kind):
+    _packed_real_client(installed, tmp_path, profile, kind, storage=13)
+
+
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
@@ -311,7 +317,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
         result = session.generate("X", max_tokens=3)
         assert result.token_ids == (260,) * 3 and result.output == "AAA"
         assert result.kv_bytes == 1280 and result.workspace_bound_bytes == (
-            11472 if storage in (12, 14) else 6096
+            11472 if storage in (12, 13, 14) else 6096
         )
         expected = {
             8: 8874,
@@ -320,6 +326,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
             6: 5742,
             7: 6264,
             12: 8704 if kind == "mixed" else 33408,
+            13: 8704 if kind == "mixed" else 33408,
             14: 8704 if kind == "mixed" else 33408,
         }
         assert result.snapshot.peak_payload_bytes == expected[storage]
@@ -517,3 +524,38 @@ def _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, *, s
     with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
         raise AssertionError("unsupported image reached ready")
     assert refused.value.code == reason
+
+
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES + (("bad-offset", "nonfinite_weight"),))
+def test_q5k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=13)
+
+
+@pytest.mark.parametrize("truncate", (False, True))
+def test_q5k_high_plane_is_data(installed, tmp_path, truncate):
+    from nexus_simple.standalone import TitanProcessError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    data = bytearray(fixture("quant", storage=13))
+    assert data[-176:-172] == b"\x00\x34\x40\x44"  # d=0.25, dm=4.25
+    assert data[-160:-128] == bytes([255] * 32)
+    path = tmp_path / "High plane.gguf"
+    worker, pin = installed
+    if truncate:
+        path.write_bytes(data[:-129])  # all but the last byte of the high plane
+        reason = "truncated_gguf_weights"
+    else:
+        data[-174:-172] = b"\x00\x7c"  # +Inf in dm
+        path.write_bytes(data)
+        reason = "nonfinite_weight"
+    with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+        raise AssertionError("invalid Q5_K superblock reached ready")
+    assert refused.value.code == reason
+    data[-174:-172] = b"\x40\x44"
+    data[-160:-158] = b"\x00\x7c"  # not a half in the high plane
+    path.write_bytes(data)
+    with TitanSession(worker=worker, sha256=pin, model=path) as client:
+        assert client.generate("X", max_tokens=1).generator_calls == 1
+    assert client.pid is None

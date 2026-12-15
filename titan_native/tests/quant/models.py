@@ -1,4 +1,4 @@
-"""S12–S18: generated exact controls, independent of any external model."""
+"""S12–S19: generated exact controls, independent of any external model."""
 
 import runpy
 import struct
@@ -17,7 +17,7 @@ def string(name):
 
 
 def fixture(kind="quant", *, storage=8):
-    if storage not in (2, 3, 6, 7, 8, 12, 14):
+    if storage not in (2, 3, 6, 7, 8, 12, 13, 14):
         raise ValueError("unsupported fixture kind")
     # Reuse the S4 byte vocabulary and S11 literal chat name, not their tensor data.
     source = vocabulary(context=256)
@@ -26,8 +26,8 @@ def fixture(kind="quant", *, storage=8):
     index = source[: source.index(marker)]
     # S18 exercises a truly 256-wide projection and the other eight matrix routes.
     # The invalid norm variant uses a full 256-element vector (not a short packet).
-    width = 256 if storage in (12, 14) and kind == "norm" else 32
-    hidden = 256 if storage in (12, 14) else 32
+    width = 256 if storage in (12, 13, 14) and kind == "norm" else 32
+    hidden = 256 if storage in (12, 13, 14) else 32
     for key in ("embedding_length", "rope.dimension_count", "feed_forward_length"):
         old = string("llama." + key) + struct.pack("<II", 4, 2)
         assert index.count(old) == 1
@@ -66,7 +66,7 @@ def fixture(kind="quant", *, storage=8):
                 code = 3
             if storage == 7 and name == "blk.0.ffn_down":
                 code = 6
-        if storage in (12, 14):
+        if storage in (12, 13, 14):
             code = storage if name == "blk.0.ffn_down" and kind != "dense" else 0
             if kind == "mixed" and name != "blk.0.ffn_down":
                 code = {
@@ -93,9 +93,9 @@ def fixture(kind="quant", *, storage=8):
                 codes[0] = 4
             elif name == "output":
                 codes[0] = 4 if row == 260 else -1
-                if kind == "bad" and row == 260 and storage not in (12, 14):
+                if kind == "bad" and row == 260 and storage not in (12, 13, 14):
                     scale = float("inf")
-            elif rows == 32 or (storage in (12, 14) and rows != 1):
+            elif rows == 32 or (storage in (12, 13, 14) and rows != 1):
                 codes[row % columns] = 1
                 if columns == 256 and rows == 32:
                     codes[row + 224] = 2
@@ -114,16 +114,23 @@ def fixture(kind="quant", *, storage=8):
                     for j in range(32)
                 )
                 weights += lows + highs + struct.pack("<16be", *factors, step)
-            elif code == 12:
+            elif code in (12, 13):
                 # All eight scale/min codes equal one. Include both halves of each pair.
                 step = float("inf") if kind == "bad" and row == 31 else scale
-                minimum = float("nan") if kind == "bad-offset" and row == 31 else scale
+                bias = 17 if code == 13 else 1
+                minimum = float("nan") if kind == "bad-offset" and row == 31 else scale * bias
+                shifted = [v + bias for v in codes]
+                high = b""
+                if code == 13:
+                    high = bytes(
+                        sum((shifted[g * 32 + lane] // 16) << g for g in range(8)) for lane in range(32)
+                    )
                 pairs = bytes(
-                    codes[g + i] + 1 + 16 * (codes[g + i + 32] + 1)
+                    shifted[g + i] % 16 + 16 * (shifted[g + i + 32] % 16)
                     for g in range(0, 256, 64)
                     for i in range(32)
                 )
-                weights += struct.pack("<ee", step, minimum) + bytes([1] * 8 + [17] * 4) + pairs
+                weights += struct.pack("<ee", step, minimum) + bytes([1] * 8 + [17] * 4) + high + pairs
             elif code == 2:
                 # The two halves occupy the low and high nibbles; every value is exact.
                 pairs = bytes(codes[j] + 8 + 16 * (codes[j + 16] + 8) for j in range(16))
@@ -160,11 +167,11 @@ def fixture(kind="quant", *, storage=8):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        layout = {"q4": 2, "q41": 3, "q5": 6, "q51": 7, "q4k": 12, "q6k": 14}.get(
+        layout = {"q4": 2, "q41": 3, "q5": 6, "q51": 7, "q4k": 12, "q5k": 13, "q6k": 14}.get(
             sys.argv[2] if len(sys.argv) > 2 else "", 8
         )
         for variant in ("dense", "quant", "mixed", "norm", "other", "shape", "bad"):
             (Path(folder) / (variant + ".gguf")).write_bytes(fixture(variant, storage=layout))
-        if layout in (3, 7, 12):
+        if layout in (3, 7, 12, 13):
             (Path(folder) / "bad-offset.gguf").write_bytes(fixture("bad-offset", storage=layout))
         subprocess.run([sys.argv[1], folder, *sys.argv[2:]], check=True, timeout=90)

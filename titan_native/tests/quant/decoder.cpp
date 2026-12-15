@@ -14,9 +14,10 @@ const IDs prompt{1,259,91};
 const IDs expected{260,260,260};
 std::string root;
 unsigned storage=8;
-unsigned hidden() { return storage==12 || storage==14 ? 256U : 32U; }
+unsigned hidden() { return storage==12 || storage==13 || storage==14 ? 256U : 32U; }
 unsigned unit(d::View name) {
     if (storage==14) return 210U;
+    if (storage==13) return 176U;
     if (storage==12) return 144U;
     if (name=="mixed" || storage==8) return 34U;
     if (storage==7) return 24U;
@@ -55,20 +56,20 @@ void content() {
             };
             const bool mix=d::View(variant)=="mixed";
             const auto want=[&](unsigned code) {
-                if (storage==12 || storage==14) {
+                if (storage==12 || storage==13 || storage==14) {
                     if (code==storage) return 1U;
-                    if (code==12 || code==14) return 0U;
+                    if (code==12 || code==13 || code==14) return 0U;
                     if (!mix) return 0U;
                     return code==6 || code==7 ? 1U : 2U;
                 }
-                if (code==12 || code==14) return 0U;
+                if (code==12 || code==13 || code==14) return 0U;
                 if (!mix) return code==storage ? 9U : 0U;
                 if (code==8) return 2U;
                 if (code==6 && storage==7) return 1U;
                 return code<=storage && storage!=8 ? 2U : 0U;
             };
-            for (auto type:{2U,3U,6U,7U,8U,12U,14U}) CHECK(count(type)==want(type));
-            CHECK(count(0)+count(2)+count(3)+count(6)+count(7)+count(8)+count(12)+count(14)==12);
+            for (auto type:{2U,3U,6U,7U,8U,12U,13U,14U}) CHECK(count(type)==want(type));
+            CHECK(count(0)+count(2)+count(3)+count(6)+count(7)+count(8)+count(12)+count(13)+count(14)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -107,7 +108,7 @@ void invalid() {
     auto broken=model("bad",unit("bad"));
     fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
     clear(broken);
-    if (storage==3 || storage==7 || storage==12) {
+    if (storage==3 || storage==7 || storage==12 || storage==13) {
         auto bias=model("bad-offset",unit("bad-offset"));
         fails(d::run(bias,prompt,3),E::numeric,"nonfinite_weight");
         clear(bias);
@@ -153,6 +154,7 @@ int main(int argc,char** argv) {
     if (mode=="q5") storage=6;
     if (mode=="q51") storage=7;
     if (mode=="q4k") storage=12;
+    if (mode=="q5k") storage=13;
     if (mode=="q6k") storage=14;
     const int skip=storage==8 ? 1 : 2;
     return test::run(argc-skip,argv+skip,4,group);
