@@ -49,27 +49,28 @@ def _env(legacy):
     return env
 
 
-def _cli(cfg, prompt, legacy, *extra, tokens=2, system="Guide"):
+def _cli(cfg, prompt, legacy, *extra, tokens=2, system="Guide", lock_pin=None):
     binary = Path(sys.executable).parent / "nexus"
     return subprocess.run(
         [str(binary), "native", "--model", str(cfg.model), "--max-tokens", str(tokens),
-         "--joined-lock", str(cfg.lock), "--joined-lock-sha256", cfg.lock_sha256,
+         "--joined-lock", str(cfg.lock),
+         "--joined-lock-sha256", cfg.lock_sha256 if lock_pin is None else lock_pin,
          "--joined-model-sha256", cfg.model_sha256, "--joined-system", system,
          "--joined-json", *extra, prompt],
         text=True, capture_output=True, env=_env(legacy), timeout=160, check=False,
     )
 
 
-def _refuse(cfg, reason, legacy, *, model=True):
+def _refuse(cfg, reason, legacy, *, lock_pin=None):
     try:
-        cfg.generate("abc", system="Guide", max_tokens=2)
+        candidate = cfg if lock_pin is None else replace(cfg, lock_sha256=lock_pin)
+        candidate.generate("abc", system="Guide", max_tokens=2)
     except TitanError as error:
         assert error.code == reason, (error.code, reason)
     else:
         raise AssertionError(f"expected rejection: {reason}")
-    if model:
-        run = _cli(cfg, "abc", legacy)
-        assert run.returncode == 1 and not run.stdout and run.stderr == f"nexus native: {reason}\n", run
+    run = _cli(cfg, "abc", legacy, lock_pin=lock_pin)
+    assert run.returncode == 1 and not run.stdout and run.stderr == f"nexus native: {reason}\n", run
     try:
         os.waitpid(-1, os.WNOHANG)
     except ChildProcessError:
@@ -198,7 +199,7 @@ def main():
         for flag, value in (("--engine", str(args.legacy_worker)), ("--window-mib", "1536")):
             proc = _cli(cfg, "abc", args.legacy_worker, flag, value)
             assert proc.returncode == 1 and not proc.stdout and "legacy-only" in proc.stderr, proc
-        _refuse(replace(cfg, lock_sha256="0" * 64), "join_lock_hash_mismatch", args.legacy_worker)
+        _refuse(cfg, "join_lock_hash_mismatch", args.legacy_worker, lock_pin="0" * 64)
         _refuse(replace(cfg, model_sha256="0" * 64), "native_model_hash_mismatch", args.legacy_worker)
         swapped = _test_kit(root / "swapped", args.lock, args.previous_worker)
         _refuse(replace(cfg, lock=swapped[0], lock_sha256=swapped[1]), "worker_hash_mismatch", args.legacy_worker)
