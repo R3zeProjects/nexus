@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.50] - 2026-12-15 (engine candidate, unreleased)
+
+- Integrate the independently checked Qwen4Exp PLE dependency chain and one
+  explicit CPU step (`nexus-titan --qwen4-ple-step`): selected rows, projection,
+  gate, causal convolution, and residual. The caller supplies hidden values and
+  explicit history. This does not enable full Qwen4 inference or change S25.
+  See [the supported CLI contract](titan_native/docs/Qwen4Exp-ple-step.ru.md).
+
 ## [0.8.48] - 2026-12-15 (engine candidate, unreleased)
 
 - Evaluate four independent rows in the ordered Llama F32 output projection on
