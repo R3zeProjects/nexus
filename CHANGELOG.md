@@ -1,10 +1,18 @@
 # Changelog
 
-## Unreleased · Titan
+## [0.8.47] - 2026-12-15 (Titan combined working candidate)
 
-- [F05 S03](docs/TITAN-F05-BM25.ru.md): opt-in `nexus_f05.BM25Index`, immutable
-  `BM25Hit` and `BM25Evidence` factory. Stable or legacy scoring order, source
-  deletion and compaction. No change to the default host or the package version.
+- Added opt-in [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md)
+  for a complete ordered P2/P3 transfer set under one policy revision. A
+  successful check returns archive counts, not a delivery acknowledgment.
+- Added opt-in [F05 S03 BM25](docs/TITAN-F05-BM25.ru.md) with stable or legacy
+  scoring order, source deletion, compaction, and an evidence factory.
+  The default memory path and evidence index are unchanged.
+- Fixed [Studio F13 MP4 exports](docs/TITAN-F13-EXPORT.ru.md) to use the frame
+  timeline for audio, report the actual duration, and fail without registering
+  partial output when encoding fails. Silent WebP/GIF remain available explicitly.
+
+This candidate doesn't merge the engine or change the default runtime.
 
 ## [0.8.40] - 2026-12-15 (Titan working candidate)
 

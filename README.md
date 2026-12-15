@@ -1,6 +1,11 @@
-# Nexus AI · Titan (`0.8.40`)
+# Nexus AI · Titan (`0.8.47`)
 
-> **Working branch, not a full release.** F04 P4 adds a read-only check
+> **Working branch, not a full release.** This combined Titan candidate includes
+> [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md),
+> [opt-in BM25 retrieval](docs/TITAN-F05-BM25.ru.md), and
+> [Studio MP4 export checks](docs/TITAN-F13-EXPORT.ru.md).
+>
+> F04 P4 adds a read-only check
 > for an entire prepared generation and its dedicated archive namespace.
 > Supply the ordered P3 links independently. Missing, extra or reordered
 > entries and a changed policy revision prevent a result. This does not
@@ -301,7 +306,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.38-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.47-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
