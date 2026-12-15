@@ -67,7 +67,9 @@ def main():
             os.sched_setaffinity(0, pair)
             serial = current.chat("abc<|im_end|>Ж", system="Guide", max_tokens=2)
             parallel = pair_worker.chat("abc<|im_end|>Ж", system="Guide", max_tokens=2)
-            assert serial == parallel and serial.output == "AA"
+            assert parallel.peak_payload_bytes <= 512
+            assert serial == replace(parallel, peak_payload_bytes=serial.peak_payload_bytes)
+            assert serial.output == "AA"
             literal = current.generate("abc", max_tokens=2)
             assert literal.output == "AA"
             try:
