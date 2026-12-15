@@ -322,7 +322,9 @@ class VideoStudioEngine:
                 str(staging / "f_%04d.png"),
             ]
             if audio is not None:
-                fade = max(0.0, len(frames) / fps - 0.35)
+                # The frame stream owns the timeline. Never let a short audio clip cut it.
+                seconds = len(frames) / fps
+                fade = max(0.0, seconds - 0.35)
                 cmd += [
                     "-i",
                     str(audio),
@@ -331,8 +333,7 @@ class VideoStudioEngine:
                     "-map",
                     "1:a:0",
                     "-af",
-                    f"afade=t=out:st={fade:.9f}:d=0.35",
-                    "-shortest",
+                    f"asetpts=PTS-STARTPTS,apad,atrim=duration={seconds:.9f},afade=t=out:st={fade:.9f}:d=0.35",
                     "-c:a",
                     "aac",
                 ]

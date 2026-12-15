@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
 import wave
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -47,6 +50,77 @@ def _storyboard(folder: str, audio_s: float = 0.0):
             )
         body["audio_asset_id"] = assets.register("audio", wav, "440 Hz")["id"]
     return VideoStudioEngine(cfg, assets, ImageStudioEngine(cfg, assets)), body
+
+
+def _probe(clip: Path) -> dict:
+    entries = "stream=codec_type,codec_name,width,height,avg_frame_rate,duration,nb_read_frames"
+    report = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-count_frames", "-show_entries", entries, "-of", "json", str(clip)],
+        timeout=30,
+    )
+    streams = {s["codec_type"]: s for s in json.loads(report)["streams"]}
+    video = streams["video"]
+    audio = streams.get("audio")
+    frames = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            str(clip),
+            "-map",
+            "0:v:0",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        timeout=30,
+    )
+    observed = {
+        "frames": int(video["nb_read_frames"]),
+        "fps": float(Fraction(video["avg_frame_rate"])),
+        "duration_s": float(video["duration"]),
+        "video": video["codec_name"],
+        "width": video["width"],
+        "height": video["height"],
+        "frame_sha256": hashlib.sha256(frames).hexdigest(),
+        "audio": None,
+        "audio_s": 0.0,
+        "peak": 0,
+        "tail_peak": 0,
+    }
+    if audio:
+        pcm = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-xerror",
+                "-i",
+                str(clip),
+                "-map",
+                "0:a:0",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            timeout=30,
+        )
+        levels = [abs(sample[0]) for sample in struct.iter_unpack("<h", pcm)]
+        observed.update(
+            audio=audio["codec_name"],
+            audio_s=float(audio["duration"]),
+            peak=max(levels, default=0),
+            tail_peak=max(levels[-2400:], default=0),
+        )
+    return observed
 
 
 class ExportTests(unittest.TestCase):
@@ -96,3 +170,23 @@ class ExportTests(unittest.TestCase):
         with patch("shutil.which", return_value="ffmpeg"), self.assertRaisesRegex(ValueError, "audio"):
             self.engine.generate({**self.body, "audio_asset_id": "missing"})
         self.assert_no_video()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg suite optional")
+    def test_v05_real_media_short_long_and_no_audio(self):
+        for seconds in (0.125, 2.0, 0.0):
+            with self.subTest(seconds=seconds), tempfile.TemporaryDirectory() as folder:
+                engine, body = _storyboard(folder, seconds)
+                result = engine.generate(body)
+                asset = result["asset"]
+                self.assertTrue(result["ok"])
+                self.assertTrue(engine.assets.verify_integrity(asset["id"])["ok"])
+                observed = _probe(engine.assets.resolve_path(asset["id"]))
+                self.assertEqual(observed["video"], "h264")
+                self.assertEqual((observed["width"], observed["height"]), (256, 256))
+                self.assertEqual((observed["frames"], observed["fps"]), (12, 12))
+                self.assertAlmostEqual(observed["duration_s"], 1, places=3)
+                self.assertEqual(observed["audio"], "aac" if seconds else None)
+                if seconds:
+                    self.assertAlmostEqual(observed["audio_s"], 1, delta=0.045)
+                    self.assertGreater(observed["peak"], 5000)
+                    self.assertLess(observed["tail_peak"], 100 if seconds < 1 else 4000)
