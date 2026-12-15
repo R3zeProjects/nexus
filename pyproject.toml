@@ -46,6 +46,7 @@ Author = "https://github.com/R3zeProjects"
 include = ["nexus_simple*", "nexus_f04*", "nexus_f05*", "nexus_image*", "nexus_studio*"]
 
 [tool.setuptools.package-data]
+"nexus_simple._joined_s26" = ["_engine_source.txt"]
 "nexus_simple.bpcn" = ["weights/*.zip"]
 "nexus_simple" = ["_joined_source.txt", "lexical_rules.json", "native/acsoe/CMakeLists.txt", "native/acsoe/include/acsoe/*.hpp", "native/acsoe/src/*.cpp", "native/acsoe/src/*.hpp", "native/acsoe/apps/*.cpp", "native/acsoe/tests/*.cpp", "native/acsoe/tests/*.hpp", "native/acsoe/tests/*.py", "native/acsoe/examples/*", "native/acsoe/*.md"]
 "nexus_studio" = ["web/*", "web/css/*", "web/js/*"]
