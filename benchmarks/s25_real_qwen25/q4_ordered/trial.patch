@@ -1,0 +1,463 @@
+diff --git a/titan_native/CMakeLists.txt b/titan_native/CMakeLists.txt
+index fccdaee..c79c5a0 100644
+--- a/titan_native/CMakeLists.txt
++++ b/titan_native/CMakeLists.txt
+@@ -81,6 +81,13 @@ add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answ
+             src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp src/qcpu.cpp)
+ target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
+ next_target(titan_completion)
++# Local bench only. Do not copy this trial into a release source tree.
++target_sources(titan_completion PRIVATE src/qcpu_q4_ordered_trial.cpp)
++set_source_files_properties(src/qcpu_q4_ordered_trial.cpp src/qcpu_q4_ordered_micro.cpp
++    PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
++add_executable(nexus-s25-q4-ordered-micro src/qcpu_q4_ordered_micro.cpp)
++target_link_libraries(nexus-s25-q4-ordered-micro PRIVATE titan_completion)
++next_target(nexus-s25-q4-ordered-micro)
+
+ add_library(titan_watch STATIC src/watch.cpp)
+ target_link_libraries(titan_watch PUBLIC next_guard Threads::Threads)
+diff --git a/titan_native/src/qcpu.cpp b/titan_native/src/qcpu.cpp
+index 6ab23b7..910a9ea 100644
+--- a/titan_native/src/qcpu.cpp
++++ b/titan_native/src/qcpu.cpp
+@@ -1,8 +1,10 @@
+ #include "qcpu_detail.hpp"
++#include "qcpu_q4_ordered_trial.hpp"
+ #include "titan/qwen2.hpp"
+
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <limits>
+ #include <new>
+
+@@ -58,6 +60,7 @@ struct Context final {
+     num::Options math;
+     std::stop_token stop;
+     detail::Observer* observer;
++    bool ordered_trial;
+
+     View name(R role,Word layer) const {
+         const auto slot=model.slot(role,layer);
+@@ -68,6 +71,14 @@ struct Context final {
+         return take(num::read_row(store,name(role,layer),idx,math,stop));
+     }
+     Vector linear(R role,Word layer,Values x) const {
++        // Trial-only opt-in for block matrices, never for embedding/output or other layouts.
++        if (ordered_trial && layer!=schema::global) {
++            const auto slot=model.slot(role,layer);
++            ensure(slot.has_value());
++            const auto& tensor=model.entries()[*slot];
++            if (tensor.code==2) return take(q4_trial::matvec(store,tensor.name,x,math,stop));
++            return take(num::matvec(store,tensor.name,x,math,stop));
++        }
+         return take(num::matvec(store,name(role,layer),x,math,stop));
+     }
+     Vector biased(R role,R bias,Word layer,Values x) const {
+@@ -241,7 +252,15 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
+         for (auto id:ids) ensure(id<plan->model->shape().axes.vocab,E::invalid_id);
+         poll(stop);
+         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
+-        const Context c{s,*plan->model,math,stop,observer};
++        const char* mode=std::getenv("NEXUS_QCPU_Q4_ORDERED_TRIAL");
++        const bool trial=mode!=nullptr;
++        if (trial) {
++            ensure(View(mode)=="1" && o.method==Method::ordered,E::invalid_method);
++            ensure(std::ranges::any_of(plan->model->entries(),[](const auto& entry) {
++                return entry.layer!=schema::global && entry.code==2;
++            }),E::invalid_method);
++        }
++        const Context c{s,*plan->model,math,stop,observer,trial};
+         auto r=execute(c,ids,plan->budget,o.steps,eos);
+         if (auto verify=s.verify(stop);!verify) {
+             poll(stop);
+diff --git a/titan_native/src/qcpu_q4_ordered_micro.cpp b/titan_native/src/qcpu_q4_ordered_micro.cpp
+new file mode 100644
+index 0000000..edc7821
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_ordered_micro.cpp
+@@ -0,0 +1,274 @@
++#include "qcpu_q4_ordered_trial.hpp"
++#include "titan/q4.hpp"
++#include "../tests/q4/matrix_cases.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <cfenv>
++#include <chrono>
++#include <cinttypes>
++#include <cmath>
++#include <cstdio>
++#include <limits>
++#include <utility>
++#include <xmmintrin.h>
++
++namespace {
++namespace trial=titan::qcpu::v1::q4_trial;
++namespace num=titan::numeric::v1;
++namespace q4=num::q4;
++namespace cc=titan::catalog::v1;
++namespace wt=titan::weights::v1;
++using E=num::Error;
++using F=num::Vector;
++using num::Count;
++using num::Word;
++using TestPattern=q4test::Pattern<2>::Both;
++using Clock=std::chrono::steady_clock;
++
++Count words(std::span<const float> a,std::span<const float> b) {
++    CHECK(a.size()==b.size());
++    for (Count i=0;i<a.size();++i)
++        CHECK(std::bit_cast<Word>(a[i])==std::bit_cast<Word>(b[i]));
++    return a.size();
++}
++void same_failure(const num::Result<F>& a,const num::Result<F>& b,E code) {
++    CHECK(!a && !b && a.error().code==code && b.error().code==code);
++    CHECK(a.error().storage.code==b.error().storage.code &&
++          a.error().storage.cause==b.error().storage.cause &&
++          a.error().storage.offset==b.error().storage.offset);
++}
++void free(const wt::Store& s) {
++    CHECK(!s.stats().live && !s.stats().slots && s.stats().peak<=s.capacity());
++}
++F input_for(Count cols) {
++    F in(cols);
++    for (Count i=0;i<cols;++i) {
++        const auto sign=int((171*i+31)%2053)-1026;
++        in[i]=float(sign)*0x1p-11F;
++    }
++    return in;
++}
++void synthetic() {
++    Count same=0;
++    for (Count cols:{32U,96U,224U,320U}) {
++        constexpr Count rows=11;
++        const Count blocks=rows*cols/q4::values;
++        const TestPattern data(blocks);
++        auto x=input_for(cols);
++        x[0]=-0.F;
++        x[1]=std::numeric_limits<float>::denorm_min();
++        x[2]=0x1p90F;
++        const auto q=sample::matrix(2,{cols,rows},data.packed);
++        const auto unpacked=sample::open(sample::matrix(0,{cols,rows},data.dense),257);
++        const auto golden=num::matvec(unpacked,"w",x);
++        CHECK(golden);
++        for (Count cap:{18U,19U,35U,37U,53U,127U,8192U,1048576U}) {
++            auto s=sample::open(q,cap);
++            for (auto nibble:{q4::Method::paired,q4::Method::linear}) {
++                num::Options o{};
++                o.nibbles=nibble;
++                const auto ref=num::matvec(s,"w",x,o);
++                const auto result=trial::matvec(s,"w",x,o);
++                CHECK(ref && result);
++                CHECK(words(*ref,*golden)==rows);
++                same+=words(*ref,*result);
++                free(s);
++                CHECK(s.stats().peak==std::min(blocks,cap/q4::bytes)*q4::bytes);
++            }
++        }
++    }
++
++    auto x=input_for(64);
++    auto src=sample::matrix(2,{64,2},TestPattern(4).packed);
++    auto s=sample::open(src,36);
++    auto too_small=sample::open(src,17);
++    const auto both=[&](const wt::Store& store,num::View name,std::span<const float> in,E err,
++                        num::Options opt={},std::stop_token stop={}) {
++        same_failure(num::matvec(store,name,in,opt,stop),trial::matvec(store,name,in,opt,stop),err);
++    };
++    both(wt::Store{},"w",x,E::store_closed);
++    both(s,"absent",x,E::unknown_tensor);
++    both(s,"w",std::span<const float>(x).first(63),E::invalid_shape);
++    both(s,"w",x,E::dimension_limit,{63});
++    both(s,"w",x,E::invalid_limits,{0});
++    both(s,"w",x,E::invalid_limits,{num::max_values,nullptr});
++    both(s,"w",x,E::invalid_limits,{num::max_values,num::ordered,{},static_cast<q4::Method>(99)});
++    both(too_small,"w",x,E::window_too_small);
++    both(sample::open(sample::matrix(2,{64,1,2},TestPattern(4).packed),36),
++         "w",x,E::invalid_rank);
++
++    auto nonfinite=x;
++    nonfinite.back()=std::bit_cast<float>(Word{0x7f800001});
++    both(s,"w",nonfinite,E::nonfinite_input);
++    nonfinite.back()=std::numeric_limits<float>::infinity();
++    both(s,"w",nonfinite,E::nonfinite_input);
++    CHECK(!s.stats().peak);
++    TestPattern invalid(4);
++    invalid.packed[3*q4::bytes+1]=std::byte{0x7c};
++    both(sample::open(sample::matrix(2,{64,2},invalid.packed),36),"w",x,E::nonfinite_weight);
++    auto big=F(64);
++    big[0]=std::numeric_limits<float>::max();
++    both(s,"w",big,E::output_overflow);
++
++    const unsigned saved=_mm_getcsr();
++    CHECK(std::fegetround()==FE_TONEAREST && std::fesetround(FE_DOWNWARD)==0);
++    both(s,"w",x,E::floating_environment);
++    CHECK(std::fegetround()==FE_DOWNWARD && std::fesetround(FE_TONEAREST)==0);
++    _mm_setcsr(saved|0x8000U);
++    both(s,"w",x,E::floating_environment);
++    CHECK(_mm_getcsr()==(saved|0x8000U));
++    _mm_setcsr(saved);
++    {
++        const auto held=s.read("w",{0,1});
++        CHECK(held);
++        both(s,"w",x,E::storage);
++        CHECK(s.stats().live==1 && s.stats().slots==1);
++    }
++    src->fault=cc::Error::short_read;
++    both(s,"w",x,E::storage);
++    src->fault=cc::Error::ok;
++    std::stop_source stopped;
++    stopped.request_stop();
++    both(s,"w",x,E::cancelled,{},stopped.get_token());
++    std::stop_source ref_stop,trial_stop;
++    src->stop=&ref_stop;
++    const auto a=num::matvec(s,"w",x,{},ref_stop.get_token());
++    src->stop=&trial_stop;
++    const auto b=trial::matvec(s,"w",x,{},trial_stop.get_token());
++    same_failure(a,b,E::cancelled);
++    src->stop=nullptr;
++    free(s);
++    const auto r=num::matvec(s,"w",x);
++    const auto c=trial::matvec(s,"w",x);
++    CHECK(r && c);
++    same+=words(*r,*c);
++    std::printf("{\"event\":\"synthetic\",\"identical_words\":%" PRIu64
++        ",\"windows\":8,\"edge_checks\":19,\"recovery\":true}\n",same);
++}
++
++template<class Fn> double ms(Fn&& f) {
++    const auto t=Clock::now();
++    std::forward<Fn>(f)();
++    return std::chrono::duration<double,std::milli>(Clock::now()-t).count();
++}
++
++[[gnu::noipa]]
++void indirect(std::span<const float> dense,std::span<const float> x,std::span<float> out,
++              num::ReductionV1 step) {
++    for (Count row=0;row<out.size();++row) {
++        double sum=0;
++        for (Count i=0;i<x.size();++i) {
++            sum=step(sum,dense[row*x.size()+i],x[i]);
++            CHECK(std::isfinite(sum));
++        }
++        CHECK(std::abs(sum)<=std::numeric_limits<float>::max());
++        out[row]=static_cast<float>(sum);
++    }
++}
++[[gnu::noipa]]
++void direct(std::span<const float> dense,std::span<const float> x,std::span<float> out) {
++    for (Count row=0;row<out.size();++row) {
++        double sum=0;
++        for (Count i=0;i<x.size();++i) {
++            sum+=double(dense[row*x.size()+i])*double(x[i]);
++            CHECK(std::isfinite(sum));
++        }
++        CHECK(std::abs(sum)<=std::numeric_limits<float>::max());
++        out[row]=static_cast<float>(sum);
++    }
++}
++[[gnu::noipa]]
++void unpack(std::span<const std::byte> packed,std::span<float> out) {
++    CHECK(packed.size()%q4::bytes==0 && out.size()==packed.size()/q4::bytes*q4::values);
++    for (Count i=0;i<packed.size()/q4::bytes;++i) {
++        const auto block=q4::decode(packed.subspan(i*q4::bytes,q4::bytes));
++        CHECK(block);
++        std::ranges::copy(*block,out.subspan(i*q4::values,q4::values).begin());
++    }
++}
++
++void sample_matrix(const wt::Store& store,const char* name) {
++    const auto* tensor=store.catalog()->tensor(name);
++    CHECK(tensor && tensor->rank==2 && tensor->code==2);
++    const Count cols=tensor->extent[0],rows=tensor->extent[1],blocks_per_row=cols/q4::values;
++    auto x=input_for(cols);
++    const auto expected=num::matvec(store,name,x);
++    const auto first=trial::matvec(store,name,x);
++    CHECK(expected && first);
++    Count exact=words(*expected,*first);
++    constexpr Count repeats=7;
++    std::array<double,repeats> reference{},candidate{};
++    for (Count i=0;i<repeats;++i) {
++        const auto ref=[&] {
++            auto r=num::matvec(store,name,x);
++            CHECK(r);
++            return r;
++        };
++        const auto test=[&] {
++            auto r=trial::matvec(store,name,x);
++            CHECK(r);
++            return r;
++        };
++        num::Result<F> a,b;
++        if (i%2) {
++            candidate[i]=ms([&]{ b=test(); });
++            reference[i]=ms([&]{ a=ref(); });
++        } else {
++            reference[i]=ms([&]{ a=ref(); });
++            candidate[i]=ms([&]{ b=test(); });
++        }
++        exact+=words(*a,*b);
++        free(store);
++    }
++    // Separate bounded control: same real packed rows, no Store, and dense activations.
++    // These timers are not additive to matvec or to whole-model latency.
++    const Count sample_rows=std::min(rows,4096/blocks_per_row);
++    const Count sample_blocks=sample_rows*blocks_per_row;
++    sample::Bytes packed;
++    {
++        const auto bytes=store.read(name,{0,sample_blocks*q4::bytes});
++        CHECK(bytes && sample_rows);
++        packed.assign(bytes->bytes().begin(),bytes->bytes().end());
++    }
++    F dense(sample_blocks*q4::values),out_a(sample_rows),out_b(sample_rows);
++    std::array<double,repeats> unpack_ms{},a_ms{},b_ms{};
++    for (Count i=0;i<repeats;++i) {
++        constexpr int rounds=16;
++        unpack_ms[i]=ms([&]{for (int j=0;j<rounds;++j) unpack(packed,dense);})/rounds;
++        if (i%2) {
++            b_ms[i]=ms([&]{for (int j=0;j<rounds;++j) direct(dense,x,out_b);})/rounds;
++            a_ms[i]=ms([&]{for (int j=0;j<rounds;++j) indirect(dense,x,out_a,num::ordered);})/rounds;
++        } else {
++            a_ms[i]=ms([&]{for (int j=0;j<rounds;++j) indirect(dense,x,out_a,num::ordered);})/rounds;
++            b_ms[i]=ms([&]{for (int j=0;j<rounds;++j) direct(dense,x,out_b);})/rounds;
++        }
++        exact+=words(out_a,out_b);
++        CHECK(words(out_a,std::span(*expected).first(sample_rows))==sample_rows);
++    }
++    std::printf("{\"event\":\"matrix\",\"tensor\":\"%s\",\"columns\":%" PRIu64
++        ",\"rows\":%" PRIu64 ",\"sample_rows\":%" PRIu64 ",\"sample_blocks\":%" PRIu64
++        ",\"identical_words\":%" PRIu64,name,cols,rows,sample_rows,sample_blocks,exact);
++    const auto put=[](const char* key,const auto& values) {
++        std::printf(",\"%s\":[",key);
++        for (Count i=0;i<values.size();++i) std::printf("%s%.6f", i ? "," : "",values[i]);
++        std::putchar(']');
++    };
++    put("matvec_ref_ms",reference);
++    put("matvec_trial_ms",candidate);
++    put("dense_decode_ms",unpack_ms);
++    put("dense_indirect_reduce_ms",a_ms);
++    put("dense_direct_reduce_ms",b_ms);
++    std::puts("}");
++}
++} // namespace
++
++int main(int argc,char** argv) {
++    CHECK(argc==2);
++    synthetic();
++    if (num::View(argv[1])=="--synthetic") return 0;
++    const auto s=wt::Store::open(argv[1],{1048576,1});
++    CHECK(s && s->catalog()->profile().architecture=="qwen2");
++    sample_matrix(*s,"blk.0.attn_q.weight");
++    sample_matrix(*s,"blk.0.ffn_gate.weight");
++}
+diff --git a/titan_native/src/qcpu_q4_ordered_trial.cpp b/titan_native/src/qcpu_q4_ordered_trial.cpp
+new file mode 100644
+index 0000000..8775698
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_ordered_trial.cpp
+@@ -0,0 +1,88 @@
++#include "qcpu_q4_ordered_trial.hpp"
++#include "titan/q4.hpp"
++
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <limits>
++#include <new>
++
++namespace titan::qcpu::v1::q4_trial {
++namespace {
++using E=num::Error;
++using num::Count;
++using num::Word;
++namespace q4=num::q4;
++static_assert(sizeof(float)==4 && sizeof(double)==8 && std::numeric_limits<float>::is_iec559 &&
++              std::numeric_limits<double>::is_iec559);
++static_assert(num::max_values*num::max_values*q4::bytes<=std::numeric_limits<Count>::max());
++
++auto rejected(E code) noexcept {return std::unexpected(num::Failure{code});}
++} // namespace
++
++num::Result<num::Vector> matvec(const num::wt::Store& store,num::View name,
++    std::span<const float> x,num::Options opt,std::stop_token stop) noexcept {
++    if (stop.stop_requested()) return rejected(E::cancelled);
++    if (!num::environment_ok()) return rejected(E::floating_environment);
++    if (opt.reduce!=num::ordered || !opt.limit || opt.limit>num::max_values)
++        return rejected(E::invalid_limits);
++    const auto* catalog=store.catalog();
++    if (!catalog) return rejected(E::store_closed);
++    const auto* tensor=catalog->tensor(name);
++    if (!tensor) return rejected(E::unknown_tensor);
++    if (tensor->rank!=2) return rejected(E::invalid_rank);
++    if (tensor->code!=2) return rejected(E::unsupported_layout);
++    if (opt.nibbles!=q4::Method::paired && opt.nibbles!=q4::Method::linear)
++        return rejected(E::invalid_limits);
++    const Count columns=tensor->extent[0],rows=tensor->extent[1],chunk=store.capacity()/q4::bytes;
++    if (!chunk) return rejected(E::window_too_small);
++    if (!columns || !rows || columns>opt.limit || rows>opt.limit) return rejected(E::dimension_limit);
++    const Count units=columns/q4::values,length=rows*units;
++    if (columns!=x.size() || columns%q4::values || length*q4::bytes!=tensor->bytes)
++        return rejected(E::invalid_shape);
++    for (float val:x)
++        if ((std::bit_cast<Word>(val)&0x7f800000U)==0x7f800000U)
++            return rejected(E::nonfinite_input);
++
++    try {
++        num::Vector y(rows);
++        Count column=0,out=0;
++        double sum=0;
++        for (Count at=0;at<length;) {
++            const Count n=std::min(length-at,chunk);
++            const auto window=store.read(name,{at*q4::bytes,n*q4::bytes},stop);
++            if (!window) {
++                if (window.error().code==num::wt::Error::cancelled) return rejected(E::cancelled);
++                return std::unexpected(num::Failure{E::storage,window.error()});
++            }
++            const auto payload=window->bytes();
++            for (Count i=0;i<n;++i) {
++                if (!(i%1024) && stop.stop_requested()) return rejected(E::cancelled);
++                const auto block=q4::decode(payload.subspan(i*q4::bytes,q4::bytes),opt.nibbles,stop);
++                if (!block) return std::unexpected(block.error());
++                // Same ordered binary64 product and addition at each column as numeric::ordered.
++                // A row boundary can only occur at the end of a complete Q4_0 block.
++                const float* lane=x.data()+column;
++                for (std::size_t j=0;j<q4::values;++j) {
++                    sum+=double((*block)[j])*double(lane[j]);
++                    if (!std::isfinite(sum)) return rejected(E::nonfinite_accumulator);
++                }
++                column+=q4::values;
++                if (column==columns) {
++                    if (std::abs(sum)>std::numeric_limits<float>::max()) return rejected(E::output_overflow);
++                    y[out++]=static_cast<float>(sum);
++                    sum=0;
++                    column=0;
++                }
++            }
++            at+=n;
++        }
++        if (stop.stop_requested()) return rejected(E::cancelled);
++        return y;
++    } catch (const std::bad_alloc&) {
++        return rejected(E::allocation_failed);
++    } catch (...) {
++        return rejected(E::internal_error);
++    }
++}
++} // namespace titan::qcpu::v1::q4_trial
+diff --git a/titan_native/src/qcpu_q4_ordered_trial.hpp b/titan_native/src/qcpu_q4_ordered_trial.hpp
+new file mode 100644
+index 0000000..8db2fa4
+--- /dev/null
++++ b/titan_native/src/qcpu_q4_ordered_trial.hpp
+@@ -0,0 +1,10 @@
++#pragma once
++
++// Private E-S25-Q4-ORDERED-AB probe. Not part of the shipped qcpu API.
++#include "titan/numeric.hpp"
++
++namespace titan::qcpu::v1::q4_trial {
++namespace num=titan::numeric::v1;
++[[nodiscard]] num::Result<num::Vector> matvec(const num::wt::Store&,num::View,
++    std::span<const float>,num::Options={},std::stop_token={}) noexcept;
++} // namespace titan::qcpu::v1::q4_trial
