@@ -209,21 +209,22 @@ def test_joined_cli_only_emits_a_complete_answer(monkeypatch, capsys, worker_res
         assert code == 1 and not reply.out and expected in reply.err
 
 
-def test_builder_copies_only_unchanged_reviewed_client_closure(tmp_path):
+@pytest.mark.parametrize("engine_commit", builder.S26_ENGINE_COMMITS)
+def test_builder_copies_only_unchanged_reviewed_client_closure(tmp_path, engine_commit):
     titan, engine = tmp_path / "titan", tmp_path / "engine"
     for r in (titan, engine):
         (r / "nexus_simple").mkdir(parents=True)
     for n in builder._S26_SOURCES:
         (engine / "nexus_simple" / n).write_bytes(n.encode())
     (engine / "nexus_simple" / "not_in_closure.py").write_bytes(b"excluded")
-    builder._stage_native_s26(titan, engine, builder.S26_ENGINE_COMMIT)
+    builder._stage_native_s26(titan, engine, engine_commit)
     package = titan / "nexus_simple/_joined_s26"
     assert sorted(x.name for x in package.iterdir()) == sorted(
         (*builder._S26_SOURCES, "__init__.py", "_engine_source.txt")
     )
     for n in builder._S26_SOURCES:
         assert (package / n).read_bytes() == (engine / "nexus_simple" / n).read_bytes()
-    assert (package / joined_native._S26_SOURCE.name).read_text() == joined_native._S26_ENGINE + "\n"
+    assert (package / joined_native._S26_SOURCE.name).read_text() == engine_commit + "\n"
 
 
 def test_builder_rejects_another_engine_before_writes(tmp_path, monkeypatch):
@@ -231,6 +232,6 @@ def test_builder_rejects_another_engine_before_writes(tmp_path, monkeypatch):
     monkeypatch.setattr(builder.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(builder.sys, "platform", "linux")
     out = tmp_path / "must-not-exist"
-    with pytest.raises(ValueError, match="requires the accepted 0.8.54 engine commit"):
+    with pytest.raises(ValueError, match="requires the accepted 0.8.54 or 0.8.57 engine commit"):
         builder.build(tmp_path, TITAN, "0" * 40, out, 1, native_s26=True)
     assert not out.exists()
