@@ -1,6 +1,15 @@
-# Nexus AI · Titan (`0.8.39`)
+# Nexus AI · Titan (`0.8.40`)
 
-> **Working branch, not a full release.** F04 S08-P3 adds an opt-in bridge
+> **Working branch, not a full release.** F04 P4 adds a read-only check
+> for an entire prepared generation and its dedicated archive namespace.
+> Supply the ordered P3 links independently. Missing, extra or reordered
+> entries and a changed policy revision prevent a result. This does not
+> dispatch any data or change the default memory path.
+> [Inventory API, checks and timings](docs/TITAN-F04-INVENTORY.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S08-P3 adds an opt-in bridge
 > from a prepared plan to a cold archive. Protect both stores: neither
 > encrypts its contents. The bridge keeps no third persistent copy.
 > Separate grants cover each read and archive retention. One shared
@@ -9,8 +18,6 @@
 > physical power loss. This does not confirm delivery to other systems
 > or change the default memory path.
 > [Archive bridge API and checks](docs/TITAN-F04-BRIDGE.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S08-P2 adds opt-in storage
 > for transfer plans before delivery. Use a separate, protected local
@@ -270,6 +277,11 @@
 > in-memory API for versioned references and exact quotes. Identical text can retain separate
 > owners and positions. Replay requires the complete ordered originals and a separately held
 > seal. This does not change `ingest_document`, migrate a database, or grant access.
+>
+> F05 S03 adds [opt-in BM25 sentence retrieval](docs/TITAN-F05-BM25.ru.md).
+> Pass `ComponentFactories(evidence=nexus_f05.BM25Evidence)` to a memory host
+> or use `nexus_f05.BM25Index` directly. Exact ties keep insertion order;
+> deleted sources are hidden before top-k. The default index is unchanged.
 >
 > F05 S02 adds `nexus_f05.lexical.LexicalAnalyzer`
 > for sentence offsets, terms and frequencies. Choose `backend="fallback"` for no extra

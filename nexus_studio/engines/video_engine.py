@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List
 
 from ..config import StudioConfig
@@ -57,7 +58,7 @@ class VideoStudioEngine:
         self._video_pipe_cache: Dict[str, Any] = {}
 
     def generate(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        from PIL import Image, ImageDraw, ImageEnhance
+        from PIL import Image, ImageEnhance
 
         t0 = time.perf_counter()
         prompt = (params.get("prompt") or "Cinematic neon flythrough").strip()
@@ -147,8 +148,6 @@ class VideoStudioEngine:
 
         # Save output (Animated WebP, GIF, or MP4 if ffmpeg available)
         ext = "webp" if fmt not in ("gif", "mp4") else fmt
-        if ext == "mp4" and shutil.which("ffmpeg") is None:
-            ext = "webp"
 
         out_path = self.assets.new_path("video", ext, prefix=f"vid_{motion}")
         frame_ms = int(round(1000 / fps))
@@ -173,19 +172,7 @@ class VideoStudioEngine:
                 loop=0,
             )
         else:
-            # Export via ffmpeg if installed (with optional bound audio track & smooth audio fade-out)
-            tmp_dir = out_path.parent / f"_tmp_{out_path.stem}"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            for idx, fr in enumerate(frames):
-                fr.save(tmp_dir / f"f_{idx:04d}.png")
-            audio_p = self.assets.resolve_path(params.get("audio_asset_id") or "")
-            cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", str(tmp_dir / "f_%04d.png")]
-            if audio_p and audio_p.is_file():
-                fade_st = max(0.0, (len(frames) / float(fps)) - 0.35)
-                cmd += ["-i", str(audio_p), "-af", f"afade=t=out:st={fade_st:.2f}:d=0.35", "-shortest", "-c:a", "aac"]
-            cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_path)]
-            subprocess.run(cmd, capture_output=True, check=False)
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            self._export_mp4(frames, fps, out_path, params.get("audio_asset_id") or "")
 
         asset = self.assets.register(
             kind="video",
@@ -198,7 +185,7 @@ class VideoStudioEngine:
                 "width": width,
                 "height": height,
                 "fps": fps,
-                "duration_s": duration_s,
+                "duration_s": total_frames / fps if ext == "mp4" else duration_s,
                 "frames": total_frames,
                 "motion": motion,
                 "format": ext,
@@ -269,8 +256,6 @@ class VideoStudioEngine:
             pil_frames = [self._draw_caption(fr, caption) for fr in pil_frames]
 
         ext = "webp" if fmt not in ("gif", "mp4") else fmt
-        if ext == "mp4" and shutil.which("ffmpeg") is None:
-            ext = "webp"
         out_path = self.assets.new_path("video", ext, prefix="native_vid")
         frame_ms = int(round(1000 / fps))
         if ext in ("webp", "gif"):
@@ -284,23 +269,13 @@ class VideoStudioEngine:
                 **({"quality": 85} if ext == "webp" else {}),
             )
         else:
-            tmp_dir = out_path.parent / f"_tmp_{out_path.stem}"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            for idx, fr in enumerate(pil_frames):
-                fr.save(tmp_dir / f"f_{idx:04d}.png")
-            audio_p = self.assets.resolve_path(params.get("audio_asset_id") or "")
-            cmd = ["ffmpeg", "-y", "-framerate", str(fps), "-i", str(tmp_dir / "f_%04d.png")]
-            if audio_p and audio_p.is_file():
-                fade_st = max(0.0, (len(pil_frames) / float(fps)) - 0.35)
-                cmd += ["-i", str(audio_p), "-af", f"afade=t=out:st={fade_st:.2f}:d=0.35", "-shortest", "-c:a", "aac"]
-            cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(out_path)]
-            subprocess.run(cmd, capture_output=True, check=False)
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            self._export_mp4(pil_frames, fps, out_path, params.get("audio_asset_id") or "")
 
         asset = self.assets.register(
             "video", out_path, title=prompt[:44], prompt=prompt,
             meta={
                 "generation_mode": "native_video",
+                "duration_s": len(pil_frames) / fps,
                 "model": model.name,
                 "accelerator": accel_info,
                 "shots": len(shots),
@@ -314,6 +289,76 @@ class VideoStudioEngine:
             },
         )
         return {"ok": True, "asset": asset}
+
+    def _export_mp4(self, frames: list[Any], fps: int, output: Path, audio_id: str) -> None:
+        """Publish only a complete FFmpeg encode, never a partial file or fallback format."""
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError(
+                "MP4 export needs ffmpeg with libx264. Choose WebP or GIF for silent previews."
+            )
+        if not frames:
+            raise ValueError("MP4 export needs at least one frame")
+        audio = self.assets.resolve_path(audio_id) if audio_id else None
+        if audio_id and (audio is None or not audio.is_file()):
+            raise ValueError("Selected audio asset is unavailable")
+
+        with TemporaryDirectory(dir=output.parent, prefix="_encode_") as folder:
+            staging = Path(folder)
+            clip = staging / "clip.mp4"
+            for i, frame in enumerate(frames):
+                frame.save(staging / f"f_{i:04d}.png")
+            cmd = [
+                ffmpeg,
+                "-nostdin",
+                "-v",
+                "error",
+                "-xerror",
+                "-progress",
+                "pipe:1",
+                "-nostats",
+                "-framerate",
+                str(fps),
+                "-i",
+                str(staging / "f_%04d.png"),
+            ]
+            if audio is not None:
+                # The frame stream owns the timeline. Never let a short audio clip cut it.
+                seconds = len(frames) / fps
+                fade = max(0.0, seconds - 0.35)
+                cmd += [
+                    "-i",
+                    str(audio),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "1:a:0",
+                    "-af",
+                    f"asetpts=PTS-STARTPTS,apad,atrim=duration={seconds:.9f},afade=t=out:st={fade:.9f}:d=0.35",
+                    "-c:a",
+                    "aac",
+                ]
+            cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)]
+            try:
+                result = subprocess.run(cmd, capture_output=True, timeout=180, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError("MP4 export: ffmpeg could not finish") from exc
+            if result.returncode:
+                raise RuntimeError(
+                    f"MP4 export: ffmpeg failed (exit {result.returncode}); check codecs and inputs"
+                )
+            progress = dict(line.split(b"=", 1) for line in result.stdout.splitlines() if b"=" in line)
+            if (
+                progress.get(b"progress") != b"end"
+                or progress.get(b"frame", b"").strip() != str(len(frames)).encode()
+                or not clip.is_file()
+                or clip.stat().st_size < 32
+            ):
+                raise RuntimeError("MP4 export: incomplete ffmpeg output")
+            with clip.open("rb") as stream:
+                if stream.read(8)[4:] != b"ftyp":
+                    raise RuntimeError("MP4 export: invalid container")
+            clip.replace(output)
 
     def _camera_crop(self, src, out_w: int, out_h: int, motion: str, u: float, ease: float):
         from PIL import Image

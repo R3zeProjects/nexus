@@ -63,6 +63,12 @@
 | distributed-подсистема (`python -m nexus_simple.distributed`) | Experimental | включается только явной конфигурацией |
 | ACSOE-рантайм (`native/acsoe`, `model="acsoe"`) | Experimental | без GPU, рост стоимости с длиной контекста |
 
+## Отдельный пакет Titan F05
+
+`nexus_f05.BM25Index`, `nexus_f05.BM25Hit` и `nexus_f05.BM25Evidence` —
+Experimental. [S03](TITAN-F05-BM25.ru.md) включается явно, не изменяя
+публичные символы или штатный индекс `nexus_simple`.
+
 ## Правила для сопровождающего
 
 1. Новый публичный символ: добавить в `__all__`, в эту таблицу и в CHANGELOG

@@ -1,5 +1,18 @@
-"""Independent S01 CPU rank fusion. No automatic registration in the host."""
-from .rank import CapacityError, Limits, Ranked, Selection, merge_ids
-from .fusion import Fusion
+"""Opt-in Titan F05 CPU retrieval. No automatic registration in the host."""
 
-__all__ = ["CapacityError", "Fusion", "Limits", "Ranked", "Selection", "merge_ids"]
+from .bm25 import BM25Hit, BM25Index
+from .evidence import BM25Evidence
+from .fusion import Fusion
+from .rank import CapacityError, Limits, Ranked, Selection, merge_ids
+
+__all__ = [
+    "BM25Evidence",
+    "BM25Hit",
+    "BM25Index",
+    "CapacityError",
+    "Fusion",
+    "Limits",
+    "Ranked",
+    "Selection",
+    "merge_ids",
+]
