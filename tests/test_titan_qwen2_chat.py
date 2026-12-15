@@ -95,3 +95,25 @@ def test_protocols_do_not_cross():
     row["protocol"] = "titan-qwen2-text/1"
     with pytest.raises(session.TitanProtocolError, match="^invalid_frame$"):
         decode(True)
+
+
+@pytest.mark.parametrize("workers", [False, 0, 3, "2"])
+def test_projection_worker_count_is_explicit(workers):
+    with pytest.raises(ValueError, match="projection_workers must be"):
+        api.Qwen2CPU(**PATHS, projection_workers=workers)
+
+
+def test_projection_workers_do_not_change_literal_route(monkeypatch):
+    calls = []
+
+    def fail(spec, *_args, **kw):
+        calls.append((spec.projection_workers, kw.get("chat")))
+        return b'{"event":"fatal","reason":"invalid_arguments"}\n', 2, "1" * 64
+
+    monkeypatch.setattr(api, "_once", fail)
+    parallel = api.Qwen2CPU(**PATHS, projection_workers=2)
+    with pytest.raises(ValueError, match="only supported by chat"):
+        parallel.generate("X")
+    with pytest.raises(session.TitanProcessError, match="^unsupported_qwen2_chat$"):
+        parallel.chat("X")
+    assert calls == [(2, True)]
