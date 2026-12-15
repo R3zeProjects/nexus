@@ -360,6 +360,7 @@
       ],
       "frequency": [
         "{E} (?:broadcasts at|transmits at|was retuned to|is tuned to) {V_FREQ}",
+        "{E} was retuned to {V_FREQ} on the (?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth) run",
         "{E} (?:работает на частоте|переда[её]т на частоте|(?:был[ао]?\\s+)?(?:перенастроен[ао]?|переключ[её]н[ао]?)\\s+на\\s+частоту) {V_FREQ}",
         "частот[ау] {E} (?:повысили до|снизили до|изменили на|составляет|[—–-]) {V_FREQ}"
       ],
