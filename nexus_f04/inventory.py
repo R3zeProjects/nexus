@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 
 from . import _archive_io, _archive_records, _prepared_bytes, _prepared_catalog
-from ._prepared_types import require
+from ._prepared_types import permit, require
 from .archive import ArchiveCounts, ArchiveMismatch
 from .bounds import _check
 from .bridge import ArchiveBridge, ArchiveLink
 from .transfer import Scope
 
-__all__ = ["InventoryRequest"]
+__all__ = ["InventoryRequest", "verify_inventory"]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -103,3 +104,27 @@ def _observe(bridge: ArchiveBridge, request: InventoryRequest) -> ArchiveCounts:
             if (positions, len(versions), len(bodies)) != (stats.positions, stats.versions, stats.bodies):
                 raise ArchiveMismatch("unreferenced archive records")
             return stats
+
+
+def verify_inventory(
+    bridge: ArchiveBridge,
+    entries: tuple[tuple[str, ArchiveLink], ...],
+    *,
+    check: Callable[[InventoryRequest], bool],
+) -> ArchiveCounts:
+    """Verify all operations in a dedicated P2 generation and S04 namespace, in order.
+
+    Supply independent P3 links, not a list reconstructed from the stores under review.
+    Hold the owner's authorization lease until consumption; the revision source must
+    be a pure, monotonic read. The result is a count, not a delivery acknowledgment.
+    """
+    query = _request(bridge, entries)
+    for phase in ("access", "release"):
+        # Policy callbacks run without database locks. Recheck both copies after
+        # the final callback rather than trusting a previously inspected prefix.
+        for permission in ("read_prepared_inventory", "read_archive_inventory"):
+            permit(check, replace(query, phase=phase, permission=permission))
+            bridge._same_authority(query)
+        observed = _observe(bridge, query)
+        bridge._same_authority(query)
+    return observed
