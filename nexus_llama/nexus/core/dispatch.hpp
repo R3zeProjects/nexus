@@ -346,8 +346,9 @@ inline JSON apply(Config & c,const Model & m,const std::vector<Device> & availab
     if (c.dense_window_mib && (c.weight_only=="off" || selected.gpu || c.map_policy=="legacy"))
         throw std::invalid_argument("dense_window_requires_strict_cpu");
     if (c.map_policy=="auto") {
-        const bool demand=c.weight_only!="off" && (c.dense_window_mib || c.expert_window_mib || m.arch=="qwen4exp" ||
-            (m.experts && m.bytes>=4096*MiB) || (c.working_mib && m.bytes>c.working_mib*MiB));
+        const bool demand=(c.weight_only!="off" && (c.dense_window_mib || c.expert_window_mib || m.arch=="qwen4exp" ||
+            (m.experts && m.bytes>=4096*MiB) || (c.working_mib && m.bytes>c.working_mib*MiB))) ||
+            (m.experts && m.bytes>=8192*MiB) || (c.ram_cap_mib && m.bytes>uint64_t(c.ram_cap_mib)*MiB);
         c.map_policy=demand?"demand":"legacy";
     }
     if (c.map_policy=="demand") notes.push_back("skip_whole_mapping_prefetch");

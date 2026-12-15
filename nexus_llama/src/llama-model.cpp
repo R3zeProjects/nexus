@@ -2202,7 +2202,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
     ml.init_mappings(prefetch_weights, use_mlock ? &pimpl->mlock_mmaps : nullptr);
     if (views) {
-        if (ml.mappings.size() != 1 || ml.files.size() != 1 || !devices.empty() ||
+        if (ml.mappings.size() != 1 || ml.files.size() != 1 ||
+                (!devices.empty() && !params.nexus_split_experts) ||
                 params.use_extra_bufts || params.check_tensors) {
             throw std::runtime_error("expert_views_require_single_native_cpu_mapping");
         }

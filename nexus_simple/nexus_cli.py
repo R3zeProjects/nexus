@@ -22,26 +22,36 @@ from .cpu_isa import DEFAULT_RELEASE_REPO, detect_cpu_capabilities, download_eng
 
 
 def _find_engine_binary() -> Path | None:
-    """Locate prebuilt or compiled `nexus-engine` binary."""
-    exe_name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
+    """Locate prebuilt or compiled `nexus-engine-titan` / `nexus-engine` binary."""
+    exe_names = (
+        ("nexus-engine-titan.exe", "nexus-engine.exe")
+        if os.name == "nt"
+        else ("nexus-engine-titan", "nexus-engine")
+    )
     env_bin = os.environ.get("NEXUS_ENGINE_BIN", "").strip()
     candidates: list[Path] = []
     if env_bin:
         candidates.append(Path(env_bin))
     repo_root = Path(__file__).resolve().parents[1]
-    candidates.extend(
-        [
-            Path.cwd() / "bin" / exe_name,
-            Path.cwd() / "build-flow" / "bin" / exe_name,
-            repo_root / "bin" / exe_name,
-            repo_root / "build-flow" / "bin" / exe_name,
-        ]
-    )
+    dirs = [
+        Path.cwd() / "bin",
+        Path.cwd() / "build-flow" / "bin",
+        repo_root / "bin",
+        repo_root / "build-flow" / "bin",
+    ]
+    if os.name == "nt":
+        dirs.extend([Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
+    for d in dirs:
+        for exe_name in exe_names:
+            candidates.append(d / exe_name)
     for cand in candidates:
         if cand.is_file():
             return cand
-    found = shutil.which(exe_name)
-    return Path(found) if found else None
+    for exe_name in exe_names:
+        found = shutil.which(exe_name)
+        if found:
+            return Path(found)
+    return None
 
 
 def _probe_environment() -> dict[str, Any]:
@@ -100,6 +110,29 @@ def _probe_environment() -> dict[str, Any]:
 
     eng = _find_engine_binary()
     info["nexus_engine_bin"] = str(eng) if eng else None
+    if info["gpu_name"] is None and eng is not None:
+        try:
+            raw = subprocess.check_output(
+                [str(eng), "--list-devices"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    dev_evt = json.loads(line)
+                    gpus = [
+                        d for d in dev_evt.get("devices", [])
+                        if d.get("backend") in ("Vulkan", "CUDA") and int(d.get("total") or 0) > 0
+                    ]
+                    if gpus:
+                        best = max(gpus, key=lambda d: int(d.get("total") or 0))
+                        info["gpu_name"] = f"{best.get('description') or best.get('name')} ({best.get('backend')})"
+                        info["vram_gb"] = round(int(best["total"]) / (1024**3), 2)
+                    break
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            pass
     if eng is not None:
         isa_meta_path = eng.with_suffix(".isa.json")
         if isa_meta_path.is_file():

@@ -78,7 +78,11 @@ struct LlamaContextProvider final {
         return cp;
     }
     [[nodiscard]] contract::ContextResult<Resource*> create(const contract::ContextPlan& p,contract::PageStats& observed) {
-        const auto cp=parameters(p);
+        auto cp=parameters(p);
+        cp.nexus_n_expert_used=limits.cfg.experts_active;
+        cp.nexus_n_expert_used_mid=limits.cfg.experts_active_mid;
+        cp.nexus_moe_layer_stride=limits.cfg.moe_layer_stride;
+        cp.moe_cache_promote_crf=limits.cfg.moe_promote_crf;
         KvSlot::State raw{};
         raw.minimum_bytes=p.pages.minimum.count();
         raw.require_demand=p.pages.demand;

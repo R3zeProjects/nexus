@@ -84,6 +84,9 @@ _BOUNDS = (
     (("answers_mib", "snapshots_mib"), 0, 4096, "invalid cache limit"),
     (("expert_window_mib",), 0, 1048576, "invalid expert view limit"),
     (("dense_window_mib",), 0, 1048576, "invalid dense view limit"),
+    (("experts_active",), 0, 256, "invalid active expert count"),
+    (("ram_cap_mib",), 0, 1048576, "invalid RAM cap limit"),
+    (("hybrid_expert_window_mib",), 0, 1048576, "invalid hybrid expert view limit"),
 )
 _CHOICES = (
     ("residual", ("baseline", "lean", "repair"), "invalid residual mode"),
@@ -132,6 +135,10 @@ def _types(c):
             type(n) in (float, int) and 0 < n <= min(threading.TIMEOUT_MAX, 2147483) and math.isfinite(n),
             "threads and timeouts must be positive",
         )
+    require(
+        type(c.moe_promote_crf) in (float, int) and 0.0 <= float(c.moe_promote_crf) <= 1000.0 and math.isfinite(c.moe_promote_crf),
+        "invalid MoE promote CRF threshold",
+    )
     for key, choices, reason in _CHOICES:
         value = getattr(c, key)
         require(type(value) is str and value in choices, reason)
@@ -272,6 +279,10 @@ _EXTRA = (
     ("reuse", True),
     ("repack", True),
     ("split_experts", False),
+    ("experts_active", 0),
+    ("ram_cap_mib", 0),
+    ("moe_promote_crf", 0.0),
+    ("hybrid_expert_window_mib", 0),
 )
 
 

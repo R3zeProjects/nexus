@@ -243,7 +243,7 @@ struct moe_cache_lru {
     // returns false if the ids select more distinct experts than there are slots
     template <typename F>
     bool plan(int32_t il, const int32_t * ids, size_t n_ids, int64_t n_tokens, int32_t n_used, int32_t n_zero, F && n_cpu,
-            std::vector<fill> & fills, std::vector<fill> & cpu, size_t & n_hit) {
+            std::vector<fill> & fills, std::vector<fill> & cpu, size_t & n_hit, float promote_crf = 0.0f) {
         fills.clear();
         cpu.clear();
         n_hit = 0;
@@ -281,13 +281,31 @@ struct moe_cache_lru {
 
         // the misses with the lowest CRF are left to the CPU, a miss that keeps being used gains CRF and enters the cache
         // all misses are used at the same clock, so their CRF compare without decay
-        const size_t n_c = std::min(n_cpu(misses.size()), misses.size());
-        if (n_c > 0) {
+        size_t n_c = std::min(n_cpu(misses.size()), misses.size());
+        if (promote_crf > 0.0f && n_zero > 0 && !misses.empty()) {
             std::sort(misses.begin(), misses.end(), [&](int32_t a, int32_t b) {
                 const float crf_a = crf[make_key(il, a)];
                 const float crf_b = crf[make_key(il, b)];
                 return crf_a != crf_b ? crf_a < crf_b : a < b;
             });
+            size_t n_hot = 0;
+            for (int32_t e : misses) {
+                if (crf[make_key(il, e)] >= promote_crf) {
+                    n_hot++;
+                }
+            }
+            const size_t max_promote = n_tokens == 1 ? 1 : n_hot;
+            const size_t n_promote   = std::min(n_hot, max_promote);
+            n_c = misses.size() - n_promote;
+        }
+        if (n_c > 0) {
+            if (promote_crf <= 0.0f) {
+                std::sort(misses.begin(), misses.end(), [&](int32_t a, int32_t b) {
+                    const float crf_a = crf[make_key(il, a)];
+                    const float crf_b = crf[make_key(il, b)];
+                    return crf_a != crf_b ? crf_a < crf_b : a < b;
+                });
+            }
             GGML_ASSERT((size_t) n_tokens*n_used == n_ids);
             token_zero.assign(n_tokens, 0);
             size_t n_keep = n_c;
@@ -1026,6 +1044,7 @@ struct llama_moe_cache::impl {
     std::vector<moe_cache_lru::fill> cpu;
 
     float    cpu_share = 0.0f;
+    float    promote_crf = 0.0f;
     uint32_t cpu_share_q = 0; // cpu_share in 1/65536, integer so that a simulator can reproduce the rounding
     int32_t  n_zero    = 0; // zero slots per group
 
@@ -1044,8 +1063,9 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
-            n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
+    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t n_expert_used_override, float promote_crf) :
+            n_expert_used(n_expert_used_override > 0 ? std::min<int32_t>(n_expert_used_override, model.hparams.n_expert_used_max()) : model.hparams.n_expert_used_max()),
+            layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)), promote_crf(std::max(0.0f, promote_crf)) {
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
             if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -1871,7 +1891,7 @@ struct llama_moe_cache::impl {
             return (size_t) (acc >> 16);
         };
         size_t n_hit = 0;
-        if (!g.lru.plan(il, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
+        if (!g.lru.plan(il, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit, has_cpu && g.lru.n_filled == g.lru.n_slots ? promote_crf : 0.0f)) {
             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
         }
         if (has_cpu) {
@@ -1954,8 +1974,8 @@ struct llama_moe_cache::impl {
     }
 };
 
-llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
-    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share)) {
+llama_moe_cache::llama_moe_cache(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share, int32_t n_expert_used_override, float promote_crf) :
+    pimpl(new impl(model, no_alloc, backends, bufts, size, cpu_share, n_expert_used_override, promote_crf)) {
 }
 
 llama_moe_cache::~llama_moe_cache() = default;

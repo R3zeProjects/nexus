@@ -30,11 +30,16 @@ def worker_path(directory, explicit=None):
         if not worker.is_file():
             raise ValueError(f"Worker not found: {worker}")
         return worker
-    name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
+    names = ("nexus-engine-titan.exe", "nexus-engine.exe") if os.name == "nt" else ("nexus-engine-titan", "nexus-engine")
     out = directory.resolve() / "bin"
-    for path in (out / "Release" / name, out / name, ROOT / "bin" / name):
-        if path.is_file():
-            return path
+    roots = [out / "Release", out, ROOT / "bin"]
+    if os.name == "nt":
+        roots.extend([Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
+    for base in roots:
+        for name in names:
+            path = base / name
+            if path.is_file():
+                return path
     raise ValueError("Build first with 'python start.py build', run '.\\install.ps1', or pass --worker PATH")
 
 
@@ -253,6 +258,20 @@ def make_config(args):
     if not model.is_file():
         raise ValueError(f"GGUF file not found: {model}")
     worker = worker_path(args.build_dir, args.worker)
+    qwen4_preset = getattr(args, "qwen4_preset", None)
+    if qwen4_preset:
+        return NativeConfig.for_qwen4_budget(
+            worker,
+            model,
+            preset=qwen4_preset,
+            vram_mib=gpu_mib if gpu_mib > 0 else None,
+            ram_cap_mib=int(getattr(args, "ram_cap_mib", 2800) or 2800),
+            context=ctx,
+            threads=threads,
+            device=device or "Vulkan0",
+            request_timeout=args.timeout,
+            reuse=bool(args.reuse),
+        )
     if gpu_auto and gpu_mib == 0:
         device, gpu_mib = detect_gpu_budget(worker, explicit_device=device)
     weight_only = args.weight_only if args.weight_only is not None else ("off" if (fast or gpu_mib > 0) else "fused")
@@ -284,6 +303,9 @@ def make_config(args):
         reuse=reuse, snapshots_mib=0, answers_mib=0,
         map_policy=map_policy, kv_pages=kv_pages, telemetry=False, request_timeout=args.timeout,
         working_mib=args.working_mib, ram_reserve_mib=args.reserve_mib, expert_window_mib=args.expert_window_mib,
+        split_experts=bool(getattr(args, "split_experts", False)),
+        experts_active=int(getattr(args, "experts_active", 0) or 0),
+        ram_cap_mib=int(getattr(args, "ram_cap_mib", 0) or 0),
     )
 
 
@@ -442,6 +464,14 @@ def main():
                        help="Explicit GPU device name (e.g. Vulkan0, CUDA0; requires --gpu-mib or --gpu-auto)")
         p.add_argument("--vk-tile-head", action="store_true",
                        help="Enable tiled Vulkan output head projection (requires --gpu-mib)")
+        p.add_argument("--qwen4-preset", choices=("exact", "balanced", "turbo", "performance"), default=None,
+                       help="Ready Qwen4-35B-A3B preset without weight re-quantization (<=3 GiB VRAM default)")
+        p.add_argument("--split-experts", action="store_true",
+                       help="Keep dense Qwen4Exp trunk on GPU while streaming cold MoE experts from host")
+        p.add_argument("--experts-active", type=int, default=0,
+                       help="Cap active routed experts per token (0 = model default, e.g. 4 for balanced, 3 for turbo)")
+        p.add_argument("--ram-cap-mib", type=int, default=0,
+                       help="Trim working set after turns when RSS exceeds this MiB cap (0 disables)")
         p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")
         for field in ("working-mib", "reserve-mib", "expert-window-mib", "dense-window-mib"):
             p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")

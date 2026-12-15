@@ -61,6 +61,10 @@ struct llama_cparams {
 
     size_t moe_cache_size;
     float  moe_cache_cpu_share;
+    int32_t nexus_n_expert_used = 0;
+    int32_t nexus_n_expert_used_mid = 0;
+    int32_t nexus_moe_layer_stride = 0;
+    float   moe_cache_promote_crf = 0.0f;
 
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host

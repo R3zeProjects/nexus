@@ -28,6 +28,10 @@ struct LlamaLoader final {
         case contract::Mapping::demand: parameters.load_mode=LLAMA_LOAD_MODE_MMAP_DEMAND; break;
         case contract::Mapping::views: parameters.load_mode=LLAMA_LOAD_MODE_MMAP_VIEWS; break;
         }
+        if (limits.cfg.hybrid_expert_window_mib > 0) {
+            parameters.load_mode=LLAMA_LOAD_MODE_MMAP_VIEWS;
+            parameters.use_extra_bufts=false;
+        }
         parameters.nexus_vram_mib=static_cast<std::int32_t>(plan.weights.count());
         parameters.nexus_split_experts=plan.control.split;
         const auto start=nx::Clock::now();

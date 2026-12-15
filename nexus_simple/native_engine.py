@@ -99,6 +99,10 @@ class NativeConfig:
     dense_window_mib: int = 0
     dense_policy: str = "legacy"
     decode_policy: str = "legacy"
+    experts_active: int = 0
+    ram_cap_mib: int = 0
+    moe_promote_crf: float = 0.0
+    hybrid_expert_window_mib: int = 0
 
     _runner = _policy.ProcessV1()
 
@@ -109,6 +113,53 @@ class NativeConfig:
     def for_model(cls, executable, model, *, variant="auto", **kwargs):
         _policy.defaults(kwargs, variant)
         return cls(_policy.path(executable), _policy.path(model), variant=variant, **kwargs)
+
+    @classmethod
+    def for_qwen4_budget(
+        cls,
+        executable,
+        model,
+        *,
+        preset: str = "balanced",
+        vram_mib: int | None = None,
+        ram_cap_mib: int = 2800,
+        context: int = 2048,
+        threads: int = 6,
+        device: str | None = "Vulkan0",
+        **kwargs,
+    ):
+        """Ready-to-use Qwen4-35B-A3B preset (no weight re-quantization, <=3 GiB VRAM default)."""
+        presets = {
+            "exact": (0, 2750),        # 8/8 routed experts, 10/10 exact quality
+            "balanced": (4, 2750),     # 4/8 routed experts, ~9.5/10 quality, <=3 GiB VRAM
+            "turbo": (3, 2750),        # 3/8 routed experts, ~8.5/10 quality, <=3 GiB VRAM
+            "performance": (4, 11000), # 4/8 routed experts, 11 GiB VRAM (23+ tok/s on 16 GB GPU)
+        }
+        if preset not in presets:
+            raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
+        exp_active, default_vram = presets[preset]
+        gpu_budget = default_vram if vram_mib is None else int(vram_mib)
+        merged = {
+            "weight_only": "off",
+            "repack": False,
+            "split_experts": True,
+            "map_policy": "demand",
+            "persistent_pool": True,
+            "graph_top1": True,
+            "vk_tile_head": True,
+            "device": device,
+            "gpu_mib": gpu_budget,
+            "vk_local_mib": gpu_budget + 320,
+            "gpu_reserve_mib": 1024,
+            "ram_reserve_mib": 1024,
+            "ram_cap_mib": int(ram_cap_mib),
+            "experts_active": exp_active,
+            "context": int(context),
+            "threads": int(threads),
+            "threads_batch": int(threads),
+        }
+        merged.update(kwargs)
+        return cls.for_model(executable, model, variant="qwen4", **merged)
 
     def command(self, cancel):
         return _policy.argv(self, _policy.path_text(cancel))

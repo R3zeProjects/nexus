@@ -368,8 +368,12 @@ llama_context::llama_context(
         cparams.kv_unified = true;
     }
 
-    cparams.moe_cache_size      = params.moe_cache_size;
-    cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+    cparams.moe_cache_size        = params.moe_cache_size;
+    cparams.moe_cache_cpu_share   = params.moe_cache_cpu_share;
+    cparams.nexus_n_expert_used     = params.nexus_n_expert_used;
+    cparams.nexus_n_expert_used_mid = params.nexus_n_expert_used_mid;
+    cparams.nexus_moe_layer_stride  = params.nexus_moe_layer_stride;
+    cparams.moe_cache_promote_crf   = params.moe_cache_promote_crf;
 
     // resolved after flash attention, see resolve_fused_ops()
     {
@@ -611,7 +615,7 @@ llama_context::llama_context(
         }
 
         if (cparams.moe_cache_size > 0) {
-            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+            moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share, cparams.nexus_n_expert_used, cparams.moe_cache_promote_crf);
         }
 
         sched_reserve();
@@ -4544,6 +4548,10 @@ llama_context_params llama_context_default_params() {
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
         /*.nexus_top1                 =*/ false,
+        /*.nexus_n_expert_used        =*/ 0,
+        /*.nexus_n_expert_used_mid    =*/ 0,
+        /*.nexus_moe_layer_stride     =*/ 0,
+        /*.moe_cache_promote_crf      =*/ 0.0f,
     };
 
     return result;

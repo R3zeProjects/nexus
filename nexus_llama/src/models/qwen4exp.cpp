@@ -1353,8 +1353,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
         return cur;
     }
 
-    ggml_tensor * moe_out =
-        build_moe_ffn(cur,
+    const bool host_routed = model.layers[il].ffn_down_exps != nullptr &&
+        model.layers[il].ffn_down_exps->buffer != nullptr &&
+        ggml_backend_buffer_is_host(model.layers[il].ffn_down_exps->buffer);
+    const bool skip_routed = host_routed && model.layers[il].ffn_up_shexp != nullptr &&
+        cparams.nexus_moe_layer_stride >= 2 &&
+        il >= 6 && il + 6 < (int) hparams.n_layer() &&
+        ((il - 6) % cparams.nexus_moe_layer_stride) == 1;
+
+    ggml_tensor * moe_out = nullptr;
+    if (!skip_routed) {
+        moe_out = build_moe_ffn(cur,
             model.layers[il].ffn_gate_inp,
             model.layers[il].ffn_up_exps,
             model.layers[il].ffn_gate_exps,
@@ -1365,7 +1374,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
             hparams.expert_weights_scale,
             LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
             nullptr, model.layers[il].ffn_gate_up_exps);
-    cb(moe_out, "ffn_moe_out", il);
+        cb(moe_out, "ffn_moe_out", il);
+    }
 
     // shared experts, as in the Qwen3Next reference
     if (model.layers[il].ffn_up_shexp != nullptr) {
@@ -1388,7 +1398,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
         cb(ffn_shexp, "ffn_shexp_gated", il);
 
-        cur = ggml_add(ctx0, moe_out, ffn_shexp);
+        cur = moe_out != nullptr ? ggml_add(ctx0, moe_out, ffn_shexp) : ffn_shexp;
         cb(cur, "ffn_out", il);
     } else {
         cur = moe_out;

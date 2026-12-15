@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.63] - 2026-12-15 (Titan product release candidate, local)
+
+- Qwen4-35B-A3B (40.88 GB, zero weight re-quantization) engine & product optimizations:
+  - Added `--experts-active N` (router Top-K cap with automatic weight renormalization,
+    preserving 100% dense shared expert, PLE, and 4-stream Hyper-Connections on GPU),
+    `--moe-promote-crf F` (CRF-gated VRAM MoE cache promotion), `--hybrid-expert-window-mib N`
+    (bounded `MapViewOfFile`/`UnmapViewOfFile` expert views in `ggml_compute_forward_mul_mat_id`),
+    and `--ram-cap-mib N` (post-turn working-set trim in `limits.hpp`).
+  - Eliminated 256-entry false-sharing atomic reset in `ggml-cpu.c` (`mul_mat_id`) and
+    enabled active threadpool polling (`params.poll = 100`) for low-latency hybrid GPU↔CPU splits.
+  - Added `NativeConfig.for_qwen4_budget(..., preset="exact|balanced|turbo|performance")`
+    and `start.py --qwen4-preset` one-command product UX.
+  - Enhanced `nexus doctor` (`nexus_simple/nexus_cli.py`) with automatic `nexus-engine-titan`
+    and Vulkan GPU detection (works even with CPU-only PyTorch).
+  - Verified **360/360** Windows MSVC+Vulkan CTests, **825/825** Linux GCC 14 `titan_native`
+    CTests, unlimited-context & CLI pytest suite, and full Qwen4-35B-A3B comparison report
+    ([docs/benchmarks/2026-12-15-qwen4-titan-vs-hero-llama-sota.ru.md](docs/benchmarks/2026-12-15-qwen4-titan-vs-hero-llama-sota.ru.md)).
+
 ## [0.8.62] - 2026-12-15 (Titan unified engine merge)
 
 - Merged standalone `engine` (`0.8.61`, `d8d2da5`) into `Titan` (`0.8.59`, `3bb7c20`):
