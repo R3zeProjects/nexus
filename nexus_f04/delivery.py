@@ -17,7 +17,10 @@ from .bounds import _check
 from .bridge import ArchiveBridge, ArchiveLink
 from .transfer import Outcome, Task
 
-__all__ = ["Delivery", "DeliveryAck", "DeliveryEntry", "DeliveryJournal", "DeliveryMismatch", "DeliveryRequest"]
+__all__ = [
+    "Delivery", "DeliveryAck", "DeliveryEntry", "DeliveryJournal", "DeliveryMismatch", "DeliveryRequest",
+    "LocalRecipient",
+]
 
 
 class DeliveryMismatch(ValueError):
@@ -77,6 +80,36 @@ class DeliveryAck:
         _label("recipient", self.recipient, 128)
         if type(self.outcome) is not Outcome:
             raise TypeError("expected an independently observed Outcome")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class LocalRecipient:
+    """Trusted in-process handler bound to one recipient; no transport, retry or synthetic ACK."""
+
+    recipient: str
+    receive: Callable[[Delivery], DeliveryAck]
+
+    def __post_init__(self):
+        _label("recipient", self.recipient, 128)
+        if not callable(self.receive):
+            raise TypeError("expected a local receiver")
+
+    def __call__(self, delivery: Delivery) -> DeliveryAck:
+        if type(delivery) is not Delivery or type(delivery.task) is not Task:
+            raise TypeError("expected a delivery with its exact task")
+        if delivery.recipient != self.recipient:
+            raise DeliveryMismatch("wrong local recipient")
+        ack = self.receive(delivery)
+        if type(ack) is not DeliveryAck:
+            raise TypeError("expected an independently observed DeliveryAck")
+        if (
+            ack.delivery_id != delivery.delivery_id
+            or ack.recipient != self.recipient
+            or ack.outcome.link != delivery.task.link
+            or ack.outcome.payload != delivery.task.payload
+        ):
+            raise DeliveryMismatch("recipient did not confirm the selected delivery exactly")
+        return ack
 
 
 @dataclass(frozen=True, slots=True, repr=False)
