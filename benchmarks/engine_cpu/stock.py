@@ -1,11 +1,16 @@
 """Resident, non-streaming v0.7.4 vs standalone CPU. Always compare *external* request latency."""
 
+import argparse
 import json
 import os
+import platform
 import runpy
 import select
 import subprocess
+import sys
+import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE = "ca8ba5dcb3c320b23a0d600673d9ead735b5af7b"
@@ -180,3 +185,89 @@ def session(args, worker, role, model, prompt, length):
                 child.kill()
                 child.wait()
     return rows
+
+
+def compare_builds(args, folder):
+    stock, stock_info, *_ = identify(args.stock_build, stock=True)
+    worker, worker_info, *_ = identify(args.build, args.worker)
+    if stock_info["checkout_head"] != BASE or stock_info["native_dirty"] or worker_info["native_dirty"]:
+        raise ValueError("use a clean v0.7.4 and clean standalone sources")
+    binaries = {"A": stock, "B": worker}
+    builds = {"A": stock_info, "B": worker_info}
+    files, prompts = kit["models"](folder, args.quant, args.stories15m)
+    model = files["B"]
+    pin = digest(model)
+    cases = []
+    for prompt, (ids, known) in zip(("Once", "The little girl"), prompts, strict=True):
+        rows = []
+        for pair, order in enumerate(kit["pair_order"](args.pairs), 1):
+            for role in order:
+                samples = session(args, binaries[role], role, model, prompt, len(ids))
+                rows.extend(dict(r, order=order, pair=pair) for r in samples)
+        cases.append(
+            {
+                "prompt": prompt,
+                "input_tokens": len(ids),
+                "expected_ids": known[: args.steps],
+                "parity": parity(rows, known[: args.steps]),
+                "summary": kit["summary"](rows, ("startup_ns", "request_ns", "vmhwm_bytes", "read_bytes")),
+                "rows": rows,
+            }
+        )
+    if digest(model) != pin or any(
+        digest(binary) != builds[k]["worker_sha256"] for k, binary in binaries.items()
+    ):
+        raise ValueError("input changed during benchmark")
+    return {
+        "protocol": "nexus-engine-resident/1",
+        "utc": datetime.now(timezone.utc).isoformat(),
+        "cpu": args.cpu,
+        "pairs": args.pairs,
+        "steps": args.steps,
+        "stock_weight_only": args.weight_only,
+        "layout": f"Q{args.quant}_K",
+        "source_sha256": kit["TRAINED"],
+        "model_sha256": pin,
+        "builds": builds,
+        "cases": cases,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--stock-build", required=True, type=Path, help="trusted v0.7.4 Release build")
+    parser.add_argument("--build", required=True, type=Path, help="trusted standalone Release build")
+    parser.add_argument("--worker", type=Path, help="optional installed copy of build/nexus-titan")
+    parser.add_argument("--stories15m", required=True, type=Path, help="local pinned S17 GGUF")
+    parser.add_argument("--weight-only", choices=("fused", "reference", "off"), default="fused")
+    parser.add_argument("--quant", type=int, choices=range(2, 7), default=4)
+    parser.add_argument("--steps", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument("--cpu", type=int)
+    args = parser.parse_args()
+    if not __debug__ or sys.platform != "linux" or platform.machine() != "x86_64":
+        parser.error("requires Linux x86-64 and Python assertions")
+    if args.quant < 4 and args.weight_only != "off":
+        parser.error("v0.7.4 strict CPU rejects Q2_K and Q3_K; no automatic fallback")
+    kit["pair_order"](args.pairs)
+    allowed = os.sched_getaffinity(0)
+    if args.cpu is None:
+        args.cpu = min(allowed)
+    if args.cpu not in allowed:
+        parser.error("CPU is outside the current affinity mask")
+    try:
+        os.sched_setaffinity(0, {args.cpu})
+        with tempfile.TemporaryDirectory(prefix="engine-stock-") as tmp:
+            report = compare_builds(args, Path(tmp))
+    finally:
+        os.sched_setaffinity(0, allowed)
+    print(json.dumps(report, indent=2, allow_nan=False))
+    if not all(c["parity"] for c in report["cases"]):
+        raise SystemExit("output mismatch: diagnostic only, not a speed comparison")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"stock: {error}") from error
