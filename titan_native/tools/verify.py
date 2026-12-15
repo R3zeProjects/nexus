@@ -129,6 +129,7 @@ def negative(source, build, work, env):
         "wire",
         "catalog",
         "ple",
+        "ple_read",
         "weights",
         "numeric",
         "q8",
