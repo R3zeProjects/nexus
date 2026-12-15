@@ -1,14 +1,22 @@
-# Nexus AI · Titan (`0.8.35`)
+# Nexus AI · Titan (`0.8.36`)
 
-> **Working branch, not a full release.** F04 S06 adds an opt-in
+> **Working branch, not a full release.** F04 S07 adds opt-in dialogue
+> memory. Recent excerpts retain exact links to their originals, and
+> a source turn number is distinct from a local row ID. A document can
+> update the topic without adding a reply. English and Russian follow-up
+> cues are heuristics, not proof of understanding. This does not change
+> the default chat path or create facts or pinned instructions.
+> [Dialogue API and checks](docs/TITAN-F04-DIALOGUE.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S06 adds an opt-in
 > registry of active user instructions. Unpinning a rule leaves its
 > original quote intact. Replaying a processed user turn does not bring
 > the rule back. Selection counts all skipped rules, and the rendered
 > block includes its header in the character budget. A separate caller
 > must verify the origin and authorize each operation. The default
 > memory path is unchanged. [Intent API and checks](docs/TITAN-F04-INTENTS.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S05 adds an opt-in hot
 > view of exact quotes from the cold archive. The bounded index persists
@@ -255,7 +263,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.35-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.36-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
