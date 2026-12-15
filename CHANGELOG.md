@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.45] - engine-a candidate (unreleased)
+
+- Add one-position direct F32 causal PLE convolution, scalar SiLU and
+  an explicit nine-position history input and output. No automatic
+  state, residual addition or generation. Tested with scalar 0.7.4 CPU
+  operations on synthetic inputs only.
+- Keep existing wire protocols and the independent worker build identifier.
+
 ## [0.8.43] - engine-a candidate (unreleased)
 
 - Add one-position PLE gating and grouped RMSNorm before convolution.
