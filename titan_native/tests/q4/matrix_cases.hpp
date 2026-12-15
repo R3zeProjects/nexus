@@ -13,12 +13,15 @@ using Method=num::q4::Method;
 using E=num::Error;
 using F=num::Vector;
 
-// Both formats use pairs, but Q4_1 has a stored offset rather than a fixed code bias.
-template<bool affine>
+// Independent test encoder for supported layouts sharing a low-nibble plane.
+template<W Format>
 struct Cases {
-    static constexpr W code=affine ? 3U : 2U;
-    static constexpr unsigned width=affine ? 20U : 18U;
-    static constexpr float first=affine ? 3.F : -8.F;
+    static_assert(Format==2 || Format==3 || Format==6);
+    static constexpr W code=Format;
+    static constexpr bool affine=code==3, five=code==6;
+    static constexpr unsigned width=five ? 22U : affine ? 20U : 18U;
+    static constexpr int bias=five ? 16 : 8;
+    static constexpr float first=affine ? 3.F : -float(bias);
 
     struct Both {
         Bytes packed;
@@ -38,13 +41,21 @@ struct Cases {
                 }
                 std::array<int,32> values{};
                 for (U i=0;i<32;++i) {
-                    values[i]=int((11*k+i*7+i/16*(k+5))%16);
+                    values[i]=int((11*k+i*7+i/16*(k+5))%(five ? 32U : 16U));
                     if constexpr (affine)
                         dense.push_back(float(double(values[i])*scale[k%7]+mins[k%7]));
                     else
-                        dense.push_back(float(values[i]-8)*scale[k%7]);
+                        dense.push_back(float(values[i]-bias)*scale[k%7]);
                 }
-                for (U i=0;i<16;++i) packed.push_back(B(values[i]+16*values[i+16]));
+                if constexpr (five) {
+                    for (U byte=0;byte<4;++byte) {
+                        unsigned flags=0;
+                        for (U bit=0;bit<8;++bit)
+                            if (values[8*byte+bit]>=16) flags|=1U<<bit;
+                        packed.push_back(B(flags));
+                    }
+                }
+                for (U i=0;i<16;++i) packed.push_back(B(values[i]%16+16*(values[i+16]%16)));
             }
         }
     };
@@ -97,7 +108,7 @@ struct Cases {
         fail(num::read_row(open(matrix(code,{32},Both(1).packed),width),"w",0),E::unsupported_layout);
         fail(num::matvec(open(matrix(code,{32,1,2},Both(2).packed),width),"w",F(32)),E::invalid_rank);
         fail(num::matvec(open(matrix(9,{32,1},Bytes(36)),36),"w",F(32)),E::unsupported_layout);
-        fail(num::matvec(open(matrix(6,{32,1},Bytes(22)),22),"w",F(32)),E::unsupported_layout);
+        fail(num::matvec(open(matrix(7,{32,1},Bytes(24)),24),"w",F(32)),E::unsupported_layout);
         CHECK(!s.stats().peak);
         CHECK(!wt::Store::attach(matrix(code,{31,1},Bytes(width))));
         CHECK(!wt::Store::attach(matrix(code,{33,1},Bytes(2*width))));
@@ -162,7 +173,7 @@ struct Cases {
         clear(s);
     }
     static void isolation() {
-        const auto four=open(matrix(code,{32,1},Both(1).packed),width);
+        const auto nibbles=open(matrix(code,{32,1},Both(1).packed),width);
         Bytes data(34,B{255});
         data[0]=B{0};
         data[1]=B{60};
@@ -173,15 +184,15 @@ struct Cases {
         const auto mul=[&](const wt::Store& s){ return num::matvec(s,"w",input,options); };
         options.nibbles=static_cast<Method>(91);
         CHECK(mul(eight)==F{-1});
-        fail(mul(four),E::invalid_limits);
+        fail(mul(nibbles),E::invalid_limits);
         options.nibbles=Method::linear;
         options.blocks=static_cast<num::q8::Method>(92);
         fail(mul(eight),E::invalid_limits);
-        CHECK(mul(four)==F{first});
+        CHECK(mul(nibbles)==F{first});
         options.blocks=num::q8::Method::arithmetic;
         CHECK(mul(eight)==F{-1});
-        CHECK(mul(four)==F{first});
-        clear(four);
+        CHECK(mul(nibbles)==F{first});
+        clear(nibbles);
         clear(eight);
     }
     static void group(int id) {

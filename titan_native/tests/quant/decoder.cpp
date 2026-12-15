@@ -16,7 +16,7 @@ std::string root;
 unsigned storage=8;
 unsigned unit(d::View name) {
     if (name=="mixed" || storage==8) return 34U;
-    return storage==2 ? 18U : 20U;
+    return storage==6 ? 22U : storage==2 ? 18U : 20U;
 }
 
 w::Store model(const char* variant,std::uint64_t cap=1048576) {
@@ -50,11 +50,13 @@ void content() {
                 return total;
             };
             const bool mix=d::View(variant)=="mixed";
-            const bool four=storage==2, affine=storage==3;
-            CHECK(count(2)==(four ? (mix ? 2U : 9U) : (affine && mix ? 2U : 0U)));
-            CHECK(count(3)==(affine ? (mix ? 2U : 9U) : 0U));
-            CHECK(count(8)==(storage==8 ? (mix ? 2U : 9U) : (mix ? 2U : 0U)));
-            CHECK(count(0)+count(2)+count(3)+count(8)==12);
+            const auto want=[&](unsigned code) {
+                if (!mix) return code==storage ? 9U : 0U;
+                if (code==8) return 2U;
+                return code<=storage && storage!=8 ? 2U : 0U;
+            };
+            for (auto type:{2U,3U,6U,8U}) CHECK(count(type)==want(type));
+            CHECK(count(0)+count(2)+count(3)+count(6)+count(8)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -136,6 +138,7 @@ int main(int argc,char** argv) {
     const auto mode=argc>=3 ? d::View(argv[2]) : d::View{};
     if (mode=="q4") storage=2;
     if (mode=="q41") storage=3;
+    if (mode=="q5") storage=6;
     const int skip=storage==8 ? 1 : 2;
     return test::run(argc-skip,argv+skip,4,group);
 }

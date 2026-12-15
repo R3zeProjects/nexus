@@ -2,6 +2,7 @@
 
 #include "titan/q4.hpp"
 #include "titan/q4_1.hpp"
+#include "titan/q5.hpp"
 #include "titan/q8.hpp"
 
 #include <type_traits>
@@ -11,6 +12,7 @@ using Block=q4::Block;
 inline constexpr Count values=q4::values;
 static_assert(std::is_same_v<Block,q8::Block> && values==q8::values);
 static_assert(std::is_same_v<Block,q4_1::Block> && values==q4_1::values);
+static_assert(std::is_same_v<Block,q5::Block> && values==q5::values);
 
 /// Compute admission only. Wire geometry for *other* GGUF types is not permission to execute.
 using Bytes=std::span<const std::byte>;
@@ -33,6 +35,10 @@ inline constexpr Layout formats[]{
     {3,q4_1::bytes,valid_nibbles,
      [](Bytes b,const Options& o,std::stop_token stop) noexcept {
          return q4_1::decode(b,o.nibbles,stop);
+     }},
+    {6,q5::bytes,valid_nibbles,
+     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+         return q5::decode(b,o.nibbles,stop);
      }},
     {8,q8::bytes,
      [](const Options& o) noexcept {
