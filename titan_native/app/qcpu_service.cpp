@@ -199,8 +199,6 @@ int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input i
         wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
         return 2;
     }
-    if (request->options.projection_workers==2 && !dual_cpu_affinity())
-        return reject(out,"projection_affinity");
     std::string frame;
     try {
         std::string prompt;
@@ -213,6 +211,11 @@ int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input i
             if (prompt.size()==titan::qwen2::v1::max_input) return reject(out,"input_limit");
             prompt.push_back(std::bit_cast<char>(static_cast<unsigned char>(c)));
         }
+        // Receive the bounded request before reporting affinity failure, so an
+        // installed client can verify the live image before sending the prompt.
+        // No model is opened until this check succeeds.
+        if (request->options.projection_workers==2 && !dual_cpu_affinity())
+            return reject(out,"projection_affinity");
         const View raw(prompt);
         const auto n=static_cast<std::size_t>(request->system_bytes.value_or(0));
         if (n>raw.size()) return reject(out,"invalid_system");

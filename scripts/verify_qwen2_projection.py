@@ -5,12 +5,15 @@ import hashlib
 import json
 import os
 import runpy
+import select
+import subprocess
 import sys
 import tempfile
 from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
+from unittest.mock import patch
 
 from nexus_simple import qwen2_cpu
 from nexus_simple.qwen2_cpu import Qwen2CPU
@@ -62,7 +65,20 @@ def main():
         old = replace(current, worker=args.baseline_worker, sha256=BASELINE)
         try:
             os.sched_setaffinity(0, {min(pair)})
-            refuse(pair_worker, "projection_affinity")
+            exchange = qwen2_cpu._exchange
+
+            def delayed_exchange(child, *args):
+                # If a refusal arrives before the parent sends stdin, wait
+                # for the premature exit and let the real transport diagnose it.
+                if select.select((child.stdout,), (), (), 0.1)[0]:
+                    try:
+                        child.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+                return exchange(child, *args)
+
+            with patch.object(qwen2_cpu, "_exchange", delayed_exchange):
+                refuse(pair_worker, "projection_affinity")
             assert current.chat("abc", max_tokens=2).output == "AA"
             os.sched_setaffinity(0, pair)
             serial = current.chat("abc<|im_end|>Ж", system="Guide", max_tokens=2)

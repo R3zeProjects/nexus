@@ -125,6 +125,9 @@ def parallel(exe, path):
     try:
         os.sched_setaffinity(0, {min(cpus)})
         ask(exe, [*base, *flag], b"abc", 6, "projection_affinity")
+        # A regular bounded prompt must still fail before opening the model.
+        missing = path.with_suffix(".missing")
+        ask(exe, [MODE, missing, "--steps", "2", *flag], b"abc", 6, "projection_affinity")
         serial = ask(exe, base, b"abc")
         require(ask(exe, [*base, "--projection-workers", "1"], b"abc") == serial, "one worker unchanged")
         for value in ("0", "3", "02", "-1"):
