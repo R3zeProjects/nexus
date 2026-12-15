@@ -1,12 +1,19 @@
-# Nexus AI · Titan (`0.8.33`)
+# Nexus AI · Titan (`0.8.34`)
 
-> **Working branch, not a full release.** F04 S04.1 keeps an active SQLite
+> **Working branch, not a full release.** F04 S05 adds an opt-in hot
+> view of exact quotes from the cold archive. The bounded index persists
+> priorities and hits, not a second copy of the source text. A stale
+> version cannot become a hit. Admission still requires a current decision.
+> This does not switch the default memory path or prove a speedup.
+> [Hot view API and checks](docs/TITAN-F04-HOT.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S04.1 keeps an active SQLite
 > writer's lock intact when another local handle reads the cold archive.
 > Verified on Linux with two processes. The on-disk format and the public
 > API are unchanged. This check does not cover Windows or the full suite.
 > [Archive regression](tests/test_f04_archive_lock.py).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S20 adds Q3_K matrix weights
 > to the independent Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_MATRICES**:
@@ -240,7 +247,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.33-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.34-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
