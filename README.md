@@ -271,6 +271,11 @@
 > owners and positions. Replay requires the complete ordered originals and a separately held
 > seal. This does not change `ingest_document`, migrate a database, or grant access.
 >
+> F05 S03 adds [opt-in BM25 sentence retrieval](docs/TITAN-F05-BM25.ru.md).
+> Pass `ComponentFactories(evidence=nexus_f05.BM25Evidence)` to a memory host
+> or use `nexus_f05.BM25Index` directly. Exact ties keep insertion order;
+> deleted sources are hidden before top-k. The default index is unchanged.
+>
 > F05 S02 adds `nexus_f05.lexical.LexicalAnalyzer`
 > for sentence offsets, terms and frequencies. Choose `backend="fallback"` for no extra
 > dependencies or `backend="snowball"` with NLTK. Check the profile before reusing prepared

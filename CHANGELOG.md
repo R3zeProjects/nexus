@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased · Titan
+
+- [F05 S03](docs/TITAN-F05-BM25.ru.md): opt-in `nexus_f05.BM25Index`, immutable
+  `BM25Hit` and `BM25Evidence` factory. Stable or legacy scoring order, source
+  deletion and compaction. No change to the default host or the package version.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)
