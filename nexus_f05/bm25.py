@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from array import array
+from collections import Counter
 from dataclasses import dataclass
+from threading import Lock
+
+from .lexical import LexicalAnalyzer, LexicalLimit, LexicalProfile, _text, sentence_ranges
+from .rank import CapacityError, _integer
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,3 +20,97 @@ class BM25Hit:
     end: int
     text: str
     score: float = 0.0
+
+
+class BM25Index:
+    """One bounded, in-memory S02 generation; supply authorised documents only."""
+
+    def __init__(
+        self,
+        analyzer: LexicalAnalyzer,
+        *,
+        max_bytes: int = 32 * 1024 * 1024,
+        max_sentences: int = 100_000,
+    ) -> None:
+        if type(analyzer) is not LexicalAnalyzer:
+            raise TypeError("expected an S02 lexical analyzer")
+        self._analyzer = analyzer
+        self._max_bytes = _integer(max_bytes)
+        self._max_sentences = _integer(max_sentences)
+        self._lock = Lock()
+        self._sources: dict[str, tuple[range, int]] = {}
+        self._docs: list[BM25Hit] = []
+        self._used = self._total = 0
+        # Keep room for expansion during Unicode normalisation.
+        narrow = max(max_bytes * 32, max_sentences) < 2**32 and array("I").itemsize == 4
+        self._width = "I" if narrow else "Q"
+        self._lengths = array(self._width)
+        self._postings: dict[str, array] = {}
+
+    @property
+    def profile(self) -> LexicalProfile:
+        """Profile shared by indexing and querying for this generation."""
+        return self._analyzer.profile
+
+    @property
+    def used(self) -> int:
+        """Charged original UTF-8 bytes, not a resident memory estimate."""
+        with self._lock:
+            return self._used
+
+    @property
+    def docs(self) -> tuple[BM25Hit, ...]:
+        """Immutable snapshot in insertion order, for the host's forget operation."""
+        with self._lock:
+            return tuple(self._docs)
+
+    def add(self, source: str, text: str) -> int:
+        """Index all sentences atomically, retaining exact source offsets."""
+        _text(source)
+        _text(text)
+        with self._lock:
+            if not source or source in self._sources:
+                raise ValueError("a unique, nonempty source is required")
+            remaining = self._max_bytes - self._used
+            if len(source) + len(text) > remaining:
+                raise CapacityError("evidence budget")
+            charge = len(source.encode()) + len(text.encode())
+            if charge > remaining:
+                raise CapacityError("UTF-8 evidence budget")
+            base = len(self._docs)
+            try:
+                spans = sentence_ranges(text, available_sentences=self._max_sentences - base)
+            except LexicalLimit as exc:
+                raise CapacityError("evidence sentence budget") from exc
+
+            # Stream one sentence at a time instead of retaining a second unpacked index.
+            checkpoints: dict[str, int] = {}
+            total = self._total
+            used = self._used + charge
+            try:
+                for i, (start, end) in enumerate(spans, base):
+                    body = text[start:end]
+                    words = self._analyzer.tokens(body)
+                    self._docs.append(BM25Hit(source, start, end, body))
+                    self._lengths.append(len(words))
+                    total += len(words)
+                    for term, tf in Counter(words).items():
+                        rows = self._postings.get(term)
+                        if rows is None:
+                            checkpoints[term] = 0
+                            rows = self._postings[term] = array(self._width)
+                        else:
+                            checkpoints.setdefault(term, len(rows))
+                        rows.extend((i, tf))
+                self._sources[source] = range(base, len(self._docs)), charge
+            except BaseException:
+                del self._docs[base:]
+                del self._lengths[base:]
+                for term, length in checkpoints.items():
+                    if length:
+                        del self._postings[term][length:]
+                    else:
+                        self._postings.pop(term, None)
+                raise
+            self._total, self._used = total, used
+            return len(spans)
