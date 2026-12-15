@@ -594,6 +594,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::ple::v1::project(",
         "titan::ple::v1::gate_once(",
         "titan::ple::v1::gate(",
+        "titan::ple::v1::conv_once(",
+        "titan::ple::v1::convolve(",
         "titan::ple::v1::Index::bind(",
         "titan::ple::v1::Index::rows(",
         "titan::catalog::v1::scan(",
@@ -721,6 +723,8 @@ def executions(root, xml):
             "arithmetic",
             "gate",
             "gate_errors",
+            "conv",
+            "conv_errors",
         )
     }
     names |= {f"S1.G{n:02}" for n in range(1, 16)}

@@ -49,3 +49,66 @@
 [direct]: https://github.com/R3zeProjects/nexus/blob/ca8ba5dcb3c320b23a0d600673d9ead735b5af7b/nexus_llama/ggml/src/ggml-cpu/ops.cpp#L7957-L7998
 [silu]: https://github.com/R3zeProjects/nexus/blob/ca8ba5dcb3c320b23a0d600673d9ead735b5af7b/nexus_llama/ggml/src/ggml-cpu/vec.h#L1090-L1092
 [tail]: https://github.com/R3zeProjects/nexus/blob/ca8ba5dcb3c320b23a0d600673d9ead735b5af7b/nexus_llama/src/llama-graph.cpp#L4340-L4366
+
+## CLI · вход и следующий шаг
+
+```sh
+"$BIN" --qwen4-ple-conv "$MODEL" --input-f32le zero-history --bits < normalized.f32le
+"$BIN" --qwen4-ple-conv "$MODEL" --input-f32le history --bits < position.f32le
+```
+
+Первая форма принимает из stdin ровно 32 768 байт normalized и явно начинает
+с нулевой истории. Вторая принимает ровно 327 680 байт: 294 912 байт истории
+(девять векторов от старого к новому), затем 32 768 байт normalized текущей
+позиции. В обоих случаях это массив float32 little-endian до EOF, без
+заголовков, LF и выравнивания. Параметр `--input-f32le` обязателен,
+переключения режима при ошибке нет. Нужен полноценный GGUF, не префикс.
+Читается только полезная нагрузка указанного тензора свёртки.
+
+При успехе — один JSON-кадр `titan-qwen4-ple-conv/1`: `generation=false`,
+`backend=cpu`, `arithmetic=direct-f32`, `activation=silu`, фактический
+режим входа, размеры, квоты и счётчики. Только по флагу `--bits` туда
+добавляются `activated_u32` и `history_u32`. Это биты float32 в виде
+unsigned целых, не значения активаций как целых чисел.
+
+Для передачи `normalized_u32` от GATE и `history_u32` из предыдущего кадра
+подойдёт стандартный модуль Python `struct`:
+`struct.pack("<8192I", *gate["normalized_u32"])` и
+`struct.pack("<73728I", *conv["history_u32"])` соответственно. В режиме
+`history` соедините байты истории и текущего normalized **в этом порядке**.
+Не используйте готовый `activated_u32` как историю. Результат может нести
+данные модели и последовательности; не публикуйте его без разрешения.
+
+`--window-bytes`: 16…67 108 864, по умолчанию 1 048 576.
+`--weight-bytes`: положительный uint64, минимум для команды и значение
+по умолчанию 131 072. Неверный синтаксис: код 2 и `invalid_arguments`;
+неверные данные: код 6 и причина, без векторов. Тесты процесса
+`PLE.process.conv` и `PLE.process.conv_errors` включают GATE → CONV
+и восстановление после ошибки.
+
+## Сверка на синтетике
+
+```sh
+WORK="$(mktemp -d)"
+git archive ca8ba5dcb3c320b23a0d600673d9ead735b5af7b nexus_llama/ggml | tar -C "$WORK" -xf -
+python3 -IB titan_native/tests/ple/compare_conv_074.py \
+    --ggml-source "$WORK/nexus_llama/ggml" --worker "$BIN" --sha256 "$BIN_SHA256"
+```
+
+Linux x86-64, GCC, заранее известный SHA-256 worker. Из проверенных
+файлов 0.7.4 компилируются `ggml_compute_forward_conv_2d_dw_whcn` и
+`ggml_silu_f32` с отключёнными fast-math и FMA. Собственный стенд
+только меняет раскладку входов и возвращает хвост состояния; само
+приложение 0.7.4, im2col/mul_mat и SIMD SiLU не запускаются.
+
+Две синтетические последовательности по 13 позиций, одна с нулевой,
+другая с заданной историей. Эталон одним блоком и частями (1, 2, 1, 4,
+5 позиций) совпал. Замена последней позиции не изменила предыдущие
+выходы. В каждом окне Store 63 и 1 048 576 байт совпали побитово
+212 992/212 992 активаций и 1 916 928/1 916 928 выходных слов состояния
+(повторяющиеся хвосты, не независимые примеры). Окна не удваивают
+выборку. Независимая формула проверена с относительным допуском 1e-6 и
+абсолютным 1e-7; нагрузка различает FP32- и FP64-накопление.
+
+Обученные веса, полный граф, генерация и качество ответа, время,
+RSS, VRAM, физический I/O и превосходство над другими движками — NOT RUN.

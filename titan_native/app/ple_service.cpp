@@ -1,5 +1,6 @@
 #include "titan/ple_service.hpp"
 #include "titan/ple_gate.hpp"
+#include "titan/ple_conv.hpp"
 #include "nexus_next/model_source.hpp"
 #include "nexus_next/wire.hpp"
 
@@ -101,6 +102,39 @@ std::optional<ReadRequest> parse_read(int argc,char** argv,Mode mode) noexcept {
     if (!token || (mode==Mode::gate && !hidden)) return {};
     if (!r.window) r.window=projection?weights::v1::default_bytes:96;
     if (!r.weight) r.weight=mode==Mode::gate?gate_bytes:projection_bytes;
+    return r;
+}
+
+enum class ConvInput { start,resume };
+struct ConvRequest final {
+    std::optional<ConvInput> input;
+    Count window{},weight{};
+    bool bits{};
+};
+std::optional<ConvRequest> parse_conv(int argc,char** argv) noexcept {
+    if (argc<5 || argc>10 || View(argv[2]).empty()) return {};
+    ConvRequest r;
+    for (int i=3;i<argc;++i) {
+        const View key(argv[i]);
+        if (key=="--bits" && !r.bits) {
+            r.bits=true;
+            continue;
+        }
+        if (++i==argc) return {};
+        const View value(argv[i]);
+        if (key=="--input-f32le" && !r.input) {
+            if (value=="zero-history") r.input=ConvInput::start;
+            else if (value=="history") r.input=ConvInput::resume;
+            else return {};
+        } else if (key=="--window-bytes" && !r.window) {
+            if (!decimal(value,r.window) || !r.window || r.window>weights::v1::max_bytes) return {};
+        } else if (key=="--weight-bytes" && !r.weight) {
+            if (!decimal(value,r.weight) || !r.weight) return {};
+        } else return {};
+    }
+    if (!r.input) return {};
+    if (!r.window) r.window=weights::v1::default_bytes;
+    if (!r.weight) r.weight=conv_weight_bytes;
     return r;
 }
 
@@ -282,5 +316,61 @@ int project_once(std::streambuf& out,int argc,char** argv) {
 }
 int gate_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
     return evaluate_once<Mode::gate>(out,argc,argv,in);
+}
+int conv_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+    const auto r=parse_conv(argc,argv);
+    if (!r) {
+        nx::wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
+        return 2;
+    }
+    try {
+        namespace wt=titan::weights::v1;
+        auto store=wt::Store::open(argv[2],{r->window,1});
+        if (!store) return reject(out,wt::reason(store.error()));
+        const bool start=r->input==ConvInput::start;
+        const auto result=[&]() -> ConvResult {
+            numeric::v1::Vector input(conv_state_values+conv_channels);
+            const auto buffer=std::span(input);
+            const auto to_read=start ? buffer.last(conv_channels):buffer;
+            const auto bytes=std::as_writable_bytes(to_read);
+            if (!in || std::fread(bytes.data(),1,bytes.size(),in)!=bytes.size() ||
+                std::fgetc(in)!=EOF || std::ferror(in)) return std::unexpected("invalid_ple_conv_input");
+            if constexpr (std::endian::native==std::endian::big)
+                for (auto& f:to_read) f=std::bit_cast<float>(std::byteswap(std::bit_cast<Id>(f)));
+            return convolve(*store,buffer.last(conv_channels),buffer.first(conv_state_values),r->weight);
+        }();
+        if (!result) return reject(out,result.error());
+        const auto stats=store->stats();
+        if (stats.live || stats.slots || !stats.peak || stats.peak>r->window ||
+            result->payload_bytes!=conv_weight_bytes || result->history.size()!=conv_state_values ||
+            result->activated.size()!=conv_channels) return reject(out,"internal_error");
+        std::string frame{R"({"event":"result","protocol":"titan-qwen4-ple-conv/1","generation":false,)"};
+        frame.append(R"("backend":"cpu","arithmetic":"direct-f32","activation":"silu",)");
+        frame.append(R"("history_order":"oldest_first","input_f32le":")").append(start?"zero-history":"history");
+        frame.push_back('"');
+        number(frame,"streams",conv_streams);
+        number(frame,"width",conv_width);
+        number(frame,"taps",conv_taps);
+        number(frame,"dilation",conv_dilation);
+        number(frame,"history_positions",conv_steps);
+        number(frame,"weight_bytes",r->weight);
+        number(frame,"window_bytes",r->window);
+        number(frame,"windows",result->windows);
+        number(frame,"payload_bytes",result->payload_bytes);
+        number(frame,"peak_payload_bytes",stats.peak);
+        number(frame,"live_payload_bytes",stats.live);
+        if (r->bits) {
+            words(frame,"activated_u32",result->activated);
+            words(frame,"history_u32",result->history);
+        }
+        frame.push_back('}');
+        if (frame.size()>=nx::wire::max_line) return reject(out,"internal_error");
+        if (const auto ok=store->verify();!ok) return reject(out,wt::reason(ok.error()));
+        store->reset();
+        nx::wire::publish(out,frame);
+        return 0;
+    } catch (const std::bad_alloc&) {
+        return reject(out,"allocation_failed");
+    }
 }
 } // namespace titan::ple::v1

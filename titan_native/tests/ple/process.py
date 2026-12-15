@@ -14,6 +14,11 @@ PROJECT = "--qwen4-ple-project"
 GATE = "--qwen4-ple-gate"
 PROJECTION_BYTES = 14_419_456
 GATE_BYTES = PROJECTION_BYTES + 3 * 8192 * 4
+CONV = "--qwen4-ple-conv"
+CONV_CHANNELS = 8192
+CONV_POSITION_BYTES = CONV_CHANNELS * 4
+CONV_STATE_BYTES = 9 * CONV_POSITION_BYTES
+CONV_WEIGHT_BYTES = CONV_CHANNELS * 4 * 4
 MULTIPLIERS = (2**64 - 17, 211, 37)
 
 
@@ -22,7 +27,7 @@ def require(ok, label):
         raise AssertionError(label)
 
 
-def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False, gate=False):
+def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False, gate=False, convolution=False):
     def raw(fmt, *data):
         return struct.pack("<" + fmt, *data)
 
@@ -54,9 +59,10 @@ def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False, gate=False):
         array(b"qwen4exp.ple.head_vocab_sizes", sizes),
     ]
     table = label(b"per_layer_token_embd.weight") + raw("IQQIQ", 2, 128, 208, 7, 0)
-    if projection:
+    if projection or convolution:
         keys.append(entry(b"qwen4exp.embedding_length", 4, raw("I", 2048)))
         keys.append(entry(b"qwen4exp.hyper_connection.count", 4, raw("I", 4)))
+    if projection:
         table += label(b"blk.1.ple_key.weight") + raw("IQQIQ", 2, 2048, 8192, 13, 208 * 96)
         table += label(b"blk.1.ple_value.weight") + raw("IQQIQ", 2, 2048, 2048, 13, 208 * 96 + 8192 * 1408)
     if gate:
@@ -65,6 +71,11 @@ def fixture(*, pre=b"qwen4", sizes=(13,) * 16, projection=False, gate=False):
             table += label(b"blk.1.ple_norm_" + role + b".weight")
             table += raw("IQIQ", 1, 8192, 0, 208 * 96 + 10240 * 1408 + i * 32768)
     count = 6 if gate else 3 if projection else 1
+    if convolution:
+        keys.append(entry(b"qwen4exp.ple.conv_kernel", 4, raw("I", 4)))
+        offset = 208 * 96 + (10240 * 1408 if projection else 0) + (3 * 32768 if gate else 0)
+        table += label(b"blk.1.ple_conv1d.weight") + raw("IQQIQ", 2, 4, 8192, 0, offset)
+        count += 1
     prefix = b"GGUF" + raw("IQQ", 3, count, len(keys)) + b"".join(keys) + table
     return prefix + bytes(-len(prefix) % 32), 208 * 96
 
@@ -318,8 +329,8 @@ def q5k_pattern(seed):
     return bytes(packed), original
 
 
-def projection_data(*, gate=False):
-    prefix, size = fixture(projection=True, gate=gate)
+def projection_data(*, gate=False, convolution=False):
+    prefix, size = fixture(projection=True, gate=gate, convolution=convolution)
     table, decoded = payload()
     patterns = [q5k_pattern(i) for i in range(29)]
     order = [(i * 37 + i // 31 + (7 if i >= 8192 else 0)) % len(patterns) for i in range(10240)]
@@ -597,6 +608,184 @@ def gate_errors(exe, model):
     gate_frame(exe, model, (3,), hidden, arithmetic="scalar074")
 
 
+def convolution_fixture(*, full=False):
+    """F32 tap codes in file order. Keep the unpacked coefficients independently."""
+    weights = [
+        1.0 if c % 31 == 0 else (((k * 17 + c * 3 + c // 71) % 29) - 14) / 8
+        for c in range(CONV_CHANNELS)
+        for k in range(4)
+    ]
+    packed = struct.pack("<32768f", *weights)
+    if full:
+        header, table, _, matrices, _, _ = projection_data(gate=True, convolution=True)
+        return header + table + matrices + norm_data() + packed, weights
+    header, size = fixture(convolution=True)
+    # Invalid Q5_1 content would fail on a gather; the isolated convolution never reads it.
+    return header + bytes([255]) * size + packed, weights
+
+
+def conv_position(seed):
+    x = [(((seed + 1) * (c % 71 + 1) + c // 17) % 193 - 96) / 32 for c in range(CONV_CHANNELS)]
+    x[0] = 1.0
+    x[2048] = -0.0
+    return struct.pack("<8192f", *x)
+
+
+def conv_seed_history():
+    state = bytearray(b"".join(conv_position(j + 197) for j in range(9)))
+    for i, value in ((0, float(2**24)), (3, 1.0), (6, -float(2**24))):
+        struct.pack_into("<f", state, i * CONV_POSITION_BYTES, value)
+    return bytes(state)
+
+
+def conv_oracle(weights, normalized, history):
+    def f(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    rows = struct.unpack("<81920f", history + normalized)
+    outputs = []
+    for c in range(CONV_CHANNELS):
+        total = 0.0
+        for j, t in enumerate((0, 3, 6, 9)):
+            total = f(total + f(weights[c * 4 + j] * rows[t * CONV_CHANNELS + c]))
+        if total < -89:
+            outputs.append(-0.0)  # expf overflows positively for these finite scores
+        else:
+            try:
+                exponential = f(math.exp(-total))
+                outputs.append(f(total / f(1 + exponential)))
+            except OverflowError:
+                outputs.append(-0.0)
+    return outputs
+
+
+def conv_frame(exe, model, normalized, history=None, window=None, *, bits=False):
+    selector = "zero-history" if history is None else "history"
+    cmd = ["--input-f32le", selector]
+    if window is not None:
+        cmd.extend(["--window-bytes", str(window), "--weight-bytes", str(CONV_WEIGHT_BYTES)])
+    if bits:
+        cmd.insert(0, "--bits")
+    frame = invoke(exe, model, cmd, mode=CONV, stdin=normalized if history is None else history + normalized)
+    if bits:
+        activated = struct.pack("<8192I", *frame.pop("activated_u32"))
+        next_state = struct.pack("<73728I", *frame.pop("history_u32"))
+        require(
+            next_state
+            == ((history if history is not None else bytes(CONV_STATE_BYTES)) + normalized)[
+                -CONV_STATE_BYTES:
+            ],
+            "explicit tail",
+        )
+    limit = (1 << 20) if window is None else window
+    blocks = min(limit // 16, CONV_CHANNELS)
+    require(
+        frame
+        == {
+            "event": "result",
+            "protocol": "titan-qwen4-ple-conv/1",
+            "generation": False,
+            "backend": "cpu",
+            "input_f32le": selector,
+            "history_order": "oldest_first",
+            "streams": 4,
+            "width": 2048,
+            "taps": 4,
+            "dilation": 3,
+            "history_positions": 9,
+            "arithmetic": "direct-f32",
+            "activation": "silu",
+            "weight_bytes": CONV_WEIGHT_BYTES,
+            "window_bytes": limit,
+            "windows": (CONV_CHANNELS + blocks - 1) // blocks,
+            "payload_bytes": CONV_WEIGHT_BYTES,
+            "peak_payload_bytes": blocks * 16,
+            "live_payload_bytes": 0,
+        },
+        "conv frame",
+    )
+    return (activated, next_state) if bits else None
+
+
+def conv_values(outputs, weights, normalized, state):
+    expected = conv_oracle(weights, normalized, state)
+    require(
+        all(
+            math.isclose(x, y, rel_tol=1.0e-6, abs_tol=1.0e-7)
+            for x, y in zip(expected, struct.unpack("<8192f", outputs), strict=True)
+        ),
+        "conv independent formula",
+    )
+
+
+def conv(exe, model):
+    blob, weights = convolution_fixture()
+    model.write_bytes(blob)
+    current = conv_position(0)
+    state = conv_seed_history()
+    conv_frame(exe, model, current)
+    for history, window in ((None, 16), (state, 63), (state, 1 << 20)):
+        out, _ = conv_frame(exe, model, current, history, window, bits=True)
+        conv_values(out, weights, current, history if history is not None else bytes(CONV_STATE_BYTES))
+        if history is not None:
+            # 2**24 + 1 - 2**24 + 1 = 1 with F32 accumulation, not 2 as in F64.
+            require(0.73 < struct.unpack_from("<f", out)[0] < 0.74, "no double accumulation")
+    blob, weights = convolution_fixture(full=True)
+    model.write_bytes(blob)
+    before_conv = gate_frame(exe, model, (4, 2, 1), hidden_data(17), bits=True, arithmetic="scalar074")
+    normalized = before_conv[-CONV_POSITION_BYTES:]
+    out, _ = conv_frame(exe, model, normalized, bits=True)
+    conv_values(out, weights, normalized, bytes(CONV_STATE_BYTES))
+
+
+def conv_errors(exe, model):
+    blob, _ = convolution_fixture()
+    model.write_bytes(blob)
+    one = conv_position(0)
+    start = ["--input-f32le", "zero-history"]
+    resume = ["--input-f32le", "history"]
+
+    def reject(args, code, why, data=one):
+        invoke(exe, model, args, code, why, mode=CONV, stdin=data)
+
+    for args in (
+        [],
+        start[:-1],
+        [*start, *resume],
+        ["--input-f32le", "auto"],
+        [*start, "--arithmetic", "scalar074"],
+        [*start, "--bits", "--bits"],
+        [*start, "--history", "1,2"],
+        [*start, "--weight-bytes", "0"],
+        [*start, "--window-bytes", "67108865"],
+        [*start, "--prefix-file-bytes", "128"],
+    ):
+        reject(args, 2, "invalid_arguments")
+    for args, data in (
+        (start, b""),
+        (start, one[:-1]),
+        (start, one + bytes(1)),
+        (resume, one),
+        (resume, bytes(CONV_STATE_BYTES) + one[:-1]),
+        (resume, bytes(CONV_STATE_BYTES) + one + bytes(1)),
+    ):
+        reject(args, 6, "invalid_ple_conv_input", data)
+    reject(start, 6, "nonfinite_input", one[:-4] + struct.pack("<f", float("inf")))
+    state = bytearray(CONV_STATE_BYTES)
+    struct.pack_into("<f", state, CONV_POSITION_BYTES, float("nan"))
+    reject(resume, 6, "nonfinite_input", state + one)
+    reject([*start, "--weight-bytes", str(CONV_WEIGHT_BYTES - 1)], 6, "weight_limit")
+    reject([*start, "--window-bytes", "15"], 6, "window_too_small")
+    model.write_bytes(blob.replace(b"blk.1.ple_conv1d.weight", b"blk.1.ple_conv1d.bogus!"))
+    reject(start, 6, "invalid_ple_conv")
+    model.write_bytes(blob[:-1])
+    reject(start, 6, "truncated_gguf_weights")
+    model.write_bytes(blob[:-4] + struct.pack("<f", float("nan")))
+    reject([*start, "--bits"], 6, "nonfinite_weight")
+    model.write_bytes(blob)
+    conv_frame(exe, model, one, bytes(CONV_STATE_BYTES), bits=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
@@ -612,5 +801,7 @@ if __name__ == "__main__":
             "arithmetic": arithmetic,
             "gate": gate,
             "gate_errors": gate_errors,
+            "conv": conv,
+            "conv_errors": conv_errors,
         }[group](binary, Path(tmp) / "PRIVATE модель.gguf")
     print("PLE", group, "PASS")

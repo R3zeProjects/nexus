@@ -42,6 +42,8 @@ PUBLIC += [
         "arithmetic",
         "gate",
         "gate_errors",
+        "conv",
+        "conv_errors",
     )
 ]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
