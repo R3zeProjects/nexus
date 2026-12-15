@@ -1,4 +1,4 @@
-"""S12–S16: installed CLI, dense control, malformed matrices and a live cancellation."""
+"""S12–S17: installed CLI, dense control, malformed matrices and a live cancellation."""
 
 import fcntl
 import runpy
@@ -19,15 +19,19 @@ def behavior(exe, path, *, storage=8):
     path.write_bytes(fixture("dense", storage=storage))
     ref = ask(exe, path)
     check(ref["output"] == "AAA" and ref["token_ids"] == [260] * 3, ref)
-    check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == 5968, ref)
-    peak = 261 * {2: 18, 3: 20, 6: 22, 7: 24, 8: 34}[storage]
+    scratch = 5968 + (4 * 6 * (256 - 32) if storage == 12 else 0)
+    check(ref["kv_bytes"] == 1280 and ref["workspace_bound_bytes"] == scratch, ref)
     for kind in ("quant", "mixed"):
+        if storage == 12:
+            peak = 256 * 34 if kind == "mixed" else 261 * 32 * 4
+        else:
+            peak = 261 * {2: 18, 3: 20, 6: 22, 7: 24, 8: 34}[storage]
         path.write_bytes(fixture(kind, storage=storage))
         actual = ask(exe, path)
-        check(actual == dict(ref, workspace_bound_bytes=6096, peak_payload_bytes=peak), actual)
+        check(actual == dict(ref, workspace_bound_bytes=scratch + 128, peak_payload_bytes=peak), actual)
         flags = ["--decode-ids", path, "--ids", "1,259,91", "--steps", "3"]
         ids = ask(exe, path, prompt=b"", args=flags)
-        check(ids["ids"] == ref["token_ids"] and ids["workspace_bound_bytes"] == 6096, ids)
+        check(ids["ids"] == ref["token_ids"] and ids["workspace_bound_bytes"] == scratch + 128, ids)
         check(ids["live_payload_bytes"] == 0 and ids["peak_payload_bytes"] == peak, ids)
 
 
@@ -40,7 +44,7 @@ def rejection(exe, path, *, storage=8):
     ):
         path.write_bytes(fixture(case, storage=storage))
         check(ask(exe, path, code=6) == {"event": "error", "reason": reason}, case)
-    if storage in (3, 7):
+    if storage in (3, 7, 12):
         path.write_bytes(fixture("bad-offset", storage=storage))
         check(ask(exe, path, code=6) == {"event": "error", "reason": "nonfinite_weight"}, "bad-offset")
     path.write_bytes(fixture(storage=storage)[:-1])

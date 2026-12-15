@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S16 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S17 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "liv
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
+PUBLIC += [("decoder", "mha")]
 PUBLIC += [("completion", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("resident", item) for item in ("lifecycle", "opening", "grammar", "channel")]
 PUBLIC += [("stream", item) for item in ("stream", "pieces", "rejection", "active")]
@@ -41,7 +42,7 @@ PUBLIC += [("delta", item) for item in ("restore", "quotas", "rejection", "activ
 PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active")]
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
 PUBLIC += [
-    (kind, item) for kind in ("q4", "q41", "q5", "q51") for item in ("behavior", "rejection", "active")
+    (kind, item) for kind in ("q4", "q41", "q5", "q51", "q4k") for item in ("behavior", "rejection", "active")
 ]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
@@ -381,7 +382,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_NAMED_CHAT",
+        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_NAMED_CHAT",
     }
 
 
@@ -424,12 +425,13 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_MATRICES",
+        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
+        "q4_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q8_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "trained_weights": "NOT RUN BY THIS OFFLINE SUITE",
@@ -467,7 +469,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S16 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_MATRICES: synthetic fixture. All requested local gates passed."
+        "S17 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 

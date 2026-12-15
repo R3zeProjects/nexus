@@ -52,7 +52,10 @@ Shape profile(const Model& m) {
     ensure(a.model && a.model<=8192 && a.hidden && a.hidden<=32768 && a.vocab>=2 &&
            a.vocab<=262144 && a.layers && a.layers<=128 && a.context,E::invalid_metadata);
     const Count heads=integer(m,"llama.attention.head_count");
-    const Count groups=integer(m,"llama.attention.head_count_kv");
+    // An absent optional KV head count denotes MHA. Never infer a smaller
+    // head count from a tensor; inventory() validates every K/V shape.
+    constexpr View kv_heads="llama.attention.head_count_kv";
+    const Count groups=m.find(kv_heads) ? integer(m,kv_heads) : heads;
     ensure(heads && heads<=256 && groups && !(heads%groups) && !(a.model%heads),E::invalid_metadata);
     const Count depth=a.model/heads;
     ensure(!(depth%2) && depth==integer(m,"llama.rope.dimension_count"),E::invalid_metadata);
@@ -67,7 +70,8 @@ void require_tensor(const Model& m,View name,Count cols,Count rows=0) {
     const auto* t=m.tensor(name);
     ensure(t && t->rank==(rows?2U:1U) && t->extent[0]==cols && (!rows || t->extent[1]==rows),
            E::invalid_tensor);
-    const bool packed=rows && num::packed::find(t->code) && cols%num::packed::values==0;
+    const auto* format=num::packed::find(t->code);
+    const bool packed=rows && format && cols%format->columns()==0;
     ensure(t->code==0 || t->code==1 || t->code==30 || packed,E::unsupported_layout);
 }
 

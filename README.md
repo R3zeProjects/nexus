@@ -1,6 +1,15 @@
-# Nexus AI · Titan (`0.8.28`)
+# Nexus AI · Titan (`0.8.29`)
 
-> **Working branch, not a full release.** S16 adds Q5_1 matrix weights to the
+> **Working branch, not a full release.** S17 adds Q4_K matrix weights
+> to the standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_MATRICES**:
+> dense llama/SPM, rows divisible by 256 for Q4_K. Absent KV head count
+> means full MHA, with strict tensor shape checks. Inference tested on
+> six natural 768-wide projections of TinyStories 15M. This is not
+> general Q4_K_M support: other K-quants, e.g. Q6_K, are not admitted.
+> No implicit fallback or GPU. For rollback start S16 with supported
+> weights and an explicit KV head count. See [S17](titan_native/docs/S17-contract.ru.md).
+>
+> S16 adds Q5_1 matrix weights to the
 > standalone Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_MATRICES**:
 > dense llama/SPM, an explicitly installed worker, float activations and KV.
 > Q5_1 rows must be multiples of 32. Norms remain dense. Each block has
@@ -196,7 +205,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.28-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.29-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

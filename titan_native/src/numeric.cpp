@@ -88,7 +88,7 @@ Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) no
     const Count chunk=store.capacity()/size;
     if (!chunk) return reject(E::window_too_small);
     if (!k || !m || k>opts.limit || m>opts.limit) return reject(E::dimension_limit);
-    const Count per_unit=quant ? packed::values : 1U;
+    const Count per_unit=quant ? quant->columns() : 1U;
     // Check axis bounds before products. Keep logical columns separate from storage units.
     if ((req.multiply && k!=req.input.size()) || k%per_unit || (k/per_unit)*m*size!=tensor->bytes)
         return reject(E::invalid_shape);
@@ -104,7 +104,7 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
     if (!spec) return std::unexpected(spec.error());
     const auto [code,size,chunk,cols,rows]=*spec;
     const auto* quant=packed::find(code);
-    const Count units=quant ? cols/packed::values : cols;
+    const Count units=quant ? cols/quant->columns() : cols;
     const Count length=req.multiply ? rows*units : units;
     const Count base=req.row*units;
     try {
@@ -137,10 +137,13 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
             for (Count i=0;i<n;++i) {
                 if (!(i%1024) && stop.stop_requested()) return reject(E::cancelled);
                 if (quant) {
-                    const auto block=quant->unpack(payload.subspan(i*size,size),opts,stop);
-                    if (!block) return std::unexpected(block.error());
-                    for (float value:*block)
-                        if (const auto r=consume(value); !r) return std::unexpected(r.error());
+                    const auto unit=payload.subspan(i*size,size);
+                    for (Count part=0;part<quant->segments;++part) {
+                        const auto block=quant->unpack(unit,part,opts,stop);
+                        if (!block) return std::unexpected(block.error());
+                        for (float value:*block)
+                            if (const auto r=consume(value); !r) return std::unexpected(r.error());
+                    }
                 } else {
                     const auto value=scalar(code,payload.data()+i*size);
                     if (!value) return std::unexpected(value.error());

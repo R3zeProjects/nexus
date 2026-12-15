@@ -2,6 +2,7 @@
 
 #include "titan/q4.hpp"
 #include "titan/q4_1.hpp"
+#include "titan/q4_k.hpp"
 #include "titan/q5.hpp"
 #include "titan/q5_1.hpp"
 #include "titan/q8.hpp"
@@ -10,7 +11,8 @@
 
 namespace titan::numeric::v1::packed {
 using Block=q4::Block;
-inline constexpr Count values=q4::values;
+inline constexpr Count values=q4::values; // logical values in one scratch block
+static_assert(std::is_same_v<Block,q4_k::Block> && values*q4_k::segments==q4_k::values);
 static_assert(std::is_same_v<Block,q8::Block> && values==q8::values);
 static_assert(std::is_same_v<Block,q4_1::Block> && values==q4_1::values);
 static_assert(std::is_same_v<Block,q5::Block> && values==q5::values);
@@ -20,9 +22,10 @@ static_assert(std::is_same_v<Block,q5_1::Block> && values==q5_1::values);
 using Bytes=std::span<const std::byte>;
 struct Layout final {
     Word code;
-    Count bytes;
+    Count bytes,segments;
+    [[nodiscard]] constexpr Count columns() const noexcept { return segments*values; }
     bool (*valid)(const Options&) noexcept;
-    Result<Block> (*unpack)(Bytes,const Options&,std::stop_token) noexcept;
+    Result<Block> (*unpack)(Bytes,Count,const Options&,std::stop_token) noexcept;
 };
 
 [[nodiscard]] constexpr bool valid_nibbles(const Options& o) noexcept {
@@ -30,28 +33,32 @@ struct Layout final {
 }
 
 inline constexpr Layout formats[]{
-    {2,q4::bytes,valid_nibbles,
-     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+    {2,q4::bytes,1,valid_nibbles,
+     [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q4::decode(b,o.nibbles,stop);
      }},
-    {3,q4_1::bytes,valid_nibbles,
-     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+    {3,q4_1::bytes,1,valid_nibbles,
+     [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q4_1::decode(b,o.nibbles,stop);
      }},
-    {6,q5::bytes,valid_nibbles,
-     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+    {6,q5::bytes,1,valid_nibbles,
+     [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q5::decode(b,o.nibbles,stop);
      }},
-    {7,q5_1::bytes,valid_nibbles,
-     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+    {7,q5_1::bytes,1,valid_nibbles,
+     [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q5_1::decode(b,o.nibbles,stop);
      }},
-    {8,q8::bytes,
+    {8,q8::bytes,1,
      [](const Options& o) noexcept {
          return o.blocks==q8::Method::signed_bits || o.blocks==q8::Method::arithmetic;
      },
-     [](Bytes b,const Options& o,std::stop_token stop) noexcept {
+     [](Bytes b,Count,const Options& o,std::stop_token stop) noexcept {
          return q8::decode(b,o.blocks,stop);
+     }},
+    {12,q4_k::bytes,q4_k::segments,valid_nibbles,
+     [](Bytes b,Count segment,const Options& o,std::stop_token stop) noexcept {
+         return q4_k::decode(b,segment,o.nibbles,stop);
      }},
 };
 [[nodiscard]] constexpr const Layout* find(Word code) noexcept {

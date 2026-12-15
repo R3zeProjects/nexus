@@ -1,4 +1,4 @@
-"""S12–S16: generated exact controls, independent of any external model."""
+"""S12–S17: generated exact controls, independent of any external model."""
 
 import runpy
 import struct
@@ -17,17 +17,23 @@ def string(name):
 
 
 def fixture(kind="quant", *, storage=8):
-    if storage not in (2, 3, 6, 7, 8):
+    if storage not in (2, 3, 6, 7, 8, 12):
         raise ValueError("unsupported fixture kind")
     # Reuse the S4 byte vocabulary and S11 literal chat name, not their tensor data.
     source = vocabulary(context=256)
     marker = string("token_embd.weight")
     assert source.count(marker) == 1
     index = source[: source.index(marker)]
+    # S17 exercises a truly 256-wide projection and the other eight matrix routes.
+    # The invalid norm variant uses a full 256-element vector (not a short packet).
+    width = 256 if storage == 12 and kind == "norm" else 32
+    hidden = 256 if storage == 12 else 32
     for key in ("embedding_length", "rope.dimension_count", "feed_forward_length"):
         old = string("llama." + key) + struct.pack("<II", 4, 2)
         assert index.count(old) == 1
-        index = index.replace(old, old[:-4] + struct.pack("<I", 32))
+        index = index.replace(
+            old, old[:-4] + struct.pack("<I", hidden if key == "feed_forward_length" else width)
+        )
     weights = bytearray()
     for name in (
         "token_embd",
@@ -43,7 +49,12 @@ def fixture(kind="quant", *, storage=8):
         "blk.0.ffn_up",
         "blk.0.ffn_down",
     ):
-        rows = 261 if name in ("token_embd", "output") else 1 if name.endswith("norm") else 32
+        columns = hidden if name == "blk.0.ffn_down" else width
+        rows = hidden if name in ("blk.0.ffn_up", "blk.0.ffn_gate") else width
+        if name in ("token_embd", "output"):
+            rows = 261
+        if name.endswith("norm"):
+            rows = 1
         if kind == "shape" and name == "blk.0.ffn_down":
             rows = 31
         code = storage if rows != 1 and kind != "dense" else 0
@@ -55,25 +66,50 @@ def fixture(kind="quant", *, storage=8):
                 code = 3
             if storage == 7 and name == "blk.0.ffn_down":
                 code = 6
+        if storage == 12:
+            code = 12 if name == "blk.0.ffn_down" and kind != "dense" else 0
+            if kind == "mixed" and name != "blk.0.ffn_down":
+                code = {
+                    "token_embd": 7,
+                    "output": 6,
+                    "blk.0.attn_q": 3,
+                    "blk.0.attn_k": 8,
+                    "blk.0.attn_v": 2,
+                    "blk.0.attn_output": 3,
+                    "blk.0.ffn_gate": 2,
+                    "blk.0.ffn_up": 8,
+                }.get(name, 0)
         if kind == "norm" and name == "output_norm":
             code = storage
         if kind == "other" and name == "blk.0.attn_k":
             code = 9 if storage == 8 else 20
         weights += b"\0" * (-len(weights) % 32)
-        shape = struct.pack("<IQ", 1, 32) if rows == 1 else struct.pack("<IQQ", 2, 32, rows)
+        shape = struct.pack("<IQ", 1, columns) if rows == 1 else struct.pack("<IQQ", 2, columns, rows)
         index += string(name + ".weight") + shape + struct.pack("<IQ", code, len(weights))
         for row in range(rows):
             scale = 1.0 if rows == 1 else 0.25
-            codes = [1] * 32 if rows == 1 else [0] * 32
+            codes = [1 if rows == 1 else 0] * columns
             if name == "token_embd":
                 codes[0] = 4
             elif name == "output":
                 codes[0] = 4 if row == 260 else -1
-                if kind == "bad" and row == 260:
+                if kind == "bad" and row == 260 and storage != 12:
                     scale = float("inf")
-            elif rows == 32:
-                codes[row] = 1
-            if code == 2:
+            elif rows == 32 or (storage == 12 and rows != 1):
+                codes[row % columns] = 1
+                if columns == 256 and rows == 32:
+                    codes[row + 224] = 2
+            if code == 12:
+                # All eight scale/min codes equal one. Include both halves of each pair.
+                step = float("inf") if kind == "bad" and row == 31 else scale
+                minimum = float("nan") if kind == "bad-offset" and row == 31 else scale
+                pairs = bytes(
+                    codes[g + i] + 1 + 16 * (codes[g + i + 32] + 1)
+                    for g in range(0, 256, 64)
+                    for i in range(32)
+                )
+                weights += struct.pack("<ee", step, minimum) + bytes([1] * 8 + [17] * 4) + pairs
+            elif code == 2:
                 # The two halves occupy the low and high nibbles; every value is exact.
                 pairs = bytes(codes[j] + 8 + 16 * (codes[j + 16] + 8) for j in range(16))
                 weights += struct.pack("<e", scale) + pairs
@@ -103,15 +139,17 @@ def fixture(kind="quant", *, storage=8):
             elif code == 8:
                 weights += struct.pack("<e32b", scale, *codes)
             else:
-                weights += struct.pack("<32f", *(scale * value for value in codes))
+                weights += struct.pack(f"<{columns}f", *(scale * value for value in codes))
     return index + bytes(-len(index) % 32) + weights
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        layout = {"q4": 2, "q41": 3, "q5": 6, "q51": 7}.get(sys.argv[2] if len(sys.argv) > 2 else "", 8)
+        layout = {"q4": 2, "q41": 3, "q5": 6, "q51": 7, "q4k": 12}.get(
+            sys.argv[2] if len(sys.argv) > 2 else "", 8
+        )
         for variant in ("dense", "quant", "mixed", "norm", "other", "shape", "bad"):
             (Path(folder) / (variant + ".gguf")).write_bytes(fixture(variant, storage=layout))
-        if layout in (3, 7):
+        if layout in (3, 7, 12):
             (Path(folder) / "bad-offset.gguf").write_bytes(fixture("bad-offset", storage=layout))
         subprocess.run([sys.argv[1], folder, *sys.argv[2:]], check=True, timeout=90)

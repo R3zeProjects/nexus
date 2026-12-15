@@ -16,7 +16,7 @@ def require(test, message):
         raise AssertionError(message)
 
 
-def fixture(*, tied=False, wrong_shape=False):
+def fixture(*, tied=False, wrong_shape=False, groups=1, k=2, v=2):
     def pack(fmt, *args):
         return struct.pack("<" + fmt, *args)
 
@@ -33,11 +33,12 @@ def fixture(*, tied=False, wrong_shape=False):
         ("embedding_length", 4),
         ("block_count", 1),
         ("attention.head_count", 2),
-        ("attention.head_count_kv", 1),
+        ("attention.head_count_kv", groups),
         ("rope.dimension_count", 2),
         ("feed_forward_length", 8),
     ):
-        meta += integer(key, n)
+        if n is not None:
+            meta += integer(key, n)
     meta += string("llama.attention.layer_norm_rms_epsilon") + pack("If", 6, 1.0e-5)
     meta += string("tokenizer.ggml.tokens") + pack("IIQ", 9, 8, 5) + b"".join(string(c) for c in "abcde")
     tensors = [
@@ -46,15 +47,15 @@ def fixture(*, tied=False, wrong_shape=False):
         ("output", 4, 5),
         ("blk.0.attn_norm", 4, 1),
         ("blk.0.attn_q", 4, 4),
-        ("blk.0.attn_k", 4, 3 if wrong_shape else 2),
-        ("blk.0.attn_v", 4, 2),
+        ("blk.0.attn_k", 4, 3 if wrong_shape else k),
+        ("blk.0.attn_v", 4, v),
         ("blk.0.attn_output", 4, 4),
         ("blk.0.ffn_norm", 4, 1),
         ("blk.0.ffn_gate", 4, 8),
         ("blk.0.ffn_up", 4, 8),
         ("blk.0.ffn_down", 8, 4),
     ]
-    index = b"GGUF" + pack("IQQ", 3, len(tensors), 10) + meta
+    index = b"GGUF" + pack("IQQ", 3, len(tensors), 9 if groups is None else 10) + meta
     data = b""
     for i, (name, x, y) in enumerate(tensors):
         data += b"\0" * (-len(data) % 32)
@@ -108,6 +109,32 @@ def content(exe, path):
     require(ask(exe, flags(path, "4,4", "6"))["ids"] == [4] * 6, "limit")
     path.write_bytes(fixture(tied=True))
     require(ask(exe, flags(path, "2,2", "3"))["ids"] == [0, 0, 0], "EOS or tie")
+
+
+def mha(exe, path):
+    """S17.P01: missing KV count means full MHA, never guessed GQA."""
+    path.write_bytes(fixture(groups=2, k=4, v=4))
+    explicit = ask(exe, flags(path))
+    require(explicit["kv_bytes"] == 128, explicit)
+    implicit = fixture(groups=None, k=4, v=4)
+    path.write_bytes(implicit)
+    require(ask(exe, flags(path)) == explicit, "MHA default")
+    name = b"llama.attention.head_count_kv"
+    bad_type = fixture(groups=2, k=4, v=4).replace(name + b"\x04", name + b"\x05", 1)
+    for blob, reason in (
+        (fixture(groups=None, k=2, v=2), "invalid_tensor"),
+        (fixture(groups=None, k=4, v=2), "invalid_tensor"),
+        (fixture(groups=None, k=2, v=4), "invalid_tensor"),
+        (fixture(groups=0, k=4, v=4), "invalid_metadata"),
+        (fixture(groups=3, k=4, v=4), "invalid_metadata"),
+        (bad_type, "invalid_metadata"),
+    ):
+        path.write_bytes(blob)
+        require(ask(exe, flags(path), 6) == {"event": "error", "reason": reason}, reason)
+    path.write_bytes(implicit)
+    require(ask(exe, flags(path)) == explicit, "post-error")
+    path.write_bytes(fixture())
+    content(exe, path)
 
 
 def arguments(exe, path):
@@ -182,5 +209,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         model = Path(work) / "HIDDEN проверка декодера.gguf"
         model.write_bytes(fixture())
-        {"content": content, "arguments": arguments, "errors": errors, "pipe": pipe}[group](binary, model)
+        {"content": content, "arguments": arguments, "errors": errors, "pipe": pipe, "mha": mha}[group](
+            binary, model
+        )
     print("S3", group, "PASS")

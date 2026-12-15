@@ -14,7 +14,9 @@ const IDs prompt{1,259,91};
 const IDs expected{260,260,260};
 std::string root;
 unsigned storage=8;
+unsigned hidden() { return storage==12 ? 256U : 32U; }
 unsigned unit(d::View name) {
+    if (storage==12) return 144U;
     if (name=="mixed" || storage==8) return 34U;
     if (storage==7) return 24U;
     return storage==6 ? 22U : storage==2 ? 18U : 20U;
@@ -41,7 +43,7 @@ void content() {
     auto dense=model("dense");
     const auto ref=d::run(dense,prompt,3);
     CHECK(ref && ref->ids==expected && ref->logits.size()==261);
-    CHECK(ref->workspace_bound_bytes==4*(16*32+6*32+2*261+256)+8*5 && ref->kv_bytes==8*32*5);
+    CHECK(ref->workspace_bound_bytes==4*(16*32+6*hidden()+2*261+256)+8*5 && ref->kv_bytes==8*32*5);
     for (auto variant:{"quant","mixed"}) {
         for (auto cap:{unit(variant),2*unit(variant)+1,1048576U}) {
             auto owner=model(variant,cap);
@@ -52,13 +54,19 @@ void content() {
             };
             const bool mix=d::View(variant)=="mixed";
             const auto want=[&](unsigned code) {
+                if (storage==12) {
+                    if (code==12) return 1U;
+                    if (!mix) return 0U;
+                    return code==6 || code==7 ? 1U : 2U;
+                }
+                if (code==12) return 0U;
                 if (!mix) return code==storage ? 9U : 0U;
                 if (code==8) return 2U;
                 if (code==6 && storage==7) return 1U;
                 return code<=storage && storage!=8 ? 2U : 0U;
             };
-            for (auto type:{2U,3U,6U,7U,8U}) CHECK(count(type)==want(type));
-            CHECK(count(0)+count(2)+count(3)+count(6)+count(7)+count(8)==12);
+            for (auto type:{2U,3U,6U,7U,8U,12U}) CHECK(count(type)==want(type));
+            CHECK(count(0)+count(2)+count(3)+count(6)+count(7)+count(8)+count(12)==12);
             for (auto reduce:{d::num::ordered,d::num::fused}) {
                 d::Options opts{};
                 opts.reduce=reduce;
@@ -75,7 +83,7 @@ void limits() {
     for (auto variant:{"quant","mixed"}) {
         auto owner=model(variant);
         d::Options opts{};
-        opts.bytes=4*(16*32+6*32+2*261+256)+8*5+128+8*32*5-1;
+        opts.bytes=4*(16*32+6*hidden()+2*261+256)+8*5+128+8*32*5-1;
         fails(d::run(owner,prompt,3,opts),E::budget_exhausted,"budget_exhausted");
         CHECK(!owner.stats().peak);
         ++opts.bytes;
@@ -97,7 +105,7 @@ void invalid() {
     auto broken=model("bad",unit("bad"));
     fails(d::run(broken,prompt,3),E::numeric,"nonfinite_weight");
     clear(broken);
-    if (storage==3 || storage==7) {
+    if (storage==3 || storage==7 || storage==12) {
         auto bias=model("bad-offset",unit("bad-offset"));
         fails(d::run(bias,prompt,3),E::numeric,"nonfinite_weight");
         clear(bias);
@@ -142,6 +150,7 @@ int main(int argc,char** argv) {
     if (mode=="q41") storage=3;
     if (mode=="q5") storage=6;
     if (mode=="q51") storage=7;
+    if (mode=="q4k") storage=12;
     const int skip=storage==8 ? 1 : 2;
     return test::run(argc-skip,argv+skip,4,group);
 }
