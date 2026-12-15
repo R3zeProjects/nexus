@@ -1,4 +1,4 @@
-"""S0–S20 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S26 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -216,6 +216,93 @@ def tree(root):
         "src/catalog_layout.cpp",
         "app/catalog_service.cpp",
         "tests/catalog/unit.cpp",
+        "include/titan/ple.hpp",
+        "src/ple.cpp",
+        "tests/ple/index.cpp",
+        "include/titan/ple_read.hpp",
+        "src/ple_read.cpp",
+        "tests/ple/fixture.hpp",
+        "tests/ple/read.cpp",
+        "include/titan/ple_project.hpp",
+        "src/ple_project.cpp",
+        "tests/ple/project.cpp",
+        "include/titan/ple_gate.hpp",
+        "src/ple_gate.cpp",
+        "tests/ple/gate.cpp",
+        "include/titan/ple_conv.hpp",
+        "src/ple_conv.cpp",
+        "tests/ple/conv.cpp",
+        "include/titan/ple_residual.hpp",
+        "src/ple_residual.cpp",
+        "tests/ple/residual.cpp",
+        "include/titan/ple_step.hpp",
+        "src/ple_step.cpp",
+        "src/ple_conv_internal.hpp",
+        "tests/ple/step.cpp",
+        "include/titan/qwen4_hc_init.hpp",
+        "src/qwen4_hc_init.cpp",
+        "include/titan/qwen4_hc_init_service.hpp",
+        "app/qwen4_hc_init_service.cpp",
+        "tests/qwen4_hc/init.cpp",
+        "include/titan/qwen4_hc_prenorm.hpp",
+        "src/qwen4_hc_prenorm.cpp",
+        "include/titan/qwen4_hc_prenorm_service.hpp",
+        "app/qwen4_hc_prenorm_service.cpp",
+        "tests/qwen4_hc/prenorm.cpp",
+        "include/titan/qwen4_hc_combine.hpp",
+        "src/qwen4_hc_combine.cpp",
+        "include/titan/qwen4_hc_combine_service.hpp",
+        "app/qwen4_hc_combine_service.cpp",
+        "tests/qwen4_hc/combine.cpp",
+        "include/titan/ple_service.hpp",
+        "app/ple_service.cpp",
+        "include/titan/dense.hpp",
+        "include/titan/dense_service.hpp",
+        "app/dense_service.cpp",
+        "src/dense_detail.hpp",
+        "src/dense_schema.cpp",
+        "src/dense_budget.cpp",
+        "src/dense_scan.cpp",
+        "src/weight_crc.hpp",
+        "tests/dense/fixture.hpp",
+        "tests/dense/schema.cpp",
+        "tests/dense/budget.cpp",
+        "tests/dense/scan.cpp",
+        "include/titan/qcpu.hpp",
+        "include/titan/qcpu_service.hpp",
+        "app/qcpu_service.cpp",
+        "src/qcpu_detail.hpp",
+        "src/qcpu.cpp",
+        "tests/qcpu/raw.cpp",
+        "include/titan/qwen4.hpp",
+        "include/titan/qwen4_service.hpp",
+        "app/qwen4_service.cpp",
+        "include/titan/qwen2.hpp",
+        "include/titan/qwen2_chat.hpp",
+        "include/titan/qwen2_service.hpp",
+        "app/qwen2_service.cpp",
+        "src/qwen4_lex.cpp",
+        "src/qwen4_bpe.cpp",
+        "src/qwen4_index.cpp",
+        "src/qwen4_index.hpp",
+        "src/qwen4_detail.hpp",
+        "src/qwen4_marks.hpp",
+        "src/qwen2_lex.cpp",
+        "src/qwen2_index.cpp",
+        "src/qwen2_bpe.cpp",
+        "src/qwen2_chat.cpp",
+        "src/qwen2_detail.hpp",
+        "src/qwen2_categories.hpp",
+        "src/qwen2_index.hpp",
+        "tests/qwen2/fixture.hpp",
+        "tests/qwen4/lex.cpp",
+        "tests/qwen4/fixture.hpp",
+        "tests/qwen4/index.cpp",
+        "tests/qwen4/bpe.cpp",
+        "tests/qwen2/lex.cpp",
+        "tests/qwen2/index.cpp",
+        "tests/qwen2/bpe.cpp",
+        "tests/qwen2/chat.cpp",
         "include/titan/weights.hpp",
         "include/titan/weights_service.hpp",
         "app/weights_service.cpp",
@@ -237,10 +324,12 @@ def tree(root):
         "include/titan/q4_k.hpp",
         "include/titan/q5_k.hpp",
         "include/titan/q3_k.hpp",
+        "include/titan/q2_k.hpp",
         "include/titan/q6_k.hpp",
         "src/q4_k.cpp",
         "src/q5_k.cpp",
         "src/q3_k.cpp",
+        "src/q2_k.cpp",
         "src/q6_k.cpp",
         "src/q5_codes.hpp",
         "src/affine_k.hpp",
@@ -257,10 +346,12 @@ def tree(root):
         "tests/q4k/block.cpp",
         "tests/q5k/block.cpp",
         "tests/q3k/block.cpp",
+        "tests/q2k/block.cpp",
         "tests/q6k/block.cpp",
         "tests/q4k/matrix.cpp",
         "tests/q5k/matrix.cpp",
         "tests/q3k/matrix.cpp",
+        "tests/q2k/matrix.cpp",
         "tests/q6k/matrix.cpp",
         "tests/quant/block.cpp",
         "tests/quant/matrix.cpp",
@@ -352,6 +443,7 @@ def compile_evidence(root, build, tests, authorized=None):
             "modules.cmake",
             "LICENSE",
             "COMMERCIAL-LICENSE.md",
+            "UNICODE-LICENSE.txt",
         }
         present = {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()}
         require(
@@ -383,6 +475,8 @@ def compile_evidence(root, build, tests, authorized=None):
             and "-fno-fast-math" in args,
             "wrong toolchain or checks",
         )
+        if key in ("src/ple_conv.cpp", "src/qwen4_hc_combine.cpp"):
+            require("-ffp-contract=off" in args, "Direct f32 ops cannot fuse mul+add")
         include = [
             x
             for x in args
@@ -472,16 +566,39 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "q4k_block",
                 "q5k_block",
                 "q3k_block",
+                "q2k_block",
                 "q6k_block",
                 "q4k_matrix",
                 "q5k_matrix",
                 "q3k_matrix",
+                "q2k_matrix",
                 "q6k_matrix",
+                "qwen4_lex",
+                "qwen4_index",
+                "qwen4_bpe",
+                "qwen2_lex",
+                "qwen2_index",
+                "qwen2_bpe",
+                "qwen2_chat",
+                "dense_schema",
+                "dense_budget",
+                "dense_scan",
+                "qcpu_raw",
                 "quant_block",
                 "quant_matrix",
                 "quant_decoder",
                 "ownership",
                 "pages",
+                "ple_index",
+                "ple_read",
+                "ple_project",
+                "ple_gate",
+                "ple_conv",
+                "ple_residual",
+                "ple_step",
+                "qwen4_hc_init",
+                "qwen4_hc_prenorm",
+                "qwen4_hc_combine",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -517,6 +634,26 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "session::ByLength::find",
         "control::v1::serve",
         "titan::catalog::v1::serve(",
+        "titan::qwen4::hc::v1::initialize(",
+        "titan::qwen4::hc::v1::once(",
+        "titan::qwen4::hc::v1::attn_prenorm(",
+        "titan::qwen4::hc::v1::prenorm_once(",
+        "titan::qwen4::hc::v1::combine(",
+        "titan::qwen4::hc::v1::combine_once(",
+        "titan::ple::v1::once(",
+        "titan::ple::v1::read_once(",
+        "titan::ple::v1::read(",
+        "titan::ple::v1::project_once(",
+        "titan::ple::v1::project(",
+        "titan::ple::v1::gate_once(",
+        "titan::ple::v1::gate(",
+        "titan::ple::v1::conv_once(",
+        "titan::ple::v1::convolve(",
+        "titan::ple::v1::residual(",
+        "titan::ple::v1::step_once(",
+        "titan::ple::v1::step(",
+        "titan::ple::v1::Index::bind(",
+        "titan::ple::v1::Index::rows(",
         "titan::catalog::v1::scan(",
         "titan::catalog::v1::inspect(",
         "titan::catalog::v1::File::read(",
@@ -532,6 +669,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::numeric::v1::q4_k::decode(",
         "titan::numeric::v1::q5_k::decode(",
         "titan::numeric::v1::q3_k::decode(",
+        "titan::numeric::v1::q2_k::decode(",
         "titan::numeric::v1::q6_k::decode(",
         "titan::numeric::v1::q8::decode(",
         "titan::decoder::v1::detail::admit(",
@@ -584,6 +722,28 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::live::v1::Channel::marker(",
         "nexus::next::v1::guard::Gate::poll(",
         "nexus::next::v1::timeout_ms(",
+        "titan::dense::v1::layout(",
+        "titan::dense::v1::bind(",
+        "titan::dense::v1::budget(",
+        "titan::dense::v1::evaluate(",
+        "titan::qcpu::v1::run(",
+        "titan::qcpu::v1::detail::observe(",
+        "titan::qcpu::v1::once(",
+        "titan::qcpu::v1::run_text(",
+        "titan::qcpu::v1::once_text(",
+        "titan::qcpu::v1::run_chat(",
+        "titan::qcpu::v1::once_chat(",
+        "titan::qwen2::v1::encode_chat(",
+        "titan::qwen4::v1::once(",
+        "titan::qwen4::v1::load(",
+        "titan::qwen4::v1::boundaries(",
+        "titan::qwen4::v1::Vocabulary::encode(",
+        "titan::qwen4::v1::Vocabulary::render[abi:cxx11](",
+        "titan::qwen2::v1::once(",
+        "titan::qwen2::v1::load(",
+        "titan::qwen2::v1::boundaries(",
+        "titan::qwen2::v1::Vocabulary::encode(",
+        "titan::qwen2::v1::Vocabulary::render[abi:cxx11](",
         "titan::tokenizer::v1::load(",
         "titan::tokenizer::v1::Vocabulary::encode(",
         "titan::tokenizer::v1::Vocabulary::prompt(",
@@ -609,9 +769,41 @@ def executions(root, xml):
     require(len(names) == 338, "unexpected baseline case count")
     names |= {"S0.C0" + str(n) for n in range(1, 7)}
     names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
+    names |= {f"PLE.A0{n}" for n in range(1, 4)}
+    names |= {f"PLE.B0{n}" for n in range(1, 5)}
+    names |= {f"PLE.C0{n}" for n in range(1, 5)}
+    names |= {f"PLE.D0{n}" for n in range(1, 4)}
+    names |= {f"PLE.E0{n}" for n in range(1, 4)}
+    names |= {f"PLE.F0{n}" for n in range(1, 4)}
+    names |= {f"PLE.G0{n}" for n in range(1, 4)}
+    names |= {f"QWEN4_HC.A0{n}" for n in range(1, 5)}
+    names |= {"QWEN4_HC.process.behavior", "QWEN4_HC.process.rejects"}
+    names |= {f"QWEN4_HC.B0{n}" for n in range(1, 5)}
+    names |= {"QWEN4_HC.prenorm.process.behavior", "QWEN4_HC.prenorm.process.rejects"}
+    names |= {f"QWEN4_HC.C0{n}" for n in range(1, 3)}
+    names |= {"QWEN4_HC.combine.process.behavior", "QWEN4_HC.combine.process.rejects"}
+    names |= {
+        "PLE.process." + name
+        for name in (
+            "behavior",
+            "header",
+            "reject",
+            "read",
+            "errors",
+            "project",
+            "limits",
+            "arithmetic",
+            "gate",
+            "gate_errors",
+            "conv",
+            "conv_errors",
+            "step",
+            "step_errors",
+        )
+    }
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
-    names |= {f"S2.W{n:02}" for n in range(1, 14)}
+    names |= {f"S2.W{n:02}" for n in range(1, 15)}
     names |= {"S2.process." + name for name in ("content", "arguments", "errors", "pipe")}
     names |= {f"S3.N{n:02}" for n in range(1, 12)}
     names |= {f"S3.D{n:02}" for n in range(1, 10)}
@@ -636,10 +828,23 @@ def executions(root, xml):
     names |= {f"S10.B0{n}" for n in range(1, 4)}
     names |= {"S10.process." + name for name in ("behavior", "quotas", "rejection", "active")}
     names.add("S17.P01")
-    for stage in ("S12", "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20"):
+    for stage in ("S12", "S13", "S14", "S15", "S16", "S17", "S18", "S19", "S20", "S21"):
         names |= {f"{stage}.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
         names |= {f"{stage}.C0{n}" for n in range(1, 5)}
         names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}
+    names |= {f"S22.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 7)}
+    names |= {f"S23.{group}0{n}" for group in ("A", "C") for n in range(1, 7)}
+    names |= {f"S24.A0{n}" for n in range(1, 8)}
+    names |= {"S24.process." + name for name in ("id", "raw", "reject", "isolate")}
+    names |= {"S25.process." + name for name in ("behavior", "stopping", "rejects")}
+    names |= {f"Q4V.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 4)}
+    names |= {"Q4V.process." + name for name in ("behavior", "markers", "rejection")}
+    names |= {f"S26.A0{n}" for n in range(1, 4)}
+    names.add("S26.projection_pair")
+    names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects", "parallel")}
+    names |= {f"S23.B0{n}" for n in range(1, 5)}
+    names |= {"S23.process." + name for name in ("plan", "scan", "rejection", "isolation")}
+    names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(

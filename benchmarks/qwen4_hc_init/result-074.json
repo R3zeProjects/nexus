@@ -1,0 +1,39 @@
+{
+  "reference_commit": "ca8ba5dcb3c320b23a0d600673d9ead735b5af7b",
+  "reference_tree_and_blobs": {
+    "nexus_llama/ggml": "b3229973caff32cc0d5a093643de7935cfc68316",
+    "nexus_llama/src/models/qwen4exp.cpp": "29950e3ae7bd54c6a16f44547bfdf9ba15f8907b",
+    "nexus_llama/src/llama-graph.cpp": "b40761a0db56547f4954f665e7914c0783300091"
+  },
+  "reference_harness_sha256": "d517baea6094f1b7d46d15d251774529f3830eca68db22da819883bdcc6eafed",
+  "reference_archives_sha256": {
+    "libggml.a": "ad1c19167afac9eaad57bb87dbf1cc99920ea4c46ff62e682c304f6dba7d6a38",
+    "libggml-cpu.a": "c100ffa44aeb95a54779522d27318df4b78e4c5a47236f305f9af7a3fc547adf",
+    "libggml-base.a": "72289e254da986e6f83425dcee7e5ac86b739bf906ed40e28aa21ae39bc48451"
+  },
+  "reference_ggml_native": true,
+  "worker_sha256": "39cfea869304d854f7ed15e327958b5a7f79f9a646ae24647edd675a57b61f10",
+  "graph": "CPU ggml GET_ROWS + reshape + REPEAT_4D, 1 thread",
+  "synthetic_gguf_sha256": "649baae2eb100b34b8a3e0236478d1110dd9348f475c07e3a90c0e07cd9fe59d",
+  "q5k_payload_sha256": "e86c2b2061bd565cdfef87589b3aa14d68d7aa177cc6ff79e11af68949c99d8b",
+  "ids": [
+    0,
+    3,
+    5,
+    6
+  ],
+  "exact_f32_words_per_window": {
+    "176": 32768,
+    "1048576": 32768
+  },
+  "state_sha256_by_id": {
+    "0": "c8c6f4266107f4fda843a66d0d4a2ae2a6ec1c0f1a78ba8e8e61caaa9e673786",
+    "3": "b027d4d66f1cb287e7d165bcd3a103ad7ff226be075eb9d764bfce907b292cd4",
+    "5": "94c1acff128d7fe544d4e531f7119182695a0c539f5ec94985ca5582449f71bf",
+    "6": "b293b2be0dd9a0e8ee7f5cb731049aa17005224b483cac5270f0f749806c7e51"
+  },
+  "scope": "one explicit token, initial HC only",
+  "trained_weights": "NOT RUN",
+  "hero_end_to_end_cli": "N/A",
+  "timing_rss_vram_physical_io": "NOT RUN"
+}

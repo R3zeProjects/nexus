@@ -1,0 +1,10 @@
+{
+  "status": "PASS",
+  "node": "E-QWEN4-HC-COMBINE",
+  "graph": "Hero v0.7.4 CPU ggml_sigmoid -> ggml_scale(2.0f) -> ggml_mul -> ggml_add, 1 thread",
+  "scope": "residual [4x2048] + block_out [2048] * (2 * sigmoid(inject [4])), F32",
+  "exact_words": 8192,
+  "total_words": 8192,
+  "trained_weights": "NOT RUN",
+  "timing_rss_vram_physical_io": "NOT RUN"
+}

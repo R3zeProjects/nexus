@@ -1,0 +1,22 @@
+{
+  "status": "PASS",
+  "node": "E-QWEN4-HC-ATTN-PRENORM",
+  "graph": "Hero v0.7.4 CPU ggml_rms_norm(eps=1e-6) -> ggml_mul, 1 thread",
+  "scope": "layer 0 blk.0.hc_attn_norm.weight F32 [8192], 4x2048 streams, synthetic GGUF",
+  "windows": {
+    "4096": {
+      "exact_words": 8192,
+      "total_words": 8192
+    },
+    "8192": {
+      "exact_words": 8192,
+      "total_words": 8192
+    },
+    "1048576": {
+      "exact_words": 8192,
+      "total_words": 8192
+    }
+  },
+  "trained_weights": "NOT RUN",
+  "timing_rss_vram_physical_io": "NOT RUN"
+}

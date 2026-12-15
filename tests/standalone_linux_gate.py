@@ -306,6 +306,12 @@ def test_q3k_real_client(installed, tmp_path, profile, kind):
     _packed_real_client(installed, tmp_path, profile, kind, storage=11)
 
 
+@pytest.mark.parametrize("profile", ("direct", "staged"))
+@pytest.mark.parametrize("kind", ("quant", "mixed"))
+def test_q2k_real_client(installed, tmp_path, profile, kind):
+    _packed_real_client(installed, tmp_path, profile, kind, storage=10)
+
+
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
@@ -323,7 +329,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
         result = session.generate("X", max_tokens=3)
         assert result.token_ids == (260,) * 3 and result.output == "AAA"
         assert result.kv_bytes == 1280 and result.workspace_bound_bytes == (
-            11472 if storage in (11, 12, 13, 14) else 6096
+            11472 if storage in (10, 11, 12, 13, 14) else 6096
         )
         expected = {
             8: 8874,
@@ -331,6 +337,7 @@ def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
             3: 5220,
             6: 5742,
             7: 6264,
+            10: 8704 if kind == "mixed" else 33408,
             11: 8704 if kind == "mixed" else 33408,
             12: 8704 if kind == "mixed" else 33408,
             13: 8704 if kind == "mixed" else 33408,
@@ -600,3 +607,75 @@ def test_q3k_scale_is_the_last_half(installed, tmp_path, truncate):
     with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
         raise AssertionError("invalid trailing scale reached ready")
     assert refused.value.code == reason
+
+
+@pytest.mark.parametrize(("kind", "reason"), _BAD_MATRICES + (("bad-offset", "nonfinite_weight"),))
+def test_q2k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
+    _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, storage=10)
+
+
+@pytest.mark.parametrize("at", (-4, -2))
+@pytest.mark.parametrize("truncate", (False, True))
+def test_q2k_two_trailing_halves(installed, tmp_path, at, truncate):
+    from nexus_simple.standalone import TitanProcessError, TitanSession
+
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+        "fixture"
+    ]
+    data = bytearray(fixture("quant", storage=10))
+    assert data[-84:-68] == bytes([0x11] * 16) and data[-4:] == b"\x00\x34" * 2
+    path = tmp_path / "Affine pair.gguf"
+    worker, pin = installed
+    if truncate:
+        path.write_bytes(data[: at + 1])
+        reason = "truncated_gguf_weights"
+    else:
+        data[at + 1] = 0x7C
+        path.write_bytes(data)
+        reason = "nonfinite_weight"
+    with pytest.raises(TitanProcessError) as refused, TitanSession(worker=worker, sha256=pin, model=path):
+        raise AssertionError("invalid trailing constants reached ready")
+    assert refused.value.code == reason
+    data[at + 1] = 0x34
+    # Arbitrary bit patterns in local fields and symbols are not binary16.
+    data[-84:-82] = data[-68:-66] = b"\x00\x7c"
+    path.write_bytes(data)
+    with TitanSession(worker=worker, sha256=pin, model=path) as client:
+        assert client.generate("X", max_tokens=1).generator_calls == 1
+    assert client.pid is None
+
+
+@pytest.mark.parametrize("scope", ["behavior", "rejection", "isolation"])
+def test_qwen2_installed_tokenizer_only(installed, scope):
+    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qwen2/process.py"
+    test = subprocess.run(
+        [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
+        timeout=90,
+        capture_output=True,
+        check=True,
+    )
+    assert not test.stderr and test.stdout == f"S22 {scope} PASS\n".encode()
+
+
+@pytest.mark.parametrize("scope", ["plan", "scan", "rejection", "isolation"])
+def test_qwen2_installed_layout_only(installed, scope):
+    script = Path(__file__).resolve().parents[1] / "titan_native/tests/dense/process.py"
+    test = subprocess.run(
+        [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
+        timeout=90,
+        capture_output=True,
+        check=True,
+    )
+    assert not test.stderr and test.stdout == f"S23 {scope} PASS\n".encode()
+
+
+@pytest.mark.parametrize("scope", ["id", "raw", "reject", "isolate"])
+def test_qwen2_installed_raw_ids(installed, scope):
+    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qcpu/process.py"
+    test = subprocess.run(
+        [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
+        timeout=90,
+        capture_output=True,
+        check=True,
+    )
+    assert not test.stderr and test.stdout == f"S24 {scope} PASS\n".encode()

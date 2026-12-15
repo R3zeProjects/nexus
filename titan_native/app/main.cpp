@@ -1,5 +1,13 @@
 #include "titan/control.hpp"
+#include "titan/qwen2_service.hpp"
+#include "titan/qwen4_service.hpp"
+#include "titan/dense_service.hpp"
+#include "titan/qcpu_service.hpp"
 #include "titan/catalog_service.hpp"
+#include "titan/ple_service.hpp"
+#include "titan/qwen4_hc_init_service.hpp"
+#include "titan/qwen4_hc_prenorm_service.hpp"
+#include "titan/qwen4_hc_combine_service.hpp"
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
 #include "titan/decoder_service.hpp"
@@ -37,7 +45,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S20-dev");
+        api::wire::publish(out, "nexus-titan S24-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
@@ -122,6 +130,37 @@ int dispatch(int argc, char** argv) {
         } else if (argc!=3) return invalid(out);
         return titan::service::v1::serve(*std::cin.rdbuf(),out,argv[2],profile);
     }
+    if (operation=="--qwen2-chat") return titan::qcpu::v1::once_chat(stdin,out,argc,argv);
+    if (operation=="--qwen2-decode-text") return titan::qcpu::v1::once_text(stdin,out,argc,argv);
+    if (operation=="--qwen2-decode-ids") return titan::qcpu::v1::once(out,argc,argv);
+    if (operation=="--qwen2-layout") return titan::dense::v1::layout(out,argc,argv);
+    if (operation=="--qwen4-encode" || operation=="--qwen4-render") {
+        namespace q=titan::qwen4::v1;
+        q::Mode mode;
+        mode.render=operation=="--qwen4-render";
+        if (mode.render && argc==4 && View{argv[3]}=="--show-special") {
+            mode.show=true;
+        } else if (!mode.render && argc==5 && View{argv[3]}=="--special") {
+            const View special{argv[4]};
+            if (special=="all") mode.special=q::Special::all;
+            else if (special!="literal") return invalid(out);
+        } else if (argc!=3) return invalid(out);
+        return q::once(stdin,out,argv[2],mode);
+    }
+    if (operation=="--qwen2-encode" || operation=="--qwen2-render") {
+        namespace q=titan::qwen2::v1;
+        q::Mode mode;
+        mode.render=operation=="--qwen2-render";
+        if (mode.render && argc==4 && View{argv[3]}=="--show-special") {
+            mode.show=true;
+        } else if (!mode.render && argc==5 && View{argv[3]}=="--special") {
+            const View policy{argv[4]};
+            if (policy=="all") mode.special=q::Special::all;
+            else if (policy=="literal") mode.special=q::Special::literal;
+            else if (policy!="user") return invalid(out);
+        } else if (argc!=3) return invalid(out);
+        return q::once(stdin,out,argv[2],mode);
+    }
     if (operation == "--complete") {
         if (argc!=5 || View{argv[3]}!="--steps") return invalid(out);
         return titan::completion::v1::once(stdin,out,argv[2],argv[4]);
@@ -130,6 +169,15 @@ int dispatch(int argc, char** argv) {
         if (argc!=7 || View{argv[3]}!="--ids" || View{argv[5]}!="--steps") return invalid(out);
         return titan::decoder::v1::once(out,argv[2],argv[4],argv[6]);
     }
+    if (operation=="--qwen4-hc-init") return titan::qwen4::hc::v1::once(out,argc,argv);
+    if (operation=="--qwen4-hc-attn-prenorm") return titan::qwen4::hc::v1::prenorm_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-hc-combine") return titan::qwen4::hc::v1::combine_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-step") return titan::ple::v1::step_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-conv") return titan::ple::v1::conv_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-gate") return titan::ple::v1::gate_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-project") return titan::ple::v1::project_once(out,argc,argv);
+    if (operation=="--qwen4-ple-read") return titan::ple::v1::read_once(out,argc,argv);
+    if (operation=="--qwen4-ple-index") return titan::ple::v1::once(out,argc,argv);
     if (operation == "--scan-weights") {
         namespace weights = titan::weights::v1;
         if (argc == 3) return weights::once(out,argv[2],weights::default_bytes);

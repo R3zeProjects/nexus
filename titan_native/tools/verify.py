@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S20 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S26 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -29,6 +29,26 @@ from audit import (
 
 FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
+PUBLIC += [
+    ("ple", item)
+    for item in (
+        "behavior",
+        "header",
+        "reject",
+        "read",
+        "errors",
+        "project",
+        "limits",
+        "arithmetic",
+        "gate",
+        "gate_errors",
+        "conv",
+        "conv_errors",
+        "step",
+        "step_errors",
+    )
+]
+PUBLIC += [("qwen4_hc", item) for item in ("behavior", "rejects")]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
@@ -43,9 +63,15 @@ PUBLIC += [("chat", item) for item in ("behavior", "state", "rejection", "active
 PUBLIC += [("answers", item) for item in ("behavior", "quotas", "rejection", "active")]
 PUBLIC += [
     (kind, item)
-    for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k", "q5k", "q3k")
+    for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k", "q5k", "q3k", "q2k")
     for item in ("behavior", "rejection", "active")
 ]
+PUBLIC += [("qcpu", item) for item in ("id", "raw", "reject", "isolate")]
+PUBLIC += [("qcpu_text", item) for item in ("behavior", "stopping", "rejects")]
+PUBLIC += [("qcpu_chat", item) for item in ("behavior", "stopping", "rejects", "parallel")]
+PUBLIC += [("dense", item) for item in ("plan", "scan", "rejection", "isolation")]
+PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
+PUBLIC += [("qwen4", item) for item in ("behavior", "markers", "rejection")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
 
@@ -123,6 +149,16 @@ def negative(source, build, work, env):
     for stem in (
         "wire",
         "catalog",
+        "ple",
+        "ple_read",
+        "ple_project",
+        "ple_gate",
+        "ple_conv",
+        "ple_residual",
+        "ple_step",
+        "qwen4_hc_init",
+        "qwen4_hc_prenorm",
+        "qwen4_hc_combine",
         "weights",
         "numeric",
         "q8",
@@ -140,6 +176,13 @@ def negative(source, build, work, env):
         "text",
         "tokenizer",
         "tokenizer_index",
+        "qwen2_lex",
+        "qwen2_index",
+        "qwen2_bpe",
+        "dense_schema",
+        "dense_budget",
+        "dense_scan",
+        "qcpu",
         "completion",
         "prepared",
         "session_frame",
@@ -230,7 +273,13 @@ def minimal(source, out, jobs, env):
     origin.mkdir()
     for folder in ("include", "src", "app"):
         shutil.copytree(source / folder, origin / folder)
-    for name in ("CMakeLists.txt", "modules.cmake", "LICENSE", "COMMERCIAL-LICENSE.md"):
+    for name in (
+        "CMakeLists.txt",
+        "modules.cmake",
+        "LICENSE",
+        "COMMERCIAL-LICENSE.md",
+        "UNICODE-LICENSE.txt",
+    ):
         shutil.copyfile(source / name, origin / name)
     forbidden = (".py", ".o", ".a", ".so", ".obj", ".lib", ".dll", ".exe")
     require(
@@ -264,12 +313,13 @@ def minimal(source, out, jobs, env):
         "bin/nexus-titan",
         "share/licenses/nexus-titan/LICENSE",
         "share/licenses/nexus-titan/COMMERCIAL-LICENSE.md",
+        "share/licenses/nexus-titan/UNICODE-LICENSE.txt",
     }
     require(
         {x.relative_to(prefix).as_posix() for x in prefix.rglob("*") if x.is_file()} == expected,
         "unexpected install inventory",
     )
-    for license_name in ("LICENSE", "COMMERCIAL-LICENSE.md"):
+    for license_name in ("LICENSE", "COMMERCIAL-LICENSE.md", "UNICODE-LICENSE.txt"):
         require(
             digest(prefix / "share/licenses/nexus-titan" / license_name) == digest(source / license_name),
             "license missing or altered",
@@ -384,7 +434,8 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
-        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_NAMED_CHAT",
+        "qwen2": "SYNTHETIC_BPE_LAYOUT_RAW_IDS_CPU",
+        "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_NAMED_CHAT",
     }
 
 
@@ -427,15 +478,18 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_MATRICES",
+        "scope": "QWEN2_IDS_AND_LITERAL_TEXT_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
+        "qwen2_chat": "EXPLICIT_SINGLE_TURN_CHATML_ON_SYNTHETIC_DENSE_CPU",
+        "qwen4_vocab": "VOCABULARY_ONLY_NO_GENERATION",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q3_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
+        "q2_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q6_k": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q4_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q8_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
@@ -474,7 +528,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S20 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_MATRICES: synthetic fixture. All requested local gates passed."
+        "S26 QWEN2_CHAT_AND_IDS_AND_LITERAL_TEXT_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 

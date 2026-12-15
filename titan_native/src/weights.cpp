@@ -197,7 +197,8 @@ std::span<const std::byte> Window::bytes() const & noexcept {
 }
 
 Store::Store() noexcept = default;
-Store::Store(std::unique_ptr<detail::State> p) noexcept : state_(std::move(p)) {}
+Store::Store(std::shared_ptr<detail::State> p, Count limit) noexcept
+    : state_(std::move(p)), window_limit_(limit) {}
 Store::~Store() = default;
 Store::Store(Store&&) noexcept = default;
 Store& Store::operator=(Store&&) noexcept = default;
@@ -206,7 +207,17 @@ const input::Catalog* Store::catalog() const & noexcept {
     return state_ ? state_->index.get() : nullptr;
 }
 Stats Store::stats() const noexcept { return state_ ? state_->pool->snapshot() : Stats{}; }
-Count Store::capacity() const noexcept { return state_ ? state_->pool->limits.bytes : 0; }
+Count Store::capacity() const noexcept {
+    if (!state_) return 0;
+    const auto full=state_->pool->limits.bytes;
+    return window_limit_ ? std::min(full,window_limit_) : full;
+}
+Count Store::window_slots() const noexcept { return state_ ? state_->pool->limits.windows : 0; }
+Result<Store> Store::bounded_view(Count cap) const noexcept {
+    if (!state_) return reject(E::store_closed);
+    if (!cap || cap>capacity()) return reject(E::invalid_limits);
+    return Store{state_,cap};
+}
 
 Result<Store> Store::open(View path, const Options& limits, std::stop_token stop) noexcept {
     if (!valid(limits)) return reject(E::invalid_limits);
@@ -228,7 +239,7 @@ Result<Store> Store::attach(std::shared_ptr<Source> src, const Options& limits, 
     auto owner = input::scan(*src,policy);
     if (!owner) return source_error(owner.error().code,owner.error().offset);
     try {
-        auto state = std::make_unique<detail::State>(std::move(src),std::move(*owner),limits);
+        auto state = std::make_shared<detail::State>(std::move(src),std::move(*owner),limits);
         if (stop.stop_requested()) return reject(E::cancelled);
         return Store{std::move(state)};
     } catch (const std::bad_alloc&) { return reject(E::allocation_failed); }

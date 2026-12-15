@@ -1,0 +1,273 @@
+{
+  "schema": "titan.engine.simd_rowlane.ab.v1",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.41",
+  "machine": "x86_64",
+  "cpu_pin": 0,
+  "topology": {
+    "dim": 1024,
+    "ffn": 3072,
+    "heads": 16,
+    "kv_heads": 4,
+    "head_dim": 64,
+    "layers": 4,
+    "vocab": 265,
+    "prompt_ids": "1,2,3,4,5,6,7,8",
+    "decode_steps": 6,
+    "window_bytes": 1048576
+  },
+  "aa_control": {
+    "case": "llama_q4_k",
+    "model_mib": 26.21,
+    "ratio": 0.979,
+    "a_median_ms": 467.6,
+    "b_median_ms": 477.79,
+    "stdout_digest_exact": true
+  },
+  "ab_results": {
+    "llama_q4_k": {
+      "arch": "llama",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        6,
+        6,
+        2,
+        6,
+        2,
+        6
+      ],
+      "baseline_median_ms": 1747.76,
+      "optimized_median_ms": 463.85,
+      "speedup": 3.768,
+      "wall_reduction_pct": 73.46,
+      "paired_ratio_min": 3.546,
+      "paired_ratio_max": 3.841,
+      "baseline_ms": [
+        1764.69,
+        1773.38,
+        1729.09,
+        1732.1,
+        1747.76
+      ],
+      "optimized_ms": [
+        497.69,
+        463.85,
+        454.49,
+        450.97,
+        483.18
+      ],
+      "model_mib": 26.21
+    },
+    "llama_q5_k": {
+      "arch": "llama",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        9,
+        9,
+        9,
+        9,
+        9,
+        9
+      ],
+      "baseline_median_ms": 2657.43,
+      "optimized_median_ms": 556.66,
+      "speedup": 4.774,
+      "wall_reduction_pct": 79.05,
+      "paired_ratio_min": 4.745,
+      "paired_ratio_max": 4.936,
+      "baseline_ms": [
+        2638.54,
+        2652.52,
+        2733.89,
+        2730.91,
+        2657.43
+      ],
+      "optimized_ms": [
+        538.99,
+        559.05,
+        556.66,
+        563.3,
+        538.34
+      ],
+      "model_mib": 32.02
+    },
+    "llama_q6_k": {
+      "arch": "llama",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        8,
+        8,
+        8,
+        14,
+        8,
+        8
+      ],
+      "baseline_median_ms": 2007.31,
+      "optimized_median_ms": 647.67,
+      "speedup": 3.099,
+      "wall_reduction_pct": 67.73,
+      "paired_ratio_min": 2.93,
+      "paired_ratio_max": 3.742,
+      "baseline_ms": [
+        1911.01,
+        2360.15,
+        2072.17,
+        2007.31,
+        1923.35
+      ],
+      "optimized_ms": [
+        633.26,
+        630.71,
+        694.02,
+        647.67,
+        656.33
+      ],
+      "model_mib": 38.2
+    },
+    "llama_q4_0": {
+      "arch": "llama",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "baseline_median_ms": 2709.8,
+      "optimized_median_ms": 408.68,
+      "speedup": 6.631,
+      "wall_reduction_pct": 84.92,
+      "paired_ratio_min": 6.458,
+      "paired_ratio_max": 6.808,
+      "baseline_ms": [
+        2765.6,
+        2775.65,
+        2701.15,
+        2709.8,
+        2682.38
+      ],
+      "optimized_ms": [
+        406.2,
+        408.68,
+        407.52,
+        412.83,
+        415.33
+      ],
+      "model_mib": 26.21
+    },
+    "llama_q8_0": {
+      "arch": "llama",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "baseline_median_ms": 2702.32,
+      "optimized_median_ms": 509.86,
+      "speedup": 5.3,
+      "wall_reduction_pct": 81.13,
+      "paired_ratio_min": 5.033,
+      "paired_ratio_max": 5.427,
+      "baseline_ms": [
+        2702.32,
+        2755.37,
+        2838.57,
+        2694.68,
+        2701.5
+      ],
+      "optimized_ms": [
+        504.54,
+        509.86,
+        523.01,
+        535.39,
+        504.24
+      ],
+      "model_mib": 49.47
+    },
+    "qwen2_q4_0": {
+      "arch": "qwen2",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "baseline_median_ms": 2741.6,
+      "optimized_median_ms": 421.5,
+      "speedup": 6.504,
+      "wall_reduction_pct": 84.63,
+      "paired_ratio_min": 6.143,
+      "paired_ratio_max": 6.547,
+      "baseline_ms": [
+        2736.35,
+        2767.56,
+        2727.58,
+        2741.6,
+        2766.4
+      ],
+      "optimized_ms": [
+        418.03,
+        427.58,
+        421.5,
+        418.75,
+        450.35
+      ],
+      "model_mib": 26.23
+    },
+    "qwen2_q8_0": {
+      "arch": "qwen2",
+      "rounds": 5,
+      "ids_equal": true,
+      "stdout_digest_exact": true,
+      "tokens": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "baseline_median_ms": 2776.6,
+      "optimized_median_ms": 526.0,
+      "speedup": 5.279,
+      "wall_reduction_pct": 81.06,
+      "paired_ratio_min": 5.278,
+      "paired_ratio_max": 5.804,
+      "baseline_ms": [
+        3115.47,
+        2806.75,
+        2776.53,
+        2768.81,
+        2776.6
+      ],
+      "optimized_ms": [
+        536.74,
+        531.79,
+        496.97,
+        519.1,
+        526.0
+      ],
+      "model_mib": 49.49
+    }
+  }
+}

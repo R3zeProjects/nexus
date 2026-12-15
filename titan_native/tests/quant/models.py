@@ -17,7 +17,7 @@ def string(name):
 
 
 def fixture(kind="quant", *, storage=8):
-    if storage not in (2, 3, 6, 7, 8, 11, 12, 13, 14):
+    if storage not in (2, 3, 6, 7, 8, 10, 11, 12, 13, 14):
         raise ValueError("unsupported fixture kind")
     # Reuse the S4 byte vocabulary and S11 literal chat name, not their tensor data.
     source = vocabulary(context=256)
@@ -26,8 +26,8 @@ def fixture(kind="quant", *, storage=8):
     index = source[: source.index(marker)]
     # S18 exercises a truly 256-wide projection and the other eight matrix routes.
     # The invalid norm variant uses a full 256-element vector (not a short packet).
-    width = 256 if storage in (11, 12, 13, 14) and kind == "norm" else 32
-    hidden = 256 if storage in (11, 12, 13, 14) else 32
+    width = 256 if storage in (10, 11, 12, 13, 14) and kind == "norm" else 32
+    hidden = 256 if storage in (10, 11, 12, 13, 14) else 32
     for key in ("embedding_length", "rope.dimension_count", "feed_forward_length"):
         old = string("llama." + key) + struct.pack("<II", 4, 2)
         assert index.count(old) == 1
@@ -66,7 +66,7 @@ def fixture(kind="quant", *, storage=8):
                 code = 3
             if storage == 7 and name == "blk.0.ffn_down":
                 code = 6
-        if storage in (11, 12, 13, 14):
+        if storage in (10, 11, 12, 13, 14):
             code = storage if name == "blk.0.ffn_down" and kind != "dense" else 0
             if kind == "mixed" and name != "blk.0.ffn_down":
                 code = {
@@ -93,13 +93,24 @@ def fixture(kind="quant", *, storage=8):
                 codes[0] = 4
             elif name == "output":
                 codes[0] = 4 if row == 260 else -1
-                if kind == "bad" and row == 260 and storage not in (11, 12, 13, 14):
+                if kind == "bad" and row == 260 and storage not in (10, 11, 12, 13, 14):
                     scale = float("inf")
-            elif rows == 32 or (storage in (11, 12, 13, 14) and rows != 1):
+            elif rows == 32 or (storage in (10, 11, 12, 13, 14) and rows != 1):
                 codes[row % columns] = 1
                 if columns == 256 and rows == 32:
                     codes[row + 224] = 2
-            if code == 11:
+            if code == 10:
+                # Both affine fields are 1. Logical weights are 0,1,2 times scale.
+                step = float("inf") if kind == "bad" and row == 31 else scale
+                minimum = float("nan") if kind == "bad-offset" and row == 31 else scale
+                shifted = [x + 1 for x in codes]
+                pairs = bytes(
+                    sum(shifted[start + j + 32 * g] << (2 * g) for g in range(4))
+                    for start in (0, 128)
+                    for j in range(32)
+                )
+                weights += bytes([0x11] * 16) + pairs + struct.pack("<ee", step, minimum)
+            elif code == 11:
                 # Signed six-bit offsets +1/-1. Both non-negative and
                 # negative codes produce the same dense values as the control.
                 step = float("inf") if kind == "bad" and row == 31 else scale
@@ -182,11 +193,19 @@ def fixture(kind="quant", *, storage=8):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        layout = {"q4": 2, "q41": 3, "q5": 6, "q51": 7, "q3k": 11, "q4k": 12, "q5k": 13, "q6k": 14}.get(
-            sys.argv[2] if len(sys.argv) > 2 else "", 8
-        )
+        layout = {
+            "q4": 2,
+            "q41": 3,
+            "q5": 6,
+            "q51": 7,
+            "q2k": 10,
+            "q3k": 11,
+            "q4k": 12,
+            "q5k": 13,
+            "q6k": 14,
+        }.get(sys.argv[2] if len(sys.argv) > 2 else "", 8)
         for variant in ("dense", "quant", "mixed", "norm", "other", "shape", "bad"):
             (Path(folder) / (variant + ".gguf")).write_bytes(fixture(variant, storage=layout))
-        if layout in (3, 7, 12, 13):
+        if layout in (3, 7, 10, 12, 13):
             (Path(folder) / "bad-offset.gguf").write_bytes(fixture("bad-offset", storage=layout))
         subprocess.run([sys.argv[1], folder, *sys.argv[2:]], check=True, timeout=90)

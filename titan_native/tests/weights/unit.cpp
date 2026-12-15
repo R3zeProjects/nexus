@@ -388,14 +388,33 @@ void errors() {
     tmp.save(document()); CHECK(Store::open(tmp.path.data()));
     CHECK(before==count_files());
 }
+void bounded_views() {
+    auto owner=start(std::make_shared<TestSource>(),{6,2});
+    auto left=owner.bounded_view(3),right=owner.bounded_view(3);
+    CHECK(left && right && owner.capacity()==6 && left->capacity()==3);
+    CHECK(owner.window_slots()==2 && left->window_slots()==2);
+    bad(owner.bounded_view(0),"invalid_limits");
+    bad(left->bounded_view(4),"invalid_limits");
+    bad(left->read("last",{0,4}),"window_too_large");
+    auto a=left->read("first",{0,3}),b=right->read("last",{0,3});
+    CHECK(a && b);same(*a,"123");same(*b,"456");
+    CHECK(owner.stats().live==6 && left->stats().slots==2 && right->stats().peak==6);
+    bad(owner.read("first",{0,1}),"budget_exhausted");
+    a->reset();b->reset();
+    empty(owner);
+    owner.reset();
+    CHECK(owner.capacity()==0 && owner.window_slots()==0);
+    bad(owner.bounded_view(1),"store_closed");
+    CHECK(left->verify() && right->read("last",{0,1}));
+}
 void run(int i) {
     switch (i) {
     case 1:return swap_inputs(); case 2:return ranges(); case 3:return limits();
     case 4:return slots(); case 5:return lifetime(); case 6:return interrupted();
     case 7:return changed(); case 8:return allocation(); case 9:return ledger();
     case 10:return crc(); case 11:return parallel(); case 12:return large();
-    case 13:return errors(); default:std::abort();
+    case 13:return errors(); case 14:return bounded_views(); default:std::abort();
     }
 }
 } // namespace
-int main(int argc,char** argv) { return test::run(argc,argv,13,run); }
+int main(int argc,char** argv) { return test::run(argc,argv,14,run); }

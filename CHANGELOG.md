@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.62] - 2026-12-15 (Titan unified engine merge)
+
+- Merged standalone `engine` (`0.8.61`, `d8d2da5`) into `Titan` (`0.8.59`, `3bb7c20`):
+  - Full `titan_native` C++23 engine (`825/825` Linux CTest + S0 audit PASS),
+    including `Qwen2.5` S25/S26 chat, `Qwen4Exp` vocab/PLE/HC-init/HC-prenorm/HC-combine,
+    and SSE2 row-lane bit-exact matvec acceleration (`3.10×–6.63×` single-core speedup
+    across `Q4_0`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`).
+  - Full `Titan` product layer: `nexus_f04` (S08 multi-recipient delivery & S09 revocation),
+    `nexus_f05` (BM25/lexical), `nexus_simple` unlimited context (`NexusMemory`,
+    `HotColdContextManager`, `SVYAZContextController`, `RewritingEngine`, `BPCN`),
+    `nexus_image`, `nexus_studio`, `nexus` CLI, and `start.py`.
+
 ## [0.8.59] - 2026-12-15 (Titan working candidate)
 
 - Added explicit `--joined-projection-workers 2` and `JoinedNative(projection_workers=2)`
@@ -65,6 +77,100 @@ This candidate doesn't merge the engine or change the default runtime.
   for ordered P2 and P3 records under one policy revision. This read-only
   check returns archive counts, not a delivery acknowledgment. The default
   memory path is unchanged.
+
+## [0.8.61] - 2026-12-15 (engine local candidate, unreleased)
+
+- Accelerated bit-exact ordered CPU matvec in `titan_native/src/numeric.cpp`
+  with SSE2 independent row-lane kernels (strict per-row IEEE-754 binary64
+  accumulation, `-fno-fast-math -ffp-contract=off`):
+  - `Q4_0` 8-row/4-row SSE2 (`ordered_q4_eight`, `ordered_q4_four`, `ordered_q4_block`),
+  - `Q8_0` 8-row/4-row SSE2 (`ordered_q8_eight`, `ordered_q8_four`, `ordered_q8_block`),
+  - `Q4_K` / `Q5_K` / `Q6_K` 4-row SSE2 (`ordered_affine_k_four<4|5>`, `ordered_q6k_four`),
+  - Enabled universal ordered `F32` / `Q2_K` / `Q3_K` paths across all architectures.
+- Verified single-core paired AB/BA speedup (`benchmarks/engine_simd_rowlane/result-cpu.json`,
+  `docs/benchmarks/2026-12-15-engine-simd-rowlane.ru.md`):
+  - `llama_q4_0`: **6.63×** (`2709.80 -> 408.68 ms`, `−84.92%`),
+  - `qwen2_q4_0`: **6.50×** (`2741.60 -> 421.50 ms`, `−84.63%`),
+  - `llama_q8_0`: **5.30×** (`2702.32 -> 509.86 ms`, `−81.13%`),
+  - `qwen2_q8_0`: **5.28×** (`2776.60 -> 526.00 ms`, `−81.06%`),
+  - `llama_q5_k`: **4.77×** (`2657.43 -> 556.66 ms`, `−79.05%`),
+  - `llama_q4_k`: **3.77×** (`1747.76 -> 463.85 ms`, `−73.46%`),
+  - `llama_q6_k`: **3.10×** (`2007.31 -> 647.67 ms`, `−67.73%`),
+  with 100% bit-exact token IDs and stdout SHA-256 digests (`stdout_digest_exact: true`).
+- Full Linux GCC 14 CTest passes **825/825** and `titan_native/tools/audit.py` passes cleanly.
+
+## [0.8.60] - 2026-12-15 (engine local candidate, unreleased)
+
+- Integrated `E-QWEN4-HC-INIT` (`nexus-titan --qwen4-hc-init`): bounded Q5_K
+  `token_embd.weight` row read into 4×2048 HC initial streams.
+- Implemented `E-QWEN4-HC-ATTN-PRENORM` (`nexus-titan --qwen4-hc-attn-prenorm`):
+  layer 0 per-stream RMSNorm (`eps=1e-6`) + `blk.0.hc_attn_norm.weight` F32 `[8192]`
+  multiplication, verified 8192/8192 bitwise against Hero `v0.7.4` ggml CPU
+  across 3 window sizes (`4096`, `8192`, `1 MiB`).
+- Implemented `E-QWEN4-HC-COMBINE` (`nexus-titan --qwen4-hc-combine`):
+  HC residual scatter-combine `residual + block_out * (2 * sigmoid(inject))`,
+  verified 8192/8192 bitwise against Hero `v0.7.4` ggml CPU.
+- Full Linux GCC 14 CTest suite passes 825/825. Default routing and S25/S26 unchanged.
+
+## [0.8.57] - 2026-12-15 (engine candidate, unreleased)
+
+- Add explicit [two-CPU gate/up scheduling](titan_native/docs/S26-gateup.ru.md)
+  for S26 Qwen2.5 chat. Keep ordered per-row math, one identity-checked
+  source, and the same aggregate window budget. Refuse insufficient
+  CPU affinity instead of silently selecting another path.
+- Verify identical logits, deterministic first error, cancellation and
+  resource release. Literal S25, Q4 row kernels and default selection
+  are unchanged.
+
+## [0.8.56] - 2026-12-15 (engine candidate, unreleased)
+
+- Add the explicit `nexus-titan --qwen4-encode` and `--qwen4-render`
+  vocabulary commands for the checked Qwen4Exp GGUF profile. The standalone
+  tokenizer handles Unicode marks, whole-piece lookup, literal/control tokens,
+  and raw bytes. Text EOS is separate from PLE state. The profile does not
+  read tensor data or enable inference, and does not change Qwen2 or routing.
+  See [the vocabulary contract](titan_native/docs/Qwen4Exp-vocab.ru.md).
+
+## [0.8.54] - 2026-12-15 (engine candidate, unreleased)
+
+- Add one opt-in Qwen2.5 chat turn through `nexus-titan --qwen2-chat` and
+  `Qwen2CPU.chat()` on the supported Linux CPU profile. The known ChatML
+  formats keep caller markers literal, reject unknown templates and recognize
+  the Instruct stop pair. The existing literal S25 API and default routing
+  are unchanged. See [the standalone chat contract](titan_native/docs/S26-qwen2-chat.ru.md)
+  and [the measured comparison](docs/benchmarks/2026-12-15-engine-qwen2-chat.ru.md).
+
+## [0.8.52] - 2026-12-15 (engine candidate, unreleased)
+
+- Integrate the checked literal Qwen2.5 Linux CPU input path
+  (`nexus-titan --qwen2-decode-text`) and explicit installed-wheel client
+  `Qwen2CPU`. Control EOS or fixed steps, bytes or strict text, resource
+  limits and worker SHA-256. Chat, default routing, PLE and quantized math
+  are unchanged. See [the standalone client contract](titan_native/docs/S25-python.ru.md).
+
+## [0.8.50] - 2026-12-15 (engine candidate, unreleased)
+
+- Integrate the independently checked Qwen4Exp PLE dependency chain and one
+  explicit CPU step (`nexus-titan --qwen4-ple-step`): selected rows, projection,
+  gate, causal convolution, and residual. The caller supplies hidden values and
+  explicit history. This does not enable full Qwen4 inference or change S25.
+  See [the supported CLI contract](titan_native/docs/Qwen4Exp-ple-step.ru.md).
+
+## [0.8.48] - 2026-12-15 (engine candidate, unreleased)
+
+- Evaluate four independent rows in the ordered Llama F32 output projection on
+  Linux x86-64. The measured median improves for `--serve-v1`; cancellable
+  requests keep the established path. See
+  [E-PERF-LLAMA-HEAD](docs/benchmarks/2026-12-15-engine-llama-head.ru.md)
+  for exact-logit checks, scope and mixed latency tails.
+
+## [0.8.44] - 2026-12-15 (engine candidate, unreleased)
+
+- Optimize ordered Llama CPU matrix-vector products for F32 and Q2_K through Q6_K
+  while preserving column order, input checks and window limits.
+  See [E-PERF-KDOT](docs/benchmarks/2026-12-15-engine-kdot.ru.md) for measured
+  gains versus the prior engine and worse p95 on some workloads. Still slower
+  than v0.7.4 on the matched resident tests. No Qwen or public API changes.
 
 ## [0.7.4] - 2026-12-14
 

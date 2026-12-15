@@ -1,0 +1,210 @@
+{
+  "scope": "one real Qwen2.5 chat turn; fixed one greedy token; CPU, v0.7.4 and explicit preframed S25",
+  "model_revision": "9217f5db79a29953eb74d5343926648285ec7e67",
+  "model_size": 428730208,
+  "model_sha256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed",
+  "candidate_source": "ffc7a1afaee2dec052f21831f61e78794ce7ea6f",
+  "previous_source": "a3e6b5edecd1f56cdd0d6ac07519427de3b5ea36",
+  "legacy_source": "ca8ba5dcb3c320b23a0d600673d9ead735b5af7b",
+  "executable_sha256": {
+    "candidate": "23eed53aee1b1651d3f25c9e20f5b12e1fd7926fd1690e3b2c37f75cd74cbc87",
+    "previous": "2d8f4b104027962a7f2a2e23b74e03b8bf4477f9e9d27f60627067f1ff7de6b5",
+    "legacy": "59ee48b444f094933f273f24a82bae64df9e358b8e2b02529c88c01c6d21fd64",
+    "stock_vocab": "f1e9de232e7931ec384a951310882f7e5f57d7aac3bd7073e43d7d82228cfdcb"
+  },
+  "cpu": 5,
+  "architecture": "x86_64",
+  "kernel": "6.18.64",
+  "threads": 1,
+  "prefill_and_output": {
+    "input_ids": [
+      151644,
+      8948,
+      198,
+      16141,
+      26753,
+      13,
+      151645,
+      198,
+      151644,
+      872,
+      198,
+      17,
+      488,
+      220,
+      17,
+      284,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+    ],
+    "output_ids": [
+      19
+    ],
+    "output_hex": "34"
+  },
+  "system": "Answer briefly.",
+  "prompt": "2 + 2 =",
+  "new_process": true,
+  "model_pages": "warmed by pinning and qualification",
+  "samples": {
+    "s26": [
+      {
+        "wall_ms": 30970.769478,
+        "cpu_ms": 30687.602000000003,
+        "rss_peak_kib": 38028,
+        "major_faults": 1,
+        "minor_faults": 10610,
+        "involuntary_switches": 599,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 2
+      },
+      {
+        "wall_ms": 30913.878786,
+        "cpu_ms": 30728.762000000002,
+        "rss_peak_kib": 38004,
+        "major_faults": 0,
+        "minor_faults": 10611,
+        "involuntary_switches": 341,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 0
+      },
+      {
+        "wall_ms": 34513.079839,
+        "cpu_ms": 34360.944,
+        "rss_peak_kib": 38044,
+        "major_faults": 0,
+        "minor_faults": 10613,
+        "involuntary_switches": 806,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 2
+      }
+    ],
+    "s25_preframed": [
+      {
+        "wall_ms": 28971.62754,
+        "cpu_ms": 28704.063000000002,
+        "rss_peak_kib": 28936,
+        "major_faults": 0,
+        "minor_faults": 7969,
+        "involuntary_switches": 657,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 1
+      },
+      {
+        "wall_ms": 28852.086553,
+        "cpu_ms": 28700.777000000002,
+        "rss_peak_kib": 28852,
+        "major_faults": 1,
+        "minor_faults": 7965,
+        "involuntary_switches": 315,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 1
+      },
+      {
+        "wall_ms": 33828.516629,
+        "cpu_ms": 33716.552,
+        "rss_peak_kib": 28932,
+        "major_faults": 0,
+        "minor_faults": 7966,
+        "involuntary_switches": 480,
+        "window_bytes": 1048576,
+        "work_bytes": 1906984,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 1
+      }
+    ],
+    "v074_chat": [
+      {
+        "wall_ms": 2814.212326,
+        "cpu_ms": 2810.0449999999996,
+        "rss_peak_kib": 482004,
+        "major_faults": 0,
+        "minor_faults": 26072,
+        "involuntary_switches": 12,
+        "effective_ctx": 256,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 0
+      },
+      {
+        "wall_ms": 3043.444929,
+        "cpu_ms": 3023.5440000000003,
+        "rss_peak_kib": 481972,
+        "major_faults": 0,
+        "minor_faults": 26075,
+        "involuntary_switches": 42,
+        "effective_ctx": 256,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 2
+      },
+      {
+        "wall_ms": 2911.834871,
+        "cpu_ms": 2900.495,
+        "rss_peak_kib": 482032,
+        "major_faults": 0,
+        "minor_faults": 26073,
+        "involuntary_switches": 37,
+        "effective_ctx": 256,
+        "token_ids": [
+          19
+        ],
+        "bytes_hex": "34",
+        "order": 0
+      }
+    ]
+  },
+  "p95": "NOT RUN; insufficient samples",
+  "median": {
+    "s26": {
+      "wall_ms": 30970.769478,
+      "cpu_ms": 30728.762000000002,
+      "rss_peak_kib": 38028
+    },
+    "s25_preframed": {
+      "wall_ms": 28971.62754,
+      "cpu_ms": 28704.063000000002,
+      "rss_peak_kib": 28932
+    },
+    "v074_chat": {
+      "wall_ms": 2911.834871,
+      "cpu_ms": 2900.495,
+      "rss_peak_kib": 482004
+    }
+  }
+}

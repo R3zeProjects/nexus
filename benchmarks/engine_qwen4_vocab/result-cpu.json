@@ -1,0 +1,771 @@
+{
+  "scope": "exact pinned Qwen4Exp vocabulary only; no tensor blobs, graph, response generation or full model timing",
+  "reference_source": "ca8ba5dcb3c320b23a0d600673d9ead735b5af7b",
+  "header_sha256": "4e6bb9e80917f69b7fe903f6e897a35749cf70c8b1385897e37d826e326db672",
+  "candidate_sha256": "2d4aa40c91f43bbd8dfebf63f9e5b0079e2496a6f7be4b4e24163cf1bda10a8d",
+  "reference_sha256": "50dc71acb178d1aef74d1ef76c2a58216ee298f3ed909276cf5e25e1169a156a",
+  "vocab_fixture_sha256": "525c4b76e88a1a0387ac6a159afb266f14ad58ca6c0c6c1287f63e206a690f8e",
+  "source": {
+    "new": {
+      "vocab_size": 248320,
+      "read_end": 11007308,
+      "text_eos": 248046,
+      "padding": 248044,
+      "old_qwen2_refuses": true,
+      "generation": false
+    },
+    "stock": {
+      "vocab_size": 248320,
+      "generation": false
+    }
+  },
+  "unique_inputs": 21,
+  "comparisons_by_mode": {
+    "L": 21,
+    "A": 21
+  },
+  "parity_id_count": 398,
+  "cases": [
+    {
+      "mode": "L",
+      "text": "",
+      "ids": [],
+      "shown": "",
+      "hidden": ""
+    },
+    {
+      "mode": "L",
+      "text": "Hello, world!",
+      "ids": [
+        9419,
+        11,
+        1814,
+        0
+      ],
+      "shown": "48656c6c6f2c20776f726c6421",
+      "hidden": "48656c6c6f2c20776f726c6421"
+    },
+    {
+      "mode": "L",
+      "text": "café café, we're not 124.",
+      "ids": [
+        895,
+        56868,
+        39579,
+        52033,
+        11,
+        567,
+        2224,
+        524,
+        220,
+        16,
+        17,
+        19,
+        13
+      ],
+      "shown": "636166c3a92063616665cc812c207765277265206e6f74203132342e",
+      "hidden": "636166c3a92063616665cc812c207765277265206e6f74203132342e"
+    },
+    {
+      "mode": "L",
+      "text": "é̈ áb ́x",
+      "ids": [
+        68,
+        52033,
+        136,
+        230,
+        264,
+        52033,
+        65,
+        220,
+        52033,
+        87
+      ],
+      "shown": "65cc81cc882061cc816220cc8178",
+      "hidden": "65cc81cc882061cc816220cc8178"
+    },
+    {
+      "mode": "L",
+      "text": "नमस्ते दुनिया",
+      "ids": [
+        58069,
+        84237,
+        150104,
+        153348,
+        184642,
+        235886
+      ],
+      "shown": "e0a4a8e0a4aee0a4b8e0a58de0a4a4e0a58720e0a4a6e0a581e0a4a8e0a4bfe0a4afe0a4be",
+      "hidden": "e0a4a8e0a4aee0a4b8e0a58de0a4a4e0a58720e0a4a6e0a581e0a4a8e0a4bfe0a4afe0a4be"
+    },
+    {
+      "mode": "L",
+      "text": "বাংলা ভাষা",
+      "ids": [
+        188623,
+        150521,
+        151185,
+        155801,
+        39947,
+        149187,
+        39947
+      ],
+      "shown": "e0a6ace0a6bee0a682e0a6b2e0a6be20e0a6ade0a6bee0a6b7e0a6be",
+      "hidden": "e0a6ace0a6bee0a682e0a6b2e0a6be20e0a6ade0a6bee0a6b7e0a6be"
+    },
+    {
+      "mode": "L",
+      "text": "வணக்கம், தமிழ்.",
+      "ids": [
+        149608,
+        150229,
+        152246,
+        150075,
+        11,
+        238318,
+        44808,
+        13
+      ],
+      "shown": "e0aeb5e0aea3e0ae95e0af8de0ae95e0aeaee0af8d2c20e0aea4e0aeaee0aebfe0aeb4e0af8d2e",
+      "hidden": "e0aeb5e0aea3e0ae95e0af8de0ae95e0aeaee0af8d2c20e0aea4e0aeaee0aebfe0aeb4e0af8d2e"
+    },
+    {
+      "mode": "L",
+      "text": "การทดสอบภาษาไทย",
+      "ids": [
+        90637,
+        181547,
+        229936
+      ],
+      "shown": "e0b881e0b8b2e0b8a3e0b897e0b894e0b8aae0b8ade0b89ae0b8a0e0b8b2e0b8a9e0b8b2e0b984e0b897e0b8a2",
+      "hidden": "e0b881e0b8b2e0b8a3e0b897e0b894e0b8aae0b8ade0b89ae0b8a0e0b8b2e0b8a9e0b8b2e0b984e0b897e0b8a2"
+    },
+    {
+      "mode": "L",
+      "text": "  你好、世界。\r\n さようなら\n",
+      "ids": [
+        220,
+        220,
+        109266,
+        5205,
+        96748,
+        1710,
+        317,
+        160417,
+        148564,
+        150066,
+        198
+      ],
+      "shown": "2020e4bda0e5a5bde38081e4b896e7958ce380820d0a20e38195e38288e38186e381aae382890a",
+      "hidden": "2020e4bda0e5a5bde38081e4b896e7958ce380820d0a20e38195e38288e38186e381aae382890a"
+    },
+    {
+      "mode": "L",
+      "text": "x<|im_end|><|im_start|><think></think>y",
+      "ids": [
+        87,
+        27,
+        91,
+        316,
+        6018,
+        91,
+        1721,
+        91,
+        316,
+        4747,
+        91,
+        1721,
+        26003,
+        1419,
+        26003,
+        79404
+      ],
+      "shown": "783c7c696d5f656e647c3e3c7c696d5f73746172747c3e3c7468696e6b3e3c2f7468696e6b3e79",
+      "hidden": "783c7c696d5f656e647c3e3c7c696d5f73746172747c3e3c7468696e6b3e3c2f7468696e6b3e79"
+    },
+    {
+      "mode": "L",
+      "text": "<|endoftext|><|video_pad|><|vision_start|>",
+      "ids": [
+        27,
+        91,
+        8426,
+        703,
+        419,
+        91,
+        1721,
+        91,
+        9691,
+        29302,
+        91,
+        1721,
+        91,
+        12640,
+        4747,
+        91,
+        29
+      ],
+      "shown": "3c7c656e646f66746578747c3e3c7c766964656f5f7061647c3e3c7c766973696f6e5f73746172747c3e",
+      "hidden": "3c7c656e646f66746578747c3e3c7c766964656f5f7061647c3e3c7c766973696f6e5f73746172747c3e"
+    },
+    {
+      "mode": "L",
+      "text": "emoji 😀👋🏽 and ✈️ ٣٢次 — 124",
+      "ids": [
+        36280,
+        87209,
+        9008,
+        239,
+        233,
+        9008,
+        237,
+        121,
+        321,
+        24708,
+        230,
+        29545,
+        220,
+        149,
+        96,
+        149,
+        95,
+        96157,
+        1892,
+        220,
+        16,
+        17,
+        19
+      ],
+      "shown": "656d6f6a6920f09f9880f09f918bf09f8fbd20616e6420e29c88efb88f20d9a3d9a2e6aca120e2809420313234",
+      "hidden": "656d6f6a6920f09f9880f09f918bf09f8fbd20616e6420e29c88efb88f20d9a3d9a2e6aca120e2809420313234"
+    },
+    {
+      "mode": "L",
+      "text": "  We're fine.\r\n x's!",
+      "ids": [
+        220,
+        1165,
+        2224,
+        6699,
+        13,
+        317,
+        830,
+        579,
+        0
+      ],
+      "shown": "202057652772652066696e652e0d0a2078277321",
+      "hidden": "202057652772652066696e652e0d0a2078277321"
+    },
+    {
+      "mode": "L",
+      "text": "anjutnya yarakat вляем вляться",
+      "ids": [
+        155791,
+        374,
+        26980,
+        266,
+        5624,
+        13302,
+        148281,
+        5624,
+        13302,
+        151381
+      ],
+      "shown": "616e6a75746e796120796172616b617420d0b2d0bbd18fd0b5d0bc20d0b2d0bbd18fd182d18cd181d18f",
+      "hidden": "616e6a75746e796120796172616b617420d0b2d0bbd18fd0b5d0bc20d0b2d0bbd18fd182d18cd181d18f"
+    },
+    {
+      "mode": "L",
+      "text": "abc\u0000end",
+      "ids": [
+        13290,
+        188,
+        400
+      ],
+      "shown": "61626300656e64",
+      "hidden": "61626300656e64"
+    },
+    {
+      "mode": "L",
+      "text": " {\t42}\r\n\n  a",
+      "ids": [
+        313,
+        197,
+        19,
+        17,
+        92,
+        78035,
+        220,
+        264
+      ],
+      "shown": "207b0934327d0d0a0a202061",
+      "hidden": "207b0934327d0d0a0a202061"
+    },
+    {
+      "mode": "L",
+      "text": "a‍b U+200D   éß  ",
+      "ids": [
+        64,
+        373,
+        235,
+        65,
+        533,
+        10,
+        17,
+        15,
+        15,
+        35,
+        256,
+        378,
+        52033,
+        7746,
+        618,
+        107
+      ],
+      "shown": "61e2808d6220552b3230304420202065cc81c39f20e280af",
+      "hidden": "61e2808d6220552b3230304420202065cc81c39f20e280af"
+    },
+    {
+      "mode": "L",
+      "text": "བོད་ཡིག ཚོད་ལྟ",
+      "ids": [
+        169711,
+        169581,
+        169594,
+        153117,
+        60313,
+        94,
+        158992,
+        169537,
+        27076,
+        121,
+        248,
+        169581,
+        169594,
+        153117,
+        60313,
+        96,
+        156,
+        122,
+        253
+      ],
+      "shown": "e0bd96e0bdbce0bd91e0bc8be0bda1e0bdb2e0bd8220e0bd9ae0bdbce0bd91e0bc8be0bda3e0be9f",
+      "hidden": "e0bd96e0bdbce0bd91e0bc8be0bda1e0bdb2e0bd8220e0bd9ae0bdbce0bd91e0bc8be0bda3e0be9f"
+    },
+    {
+      "mode": "L",
+      "text": "ḍḥṡ ́a 1979",
+      "ids": [
+        157,
+        116,
+        235,
+        157,
+        116,
+        98,
+        157,
+        117,
+        94,
+        220,
+        52033,
+        64,
+        220,
+        16,
+        24,
+        22,
+        24
+      ],
+      "shown": "e1b88de1b8a5e1b9a120cc81612031393739",
+      "hidden": "e1b88de1b8a5e1b9a120cc81612031393739"
+    },
+    {
+      "mode": "L",
+      "text": "٣٢ فارسی، العربية!",
+      "ids": [
+        149,
+        96,
+        149,
+        95,
+        184113,
+        149680,
+        66459,
+        171405,
+        0
+      ],
+      "shown": "d9a3d9a220d981d8a7d8b1d8b3db8cd88c20d8a7d984d8b9d8b1d8a8d98ad8a921",
+      "hidden": "d9a3d9a220d981d8a7d8b1d8b3db8cd88c20d8a7d984d8b9d8b1d8a8d98ad8a921"
+    },
+    {
+      "mode": "L",
+      "text": " \n\n ",
+      "ids": [
+        4558,
+        220
+      ],
+      "shown": "200a0a20",
+      "hidden": "200a0a20"
+    },
+    {
+      "mode": "A",
+      "text": "",
+      "ids": [],
+      "shown": "",
+      "hidden": ""
+    },
+    {
+      "mode": "A",
+      "text": "Hello, world!",
+      "ids": [
+        9419,
+        11,
+        1814,
+        0
+      ],
+      "shown": "48656c6c6f2c20776f726c6421",
+      "hidden": "48656c6c6f2c20776f726c6421"
+    },
+    {
+      "mode": "A",
+      "text": "café café, we're not 124.",
+      "ids": [
+        895,
+        56868,
+        39579,
+        52033,
+        11,
+        567,
+        2224,
+        524,
+        220,
+        16,
+        17,
+        19,
+        13
+      ],
+      "shown": "636166c3a92063616665cc812c207765277265206e6f74203132342e",
+      "hidden": "636166c3a92063616665cc812c207765277265206e6f74203132342e"
+    },
+    {
+      "mode": "A",
+      "text": "é̈ áb ́x",
+      "ids": [
+        68,
+        52033,
+        136,
+        230,
+        264,
+        52033,
+        65,
+        220,
+        52033,
+        87
+      ],
+      "shown": "65cc81cc882061cc816220cc8178",
+      "hidden": "65cc81cc882061cc816220cc8178"
+    },
+    {
+      "mode": "A",
+      "text": "नमस्ते दुनिया",
+      "ids": [
+        58069,
+        84237,
+        150104,
+        153348,
+        184642,
+        235886
+      ],
+      "shown": "e0a4a8e0a4aee0a4b8e0a58de0a4a4e0a58720e0a4a6e0a581e0a4a8e0a4bfe0a4afe0a4be",
+      "hidden": "e0a4a8e0a4aee0a4b8e0a58de0a4a4e0a58720e0a4a6e0a581e0a4a8e0a4bfe0a4afe0a4be"
+    },
+    {
+      "mode": "A",
+      "text": "বাংলা ভাষা",
+      "ids": [
+        188623,
+        150521,
+        151185,
+        155801,
+        39947,
+        149187,
+        39947
+      ],
+      "shown": "e0a6ace0a6bee0a682e0a6b2e0a6be20e0a6ade0a6bee0a6b7e0a6be",
+      "hidden": "e0a6ace0a6bee0a682e0a6b2e0a6be20e0a6ade0a6bee0a6b7e0a6be"
+    },
+    {
+      "mode": "A",
+      "text": "வணக்கம், தமிழ்.",
+      "ids": [
+        149608,
+        150229,
+        152246,
+        150075,
+        11,
+        238318,
+        44808,
+        13
+      ],
+      "shown": "e0aeb5e0aea3e0ae95e0af8de0ae95e0aeaee0af8d2c20e0aea4e0aeaee0aebfe0aeb4e0af8d2e",
+      "hidden": "e0aeb5e0aea3e0ae95e0af8de0ae95e0aeaee0af8d2c20e0aea4e0aeaee0aebfe0aeb4e0af8d2e"
+    },
+    {
+      "mode": "A",
+      "text": "การทดสอบภาษาไทย",
+      "ids": [
+        90637,
+        181547,
+        229936
+      ],
+      "shown": "e0b881e0b8b2e0b8a3e0b897e0b894e0b8aae0b8ade0b89ae0b8a0e0b8b2e0b8a9e0b8b2e0b984e0b897e0b8a2",
+      "hidden": "e0b881e0b8b2e0b8a3e0b897e0b894e0b8aae0b8ade0b89ae0b8a0e0b8b2e0b8a9e0b8b2e0b984e0b897e0b8a2"
+    },
+    {
+      "mode": "A",
+      "text": "  你好、世界。\r\n さようなら\n",
+      "ids": [
+        220,
+        220,
+        109266,
+        5205,
+        96748,
+        1710,
+        317,
+        160417,
+        148564,
+        150066,
+        198
+      ],
+      "shown": "2020e4bda0e5a5bde38081e4b896e7958ce380820d0a20e38195e38288e38186e381aae382890a",
+      "hidden": "2020e4bda0e5a5bde38081e4b896e7958ce380820d0a20e38195e38288e38186e381aae382890a"
+    },
+    {
+      "mode": "A",
+      "text": "x<|im_end|><|im_start|><think></think>y",
+      "ids": [
+        87,
+        248046,
+        248045,
+        248068,
+        248069,
+        88
+      ],
+      "shown": "783c7c696d5f656e647c3e3c7c696d5f73746172747c3e3c7468696e6b3e3c2f7468696e6b3e79",
+      "hidden": "7879"
+    },
+    {
+      "mode": "A",
+      "text": "<|endoftext|><|video_pad|><|vision_start|>",
+      "ids": [
+        248044,
+        248057,
+        248053
+      ],
+      "shown": "3c7c656e646f66746578747c3e3c7c766964656f5f7061647c3e3c7c766973696f6e5f73746172747c3e",
+      "hidden": ""
+    },
+    {
+      "mode": "A",
+      "text": "emoji 😀👋🏽 and ✈️ ٣٢次 — 124",
+      "ids": [
+        36280,
+        87209,
+        9008,
+        239,
+        233,
+        9008,
+        237,
+        121,
+        321,
+        24708,
+        230,
+        29545,
+        220,
+        149,
+        96,
+        149,
+        95,
+        96157,
+        1892,
+        220,
+        16,
+        17,
+        19
+      ],
+      "shown": "656d6f6a6920f09f9880f09f918bf09f8fbd20616e6420e29c88efb88f20d9a3d9a2e6aca120e2809420313234",
+      "hidden": "656d6f6a6920f09f9880f09f918bf09f8fbd20616e6420e29c88efb88f20d9a3d9a2e6aca120e2809420313234"
+    },
+    {
+      "mode": "A",
+      "text": "  We're fine.\r\n x's!",
+      "ids": [
+        220,
+        1165,
+        2224,
+        6699,
+        13,
+        317,
+        830,
+        579,
+        0
+      ],
+      "shown": "202057652772652066696e652e0d0a2078277321",
+      "hidden": "202057652772652066696e652e0d0a2078277321"
+    },
+    {
+      "mode": "A",
+      "text": "anjutnya yarakat вляем вляться",
+      "ids": [
+        155791,
+        374,
+        26980,
+        266,
+        5624,
+        13302,
+        148281,
+        5624,
+        13302,
+        151381
+      ],
+      "shown": "616e6a75746e796120796172616b617420d0b2d0bbd18fd0b5d0bc20d0b2d0bbd18fd182d18cd181d18f",
+      "hidden": "616e6a75746e796120796172616b617420d0b2d0bbd18fd0b5d0bc20d0b2d0bbd18fd182d18cd181d18f"
+    },
+    {
+      "mode": "A",
+      "text": "abc\u0000end",
+      "ids": [
+        13290,
+        188,
+        400
+      ],
+      "shown": "61626300656e64",
+      "hidden": "61626300656e64"
+    },
+    {
+      "mode": "A",
+      "text": " {\t42}\r\n\n  a",
+      "ids": [
+        313,
+        197,
+        19,
+        17,
+        92,
+        78035,
+        220,
+        264
+      ],
+      "shown": "207b0934327d0d0a0a202061",
+      "hidden": "207b0934327d0d0a0a202061"
+    },
+    {
+      "mode": "A",
+      "text": "a‍b U+200D   éß  ",
+      "ids": [
+        64,
+        373,
+        235,
+        65,
+        533,
+        10,
+        17,
+        15,
+        15,
+        35,
+        256,
+        378,
+        52033,
+        7746,
+        618,
+        107
+      ],
+      "shown": "61e2808d6220552b3230304420202065cc81c39f20e280af",
+      "hidden": "61e2808d6220552b3230304420202065cc81c39f20e280af"
+    },
+    {
+      "mode": "A",
+      "text": "བོད་ཡིག ཚོད་ལྟ",
+      "ids": [
+        169711,
+        169581,
+        169594,
+        153117,
+        60313,
+        94,
+        158992,
+        169537,
+        27076,
+        121,
+        248,
+        169581,
+        169594,
+        153117,
+        60313,
+        96,
+        156,
+        122,
+        253
+      ],
+      "shown": "e0bd96e0bdbce0bd91e0bc8be0bda1e0bdb2e0bd8220e0bd9ae0bdbce0bd91e0bc8be0bda3e0be9f",
+      "hidden": "e0bd96e0bdbce0bd91e0bc8be0bda1e0bdb2e0bd8220e0bd9ae0bdbce0bd91e0bc8be0bda3e0be9f"
+    },
+    {
+      "mode": "A",
+      "text": "ḍḥṡ ́a 1979",
+      "ids": [
+        157,
+        116,
+        235,
+        157,
+        116,
+        98,
+        157,
+        117,
+        94,
+        220,
+        52033,
+        64,
+        220,
+        16,
+        24,
+        22,
+        24
+      ],
+      "shown": "e1b88de1b8a5e1b9a120cc81612031393739",
+      "hidden": "e1b88de1b8a5e1b9a120cc81612031393739"
+    },
+    {
+      "mode": "A",
+      "text": "٣٢ فارسی، العربية!",
+      "ids": [
+        149,
+        96,
+        149,
+        95,
+        184113,
+        149680,
+        66459,
+        171405,
+        0
+      ],
+      "shown": "d9a3d9a220d981d8a7d8b1d8b3db8cd88c20d8a7d984d8b9d8b1d8a8d98ad8a921",
+      "hidden": "d9a3d9a220d981d8a7d8b1d8b3db8cd88c20d8a7d984d8b9d8b1d8a8d98ad8a921"
+    },
+    {
+      "mode": "A",
+      "text": " \n\n ",
+      "ids": [
+        4558,
+        220
+      ],
+      "shown": "200a0a20",
+      "hidden": "200a0a20"
+    }
+  ],
+  "timing": {
+    "scope": "after vocabulary load: encode and both renders only, excluding I/O and JSON",
+    "cpu": 5,
+    "samples_per_side": 5376,
+    "median_ns": {
+      "new": 2433.0,
+      "stock": 4507.0
+    }
+  }
+}
