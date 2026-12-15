@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.59] - 2026-12-15 (Titan working candidate)
+
+- Added explicit `--joined-projection-workers 2` and `JoinedNative(projection_workers=2)`
+  for the exact accepted [engine 0.8.57 kit](docs/TITAN-NATIVE-S26.ru.md).
+  The previous S26 kit and one worker remain supported. No fallback on one
+  CPU, no automatic switch of the default `nexus native`, and no changes
+  to chat/ask, Studio or memory.
+- Added clean-install verification for both kits, model and worker pins,
+  exact synthetic answers and explicit legacy rollback. A faster pair of
+  projections does not close the Qwen2.5 latency gap against v0.7.4.
+
 ## [0.8.55] - 2026-12-15 (Titan working candidate)
 
 - Added an explicit [S26 route for `nexus native`](docs/TITAN-NATIVE-S26.ru.md)
