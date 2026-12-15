@@ -55,7 +55,8 @@ struct Config {
     int ram_free_mib = 0, working_mib = 0;
     int answers_mib = 8, states_mib = 0, slots = 3, stride = 128;
     bool reuse = true, repack = true, expert_split = false, stock_greedy = false;
-    int experts_mib = 0, cpu_share = 0;
+    int experts_mib = 0, cpu_share = 0, experts_active = 0, experts_active_mid = 0, moe_layer_stride = 0, ram_cap_mib = 0, hybrid_expert_window_mib = 0;
+    float moe_promote_crf = 0.0f;
     std::string k_cache = "f16", v_cache = "f16";
 };
 
@@ -115,6 +116,17 @@ inline Config parse(int argc, char ** argv) {
         else if (flag == "--ubatch") c.micro = number(value, 1, 65536);
         else if (flag == "--moe-cache-mib") c.experts_mib = number(value, 0, 1048576);
         else if (flag == "--cpu-share-percent") c.cpu_share = number(value, 0, 100);
+        else if (flag == "--experts-active") c.experts_active = number(value, 0, 256);
+        else if (flag == "--experts-active-mid") c.experts_active_mid = number(value, 0, 256);
+        else if (flag == "--moe-layer-stride") c.moe_layer_stride = number(value, 0, 64);
+        else if (flag == "--hybrid-expert-window-mib") c.hybrid_expert_window_mib = number(value, 0, 1048576);
+        else if (flag == "--moe-promote-crf") {
+            size_t n = 0;
+            const float x = std::stof(value, &n);
+            if (n != value.length() || x < 0.0f || x > 1000.0f) throw std::invalid_argument("out_of_range");
+            c.moe_promote_crf = x;
+        }
+        else if (flag == "--ram-cap-mib") c.ram_cap_mib = number(value, 0, 1048576);
         else if (flag == "--k-cache") { c.k_cache = value;k_explicit=true; }
         else if (flag == "--v-cache") { c.v_cache = value;v_explicit=true; }
         else if (flag == "--gpu-mib") c.gpu_mib = number(value, 0, 1048576);
@@ -250,6 +262,16 @@ inline Host host_snapshot() {
     now.available = linux_bytes("/proc/meminfo", "MemAvailable:");
 #endif
     return now;
+}
+
+inline void trim_ram_after_turn(int ram_cap_mib) {
+    if (ram_cap_mib <= 0) return;
+#ifdef _WIN32
+    const auto h = host_snapshot();
+    if (h.rss > uint64_t(ram_cap_mib) * MiB) {
+        SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
+    }
+#endif
 }
 
 struct Limits {

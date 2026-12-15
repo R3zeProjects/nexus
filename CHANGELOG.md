@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.5] - 2026-12-15
+
+### Added & Optimized (Hero Hybrid Engine Line — `< 0.8.0`)
+- **Qwen4-35B-A3B Hybrid Vulkan+CPU Budget Presets (`--qwen4-preset exact|balanced|turbo|performance`):**
+  runs the unmodified `40.88 GB` `Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf` model without
+  re-quantizing weights in **`2.52 GiB` VRAM** (`<= 3 GiB` budget) and **`~2.1–2.5 MiB`
+  post-turn host RAM** via `--split-experts` + `--ram-cap-mib` + `--experts-active N`
+  (automatic router weight renormalization). Measured speeds on RTX 4060 Ti (Vulkan) +
+  Ryzen 7 PRO 1700X: **`11.19 tok/s` (`exact`, 10/10 quality)**, **`15.98 tok/s` (`balanced`,
+  9.5/10 quality)**, **`17.69 tok/s` (`turbo`, 8.5/10 quality)**, and **`23.04 tok/s`
+  (`performance`, 11.6 GiB VRAM)** — a **`5.1×–10.6×`** gain over `v0.7.4` and **`2.47×–5.09×`**
+  over stock `llama.cpp` at the same VRAM budget.
+- **CPU MoE Kernel & Dispatch Refactors (`nexus_llama`):** eliminated 256-entry atomic false
+  sharing in `ggml_compute_forward_mul_mat_id`, enabled active threadpool polling, defaulted
+  large MoE (`>= 8 GiB`) `map_policy` to `"demand"` on GPU, added CRF-gated hot-expert VRAM
+  promotion (`--moe-promote-crf`), safe post-turn working-set trim (`--ram-cap-mib`), and
+  Vulkan GPU discovery in `nexus doctor`.
+- **Full Unlimited Context & Past Features Preserved:** `NexusMemory` hot/cold SQLite +
+  BM25/Vector RRF, `HotColdContextManager`, `SVYAZContextController`, `RewritingEngine`,
+  `nexus_image`, and `nexus_studio` remain intact and verified.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)

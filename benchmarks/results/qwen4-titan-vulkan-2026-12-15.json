@@ -1,0 +1,98 @@
+{
+  "schema": "nexus.qwen4.comparison.v1",
+  "date": "2026-12-15",
+  "hardware": {
+    "os": "Windows 10/11 x64",
+    "cpu": "AMD Ryzen 7 PRO 1700X (8C/16T, AVX2/FMA)",
+    "ram_gib": 31.93,
+    "gpu": "NVIDIA GeForce RTX 4060 Ti 16 GB (Vulkan, ReBAR=1, NV_coopmat2)",
+    "storage": "NVMe SSD (C: PCPS512G3, ~2803 MiB/s random 2 MiB reads)"
+  },
+  "model": {
+    "file": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+    "size_bytes": 40877348704,
+    "size_gb": 40.88,
+    "architecture": "qwen4exp",
+    "layers": 41,
+    "experts_total": 256,
+    "experts_used_default": 8,
+    "ple_table_mb": 15360.34,
+    "dense_trunk_mb": 1810.61,
+    "routed_experts_mb": 23311.94,
+    "requantized": false
+  },
+  "measured_runs": [
+    {
+      "id": "nexus_v074_baseline",
+      "source": "benchmarks/results/qwen4-vulkan-2026-12-11.json",
+      "vram_mib": 5828.6,
+      "ram_steady_mb": null,
+      "decode_tok_s": 2.18,
+      "decode_tok_s_cold": 0.84,
+      "ttft_ms": 26521.5,
+      "quality_10": 10.0,
+      "notes": "Naive --nexus-vram 6144: only 10/42 layers on GPU, 32 dense layers left on CPU"
+    },
+    {
+      "id": "stock_llama_3gb_nosplit",
+      "source": "live measured 2026-12-15 (nexus-engine.exe without --split-experts, --gpu-mib 2750)",
+      "vram_mib": 2410.8,
+      "ram_peak_mb": 11456.3,
+      "ram_end_mb": 8114.9,
+      "decode_tok_s_median": 4.53,
+      "decode_tok_s_max": 4.67,
+      "quality_10": 10.0,
+      "notes": "Only ~4/41 layers on GPU, heavy CPU dense+expert execution"
+    },
+    {
+      "id": "titan_k8_exact_3gb_warm",
+      "source": "live measured 2026-12-15 (nexus-engine-titan.exe --split-experts --gpu-mib 2750 --persistent-pool --graph-top1 --vk-tile-head)",
+      "vram_mib": 2580.0,
+      "ram_end_with_trim_mb": 2.2,
+      "decode_tok_s_warm": 11.19,
+      "decode_tok_s_strict_trim": 7.41,
+      "quality_10": 10.0,
+      "notes": "100% lossless 8/8 routed experts, all 41 dense/attention/SSM/HC/shared/output layers in 2.52 GiB VRAM"
+    },
+    {
+      "id": "titan_k4_balanced_3gb",
+      "source": "live measured 2026-12-15 (--qwen4-preset balanced: --experts-active 4, <=3 GiB VRAM)",
+      "vram_mib": 2578.5,
+      "ram_end_with_trim_mb": 2.1,
+      "decode_tok_s_warm": 15.98,
+      "decode_tok_s_strict_trim": 9.24,
+      "quality_10": 9.5,
+      "notes": "4/8 top routed experts + weight renormalization + 100% dense shared expert/PLE/HC on GPU; zero re-quantization"
+    },
+    {
+      "id": "titan_k3_turbo_3gb",
+      "source": "live measured 2026-12-15 (--qwen4-preset turbo: --experts-active 3, <=3 GiB VRAM)",
+      "vram_mib": 2578.3,
+      "ram_end_with_trim_mb": 2.5,
+      "decode_tok_s_warm": 17.69,
+      "decode_tok_s_strict_trim": 8.94,
+      "quality_10": 8.5,
+      "notes": "3/8 top routed experts + 100% dense shared expert/PLE/HC on GPU; exact math/code/EN quality verified"
+    },
+    {
+      "id": "titan_k3_perf_12gb",
+      "source": "live measured 2026-12-15 (--experts-active 3 --gpu-mib 12000 --split-experts)",
+      "vram_mib": 11850.0,
+      "decode_tok_s_warm": 23.04,
+      "quality_10": 8.5,
+      "notes": "20 full expert layers + all 41 dense layers on RTX 4060 Ti 16 GB; cuts WDDM GPU<->CPU splits from 80 to 40"
+    }
+  ],
+  "titan_native_standalone_cpu": {
+    "source": "benchmarks/engine_simd_rowlane/result-cpu.json",
+    "speedup_range": "3.10x - 6.63x",
+    "llama_q4_0_speedup": 6.631,
+    "qwen2_q4_0_speedup": 6.504,
+    "llama_q8_0_speedup": 5.3,
+    "llama_q5_k_speedup": 4.774,
+    "llama_q4_k_speedup": 3.768,
+    "llama_q6_k_speedup": 3.099,
+    "bit_exact": true,
+    "ctest_linux": "825/825"
+  }
+}

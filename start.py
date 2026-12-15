@@ -32,7 +32,11 @@ def worker_path(directory, explicit=None):
         return worker
     name = "nexus-engine.exe" if os.name == "nt" else "nexus-engine"
     out = directory.resolve() / "bin"
-    for path in (out / "Release" / name, out / name, ROOT / "bin" / name):
+    roots = [out / "Release", out, ROOT / "bin"]
+    if os.name == "nt":
+        roots.extend([Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
+    for root in roots:
+        path = root / name
         if path.is_file():
             return path
     raise ValueError("Build first with 'python start.py build', run '.\\install.ps1', or pass --worker PATH")
@@ -139,17 +143,49 @@ def make_config(args):
     model = args.model.expanduser().resolve()
     if not model.is_file():
         raise ValueError(f"GGUF file not found: {model}")
+    worker = worker_path(args.build_dir, args.worker)
+    gpu_mib = int(getattr(args, "gpu_mib", 0) or 0)
+    device = getattr(args, "device", None)
+    qwen4_preset = getattr(args, "qwen4_preset", None)
+    if qwen4_preset:
+        return NativeConfig.for_qwen4_budget(
+            worker,
+            model,
+            preset=qwen4_preset,
+            vram_mib=gpu_mib if gpu_mib > 0 else None,
+            ram_cap_mib=int(getattr(args, "ram_cap_mib", 2800) or 2800),
+            context=ctx,
+            threads=args.threads,
+            device=device or "Vulkan0",
+            request_timeout=args.timeout,
+            reuse=False,
+        )
+    weight_only = "off" if gpu_mib > 0 else "fused"
+    prefill_ring = 0 if weight_only == "off" else mode(args.flow)
+    kv_pages = "auto" if weight_only == "off" else "demand"
+    map_policy = "auto" if weight_only == "off" else "demand"
     return NativeConfig.for_model(
-        worker_path(args.build_dir, args.worker), model, weight_only="fused",
+        worker, model, weight_only=weight_only,
+        repack=False,
+        gpu_mib=gpu_mib, device=device, vk_tile_head=bool(getattr(args, "vk_tile_head", False)),
+        graph_top1=gpu_mib > 0,
         context=ctx, batch=batch, ubatch=micro, threads=args.threads, threads_batch=args.threads,
         dense_window_mib=args.dense_window_mib, dense_policy=args.dense_policy,
-        decode_policy=args.decode_policy, residual=args.residual, prefill_ring=mode(args.flow), stream_queue=events, reuse=False, snapshots_mib=0, answers_mib=0,
-        map_policy="demand", kv_pages="demand", telemetry=False, request_timeout=args.timeout,
+        decode_policy=args.decode_policy, residual=args.residual, prefill_ring=prefill_ring, stream_queue=events, reuse=False, snapshots_mib=0, answers_mib=0,
+        map_policy=map_policy, kv_pages=kv_pages, telemetry=False, request_timeout=args.timeout,
         working_mib=args.working_mib, ram_reserve_mib=args.reserve_mib, expert_window_mib=args.expert_window_mib,
+        split_experts=bool(getattr(args, "split_experts", False)),
+        experts_active=int(getattr(args, "experts_active", 0) or 0),
+        ram_cap_mib=int(getattr(args, "ram_cap_mib", 0) or 0),
     )
 
 
 def inspect(cfg):
+    if cfg.weight_only == "off":
+        plan = cfg.diagnose()
+        if plan.get("backend") not in ("CPU", "Vulkan", "CUDA"):
+            raise EngineError("unexpected_precision_or_device", stage="diagnosis")
+        return plan
     return strict_cpu_plan(cfg)
 
 
@@ -162,7 +198,8 @@ def run_prompt(session, args, prompt, flow, report=True):
         else:
             chunks.append(txt)
 
-    result = session.generate(prompt, chat=not args.raw, prefill_ring=flow, max_tokens=args.max_tokens,
+    req_flow = None if session.config.weight_only == "off" else flow
+    result = session.generate(prompt, chat=not args.raw, prefill_ring=req_flow, max_tokens=args.max_tokens,
                               reasoning_effort=args.effort, cache=False, reset=True, reuse=False, on_token=stream)
     if report:
         print()
@@ -265,6 +302,20 @@ def main():
         for field in ("context", "batch", "ubatch", "events"):
             p.add_argument("--" + field, type=int)
         p.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
+        p.add_argument("--gpu-mib", type=int, default=0,
+                       help="GPU VRAM budget in MiB (0 disables GPU offload)")
+        p.add_argument("--device", default=None,
+                       help="Explicit GPU device name from --list-devices (e.g. Vulkan0)")
+        p.add_argument("--vk-tile-head", action="store_true",
+                       help="Enable tiled Vulkan output head projection (requires --gpu-mib)")
+        p.add_argument("--qwen4-preset", choices=("exact", "balanced", "turbo", "performance"), default=None,
+                       help="Ready Qwen4-35B-A3B hybrid preset without weight re-quantization (<=3 GiB VRAM default)")
+        p.add_argument("--split-experts", action="store_true",
+                       help="Keep dense Qwen4Exp trunk on GPU while streaming cold MoE experts from host")
+        p.add_argument("--experts-active", type=int, default=0,
+                       help="Cap active routed experts per token (0 = model default, e.g. 4 for balanced, 3 for turbo)")
+        p.add_argument("--ram-cap-mib", type=int, default=0,
+                       help="Trim working set after turns when RSS exceeds this MiB cap (0 disables)")
         p.add_argument("--timeout", type=int, default=600, help="Request deadline in seconds")
         for field in ("working-mib", "reserve-mib", "expert-window-mib", "dense-window-mib"):
             p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")
@@ -291,8 +342,12 @@ def main():
     if plan.get("dense_policy", "legacy") != cfg.dense_policy:
         raise EngineError("wrong_dense_policy")
     if args.cmd == "doctor":
-        emit(dict(selection=plan, precision="original weights / F32 dot inputs and attention KV",
-                  gpu_admission="BLOCKED", gpu_metrics="NOT_MEASURED", reason="strict_gpu_kernel_unavailable",
+        gpu_active = cfg.gpu_mib > 0 and plan.get("backend") in ("Vulkan", "CUDA")
+        emit(dict(selection=plan,
+                  precision="original weights / F32 dot inputs and attention KV" if cfg.weight_only != "off" else "backend quantized dot / F16 KV",
+                  gpu_admission="ADMITTED" if gpu_active else "BLOCKED",
+                  gpu_metrics="ACTIVE" if gpu_active else "NOT_MEASURED",
+                  reason=None if gpu_active else "strict_gpu_kernel_unavailable",
                   peak_vram_baseline_bytes=None, peak_vram_candidate_bytes=None, vram_ratio=None, combined_pass=False,
                   flow=cfg.prefill_ring, events=cfg.stream_queue,
                   note="Metadata check, not an inference test, checksum or RAM guarantee."))
@@ -309,7 +364,10 @@ def main():
             raise EngineError("wrong_dense_policy")
         if h.get("residual_mode", "baseline") != cfg.residual:
             raise EngineError("wrong_residual_mode")
-        check_strict_ready(h, cfg, plan)
+        if cfg.weight_only != "off":
+            check_strict_ready(h, cfg, plan)
+        elif h.get("backend") not in ("CPU", "Vulkan", "CUDA"):
+            raise EngineError("wrong_worker_or_precision", stage="startup")
         if args.cmd == "verify":
             verify(session, args)
         elif args.cmd == "chat":

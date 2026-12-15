@@ -29,14 +29,16 @@ def _find_engine_binary() -> Path | None:
     if env_bin:
         candidates.append(Path(env_bin))
     repo_root = Path(__file__).resolve().parents[1]
-    candidates.extend(
-        [
-            Path.cwd() / "bin" / exe_name,
-            Path.cwd() / "build-flow" / "bin" / exe_name,
-            repo_root / "bin" / exe_name,
-            repo_root / "build-flow" / "bin" / exe_name,
-        ]
-    )
+    dirs = [
+        Path.cwd() / "bin",
+        Path.cwd() / "build-flow" / "bin",
+        repo_root / "bin",
+        repo_root / "build-flow" / "bin",
+    ]
+    if os.name == "nt":
+        dirs.extend([Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
+    for d in dirs:
+        candidates.append(d / exe_name)
     for cand in candidates:
         if cand.is_file():
             return cand
@@ -100,6 +102,29 @@ def _probe_environment() -> dict[str, Any]:
 
     eng = _find_engine_binary()
     info["nexus_engine_bin"] = str(eng) if eng else None
+    if info["gpu_name"] is None and eng is not None:
+        try:
+            raw = subprocess.check_output(
+                [str(eng), "--list-devices"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("{"):
+                    dev_evt = json.loads(line)
+                    gpus = [
+                        d for d in dev_evt.get("devices", [])
+                        if d.get("backend") in ("Vulkan", "CUDA") and int(d.get("total") or 0) > 0
+                    ]
+                    if gpus:
+                        best = max(gpus, key=lambda d: int(d.get("total") or 0))
+                        info["gpu_name"] = f"{best.get('description') or best.get('name')} ({best.get('backend')})"
+                        info["vram_gb"] = round(int(best["total"]) / (1024**3), 2)
+                    break
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            pass
     if eng is not None:
         isa_meta_path = eng.with_suffix(".isa.json")
         if isa_meta_path.is_file():
@@ -150,6 +175,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     )
     if info["cuda_available"]:
         print(f"CUDA GPU     : {info['gpu_name']} ({info['vram_gb']} GiB VRAM)")
+    elif info["gpu_name"]:
+        print(f"Native GPU   : {info['gpu_name']} ({info['vram_gb']} GiB VRAM)")
     else:
         print("CUDA GPU     : not detected (CPU / external server mode)")
     triton_hint = "pip install triton-windows" if os.name == "nt" else "pip install triton"

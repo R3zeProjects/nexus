@@ -1,8 +1,8 @@
-# Nexus AI (`v0.7.4`)
+# Nexus AI — Hero Hybrid Line (`v0.7.5`)
 
-**Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
+**Run 40.88 GB `Qwen4-35B-A3B` MoE LLMs (no re-quantization) in `2.52 GiB VRAM` at `11.2–17.7 tok/s` (`23.0 tok/s` in Performance mode), 6B Diffusion in `<5 GB VRAM`, unlimited `O(1)-VRAM` memory, and a full local multimodal studio on Linux & Windows consumer hardware.**
 
-[![Version](https://img.shields.io/badge/version-0.7.4-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.7.5-blue.svg)](CHANGELOG.md)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

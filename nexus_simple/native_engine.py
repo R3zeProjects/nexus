@@ -133,6 +133,10 @@ class NativeConfig:
     dense_window_mib: int = 0
     dense_policy: str = "legacy"
     decode_policy: str = "legacy"
+    experts_active: int = 0
+    ram_cap_mib: int = 0
+    moe_promote_crf: float = 0.0
+    hybrid_expert_window_mib: int = 0
 
     def __post_init__(self):
         if (
@@ -238,6 +242,14 @@ class NativeConfig:
             raise ValueError("expert placement requires GPU memory")
         if self.cpu_share_percent and not self.moe_cache_mib:
             raise ValueError("CPU share applies only to MoE cache misses")
+        if type(self.experts_active) is not int or not 0 <= self.experts_active <= 256:
+            raise ValueError("experts_active must be an integer from 0 to 256")
+        if type(self.ram_cap_mib) is not int or not 0 <= self.ram_cap_mib <= 1048576:
+            raise ValueError("ram_cap_mib must be an integer from 0 to 1048576")
+        if not isinstance(self.moe_promote_crf, (int, float)) or self.moe_promote_crf < 0.0:
+            raise ValueError("moe_promote_crf must be non-negative")
+        if type(self.hybrid_expert_window_mib) is not int or not 0 <= self.hybrid_expert_window_mib <= 1048576:
+            raise ValueError("hybrid_expert_window_mib must be an integer from 0 to 1048576")
 
     def command(self, cancel):
         args = [
@@ -330,7 +342,62 @@ class NativeConfig:
             args.append("--no-repack")
         if self.split_experts:
             args.append("--split-experts")
+        if self.experts_active:
+            args.extend(["--experts-active", str(self.experts_active)])
+        if self.ram_cap_mib:
+            args.extend(["--ram-cap-mib", str(self.ram_cap_mib)])
+        if self.moe_promote_crf > 0.0:
+            args.extend(["--moe-promote-crf", str(self.moe_promote_crf)])
+        if self.hybrid_expert_window_mib:
+            args.extend(["--hybrid-expert-window-mib", str(self.hybrid_expert_window_mib)])
         return args
+
+    @classmethod
+    def for_qwen4_budget(
+        cls,
+        executable,
+        model,
+        *,
+        preset: str = "balanced",
+        vram_mib: int | None = None,
+        ram_cap_mib: int = 2800,
+        context: int = 2048,
+        threads: int = 6,
+        device: str | None = "Vulkan0",
+        **kwargs,
+    ):
+        """Ready-to-use Qwen4-35B-A3B hybrid preset (no weight re-quantization, <=3 GiB VRAM default)."""
+        presets = {
+            "exact": (0, 2750),        # 8/8 routed experts, 10/10 exact quality
+            "balanced": (4, 2750),     # 4/8 routed experts, ~9.5/10 quality, <=3 GiB VRAM
+            "turbo": (3, 2750),        # 3/8 routed experts, ~8.5/10 quality, <=3 GiB VRAM
+            "performance": (4, 11000), # 4/8 routed experts, 11 GiB VRAM (23+ tok/s on 16 GB GPU)
+        }
+        if preset not in presets:
+            raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
+        exp_active, default_vram = presets[preset]
+        gpu_budget = default_vram if vram_mib is None else int(vram_mib)
+        merged = {
+            "weight_only": "off",
+            "repack": False,
+            "split_experts": True,
+            "map_policy": "demand",
+            "persistent_pool": True,
+            "graph_top1": True,
+            "vk_tile_head": True,
+            "device": device,
+            "gpu_mib": gpu_budget,
+            "vk_local_mib": gpu_budget + 320,
+            "gpu_reserve_mib": 1024,
+            "ram_reserve_mib": 1024,
+            "ram_cap_mib": int(ram_cap_mib),
+            "experts_active": exp_active,
+            "context": int(context),
+            "threads": int(threads),
+            "threads_batch": int(threads),
+        }
+        merged.update(kwargs)
+        return cls.for_model(executable, model, variant="qwen4", **merged)
 
     @classmethod
     def for_model(cls, executable, model, *, variant="auto", **kwargs):

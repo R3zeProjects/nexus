@@ -1956,16 +1956,18 @@ static void ggml_compute_forward_mul_mat_id(
                     continue;
                 }
 
+                if (matrix_row_counts[i02] == 0) {
+                    atomic_store_explicit((atomic_int *)(atomic_current_chunk + i02), nth, memory_order_relaxed);
+                }
                 MMID_MATRIX_ROW(i02, matrix_row_counts[i02]) = (struct mmid_row_mapping) {id, iid1};
                 matrix_row_counts[i02] += 1;
             }
         }
-    }
 
-    // reset current_chunk
-    for (int cur_a = ith; cur_a < n_as; cur_a += nth) {
-        atomic_int * current_chunk_ctr = (atomic_int *)(atomic_current_chunk + cur_a);
-        *current_chunk_ctr = nth;
+        if (params->threadpool && params->threadpool->nexus_view_lookup) {
+            params->threadpool->nexus_views =
+                params->threadpool->nexus_view_lookup(params->threadpool->nexus_view_context, src0, ids);
+        }
     }
 
     ggml_barrier(params->threadpool);
@@ -1977,12 +1979,17 @@ static void ggml_compute_forward_mul_mat_id(
             continue;
         }
 
+        const uint8_t * const * nexus_views =
+            (params->threadpool && params->threadpool->nexus_view_lookup) ? params->threadpool->nexus_views : NULL;
+
         // tiled takes over if profitable for this expert (see tiled.h)
-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+        if (!nexus_views && ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
             continue;
         }
 
-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
+        const char * src0_cur = (nexus_views && nexus_views[cur_a])
+            ? (const char *) nexus_views[cur_a]
+            : ((const char *) src0->data + cur_a * nb02);
         const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
 
@@ -2058,7 +2065,7 @@ void ggml_nexus_dag_v1(struct ggml_threadpool * pool, nx_dag_stats_v1 * stats) {
     if (pool && pool->nexus_weights==2) pool->nexus_dag=stats;
 }
 int ggml_nexus_views_v1(struct ggml_threadpool * pool, nx_expert_lookup_v1 fn, void * context) {
-    if (!pool || !pool->nexus_weights || (fn && !context)) return -1;
+    if (!pool || (fn && !context)) return -1;
     pool->nexus_view_lookup=fn;
     pool->nexus_view_context=context;
     pool->nexus_views=NULL;

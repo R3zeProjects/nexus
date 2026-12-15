@@ -1,0 +1,48 @@
+"""Tests for Qwen4-35B-A3B budget presets (no weight re-quantization)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from nexus_simple.native_engine import NativeConfig
+
+
+def test_qwen4_budget_presets_build_expected_cli(tmp_path: Path) -> None:
+    exe = tmp_path / "nexus-engine-titan.exe"
+    model = tmp_path / "Qwen4-35B-A3B-Q5_K_M.gguf"
+    exe.write_bytes(b"")
+    model.write_bytes(b"")
+
+    exact = NativeConfig.for_qwen4_budget(exe, model, preset="exact")
+    argv_exact = exact.command(tmp_path / "cancel.flag")
+    assert "--split-experts" in argv_exact
+    assert "--experts-active" not in argv_exact
+    assert "--ram-cap-mib" in argv_exact
+    assert exact.gpu_mib == 2750
+    assert exact.vk_local_mib == 3070
+    assert exact.map_policy == "demand"
+
+    bal = NativeConfig.for_qwen4_budget(exe, model, preset="balanced")
+    argv_bal = bal.command(tmp_path / "cancel.flag")
+    assert "--experts-active" in argv_bal
+    assert argv_bal[argv_bal.index("--experts-active") + 1] == "4"
+    assert bal.gpu_mib == 2750
+
+    turbo = NativeConfig.for_qwen4_budget(exe, model, preset="turbo")
+    assert turbo.experts_active == 3
+    assert turbo.gpu_mib == 2750
+
+    perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance")
+    assert perf.experts_active == 4
+    assert perf.gpu_mib == 11000
+
+
+def test_qwen4_budget_preset_rejects_unknown(tmp_path: Path) -> None:
+    exe = tmp_path / "worker"
+    model = tmp_path / "m.gguf"
+    exe.write_bytes(b"")
+    model.write_bytes(b"")
+    with pytest.raises(ValueError, match="Unknown Qwen4 preset"):
+        NativeConfig.for_qwen4_budget(exe, model, preset="invalid_mode")

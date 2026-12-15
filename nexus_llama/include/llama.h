@@ -455,6 +455,14 @@ extern "C" {
         struct llama_context * ctx_other;
         // Opt-in native greedy-only output. No raw logits, embeddings or chain samplers.
         bool nexus_top1;
+        // Opt-in active routed expert cap (0 = model default, no weight re-quantization).
+        int32_t nexus_n_expert_used;
+        // Opt-in middle-layer active routed expert cap (0 = same as nexus_n_expert_used).
+        int32_t nexus_n_expert_used_mid;
+        // Opt-in middle-layer CPU MoE stride (0/1 = all layers, 2 = odd middle layers use GPU shared expert).
+        int32_t nexus_moe_layer_stride;
+        // Opt-in CRF threshold for MoE VRAM cache promotion (0 = default cpu_share policy).
+        float moe_cache_promote_crf;
     };
 
     struct llama_model_tensor_override {

@@ -235,6 +235,7 @@ public:
         release=reinterpret_cast<Release>(ggml_backend_reg_get_proc_address(reg,"ggml_threadpool_free"));
         if (!create || !release) return;
         auto params=ggml_threadpool_params_default(std::max(threads,batch_threads));
+        params.poll=100;
         pool=create(&params);
         if (pool && profile) {
             profiler=reinterpret_cast<nx_cpu_profile_fn_v1>(ggml_backend_reg_get_proc_address(reg,"ggml_nexus_cpu_profile_v1"));
@@ -732,6 +733,7 @@ class Engine {
                 if (!publish(c.ids[i])) throw std::runtime_error("verification_length");
             }
         }
+        trim_ram_after_turn(config.ram_cap_mib);
         limits.check();
         const double elapsed = ms(start);
         const std::string finish = eos ? "stop" : "length";
@@ -791,7 +793,7 @@ public:
         mp.progress_callback = Limits::progress;
         mp.progress_callback_user_data = &limits;
 #ifndef NEXUS_REFERENCE
-        if (config.map_policy=="demand") mp.load_mode=(config.expert_window_mib || config.dense_window_mib) ?
+        if (config.map_policy=="demand" || config.hybrid_expert_window_mib) mp.load_mode=(config.expert_window_mib || config.dense_window_mib || config.hybrid_expert_window_mib) ?
             LLAMA_LOAD_MODE_MMAP_VIEWS : LLAMA_LOAD_MODE_MMAP_DEMAND;
         mp.nexus_vram_mib = limits.actual_mib - config.experts_mib;
         mp.nexus_split_experts = config.expert_split;
@@ -831,6 +833,10 @@ public:
         else if (cp.type_v != GGML_TYPE_F16) cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
         cp.moe_cache_size = cfg.experts_mib * MiB;
         cp.moe_cache_cpu_share = cfg.cpu_share / 100.0f;
+        cp.nexus_n_expert_used = cfg.experts_active;
+        cp.nexus_n_expert_used_mid = cfg.experts_active_mid;
+        cp.nexus_moe_layer_stride = cfg.moe_layer_stride;
+        cp.moe_cache_promote_crf = cfg.moe_promote_crf;
         cp.offload_kqv = cp.op_offload = limits.device != nullptr;
         const auto context_start=Clock::now();
         {
@@ -846,7 +852,7 @@ public:
         if (cfg.kv_pages=="demand" && (!kv_pages.mapped_bytes || kv_pages.fallback_bytes))
             throw std::runtime_error("kv_demand_unavailable");
         if (!ctx) throw std::runtime_error(limits.vk_rejected() ? "context_load_failed:vk_budget" : "context_load_failed");
-        if (cfg.persistent_pool) workers.bind(ctx.get(),cfg.threads,cfg.thread_batch,cfg.cpu_stripes=="on" || cfg.cpu_stripes=="adaptive",cfg.profile_cpu);
+        if (cfg.persistent_pool || cfg.hybrid_expert_window_mib) workers.bind(ctx.get(),cfg.threads,cfg.thread_batch,cfg.cpu_stripes=="on" || cfg.cpu_stripes=="adaptive",cfg.profile_cpu);
         workers.configure_weights(cfg.weight_only);
         workers.configure_bands(cfg.decode_policy);
         workers.configure_residual(cfg.residual);
@@ -855,8 +861,9 @@ public:
             dense_windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),cfg.dense_window_mib*MiB,cfg.dense_policy=="anchor");
             workers.configure_dense_views(dense_windows.get());
         }
-        if (cfg.expert_window_mib) {
-            windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),cfg.expert_window_mib*MiB);
+        if (cfg.expert_window_mib || cfg.hybrid_expert_window_mib) {
+            const int win_mib = cfg.expert_window_mib ? cfg.expert_window_mib : cfg.hybrid_expert_window_mib;
+            windows=std::make_unique<ExpertWindow>(llama_nexus_expert_source(model.get()),win_mib*MiB);
             workers.configure_views(windows.get());
         }
 #endif
@@ -945,7 +952,9 @@ public:
                 {"gpu_weight_budget_mib",limits.actual_mib-config.experts_mib},{"gpu_model_buffer_bytes",gpu_model},
                 {"requested_k_cache",config.k_cache},{"requested_v_cache",config.v_cache},
                 {"requested_moe_cache_mib",config.experts_mib},{"split_experts",config.expert_split},
-                {"cpu_share_percent",config.cpu_share},
+                {"cpu_share_percent",config.cpu_share},{"experts_active",config.experts_active},
+                {"experts_active_mid",config.experts_active_mid},{"moe_layer_stride",config.moe_layer_stride},{"hybrid_expert_window_mib",config.hybrid_expert_window_mib},
+                {"moe_promote_crf",config.moe_promote_crf},{"ram_cap_mib",config.ram_cap_mib},
                 {"gpu_all_buffer_bytes",gpu_all},{"gpu_logical_tensor_bytes",layers.empty() ? JSON(nullptr):JSON(gpu_logical)},
                 {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"repack",config.repack}};
     }
@@ -1131,7 +1140,9 @@ int run(int argc, char ** argv) {
             "  --probe-vulkan Vulkan0 (test with no GGUF)\n"
             "  --vk-local-mib N --vk-host-mib N --vk-memory auto|local|mapped\n"
             "  --vk-queue auto|compute|transfer --vk-nodes N --vk-tile-head\n"
-            "  --split-experts --moe-cache-mib N --cpu-share-percent N (Qwen4Exp only)\n";
+            "  --split-experts --moe-cache-mib N --cpu-share-percent N (Qwen4Exp only)\n"
+            "  --experts-active N --experts-active-mid N --hybrid-expert-window-mib N\n"
+            "  --moe-promote-crf F --ram-cap-mib N (sparse MoE + bounded RAM views)\n";
 #endif
         return 0;
     }
