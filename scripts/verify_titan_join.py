@@ -144,7 +144,9 @@ def main():
         lock, pin = _kit(
             root / "old-protocol", {**rows[0], "worker_sha256": args.legacy_worker_sha256}, args.legacy_worker
         )
-        _reject(lock, pin, model, "worker_eof", previous.worker)
+        # v0.7.4 emits a fatal free-form reason containing ':', outside the
+        # strict v2 reason grammar. It has not negotiated a stand-alone session.
+        _reject(lock, pin, model, "invalid_frame", previous.worker)
         _exercise(locks[1], pins[1], model, args.titan_commit, args.previous_engine_commit, latest.worker)
         _exercise(locks[0], pins[0], model, args.titan_commit, args.candidate_engine_commit, previous.worker)
         assert _hash(model) == FIXTURE_SHA256
