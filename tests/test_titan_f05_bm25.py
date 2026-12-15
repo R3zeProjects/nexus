@@ -1,7 +1,11 @@
 """F05.S03: synthetic labels, standalone CPU ranking, and v0.7.4 differential checks."""
 
 import json
+import os
 import random
+import subprocess
+import sys
+import tempfile
 import unittest
 from array import array
 from dataclasses import FrozenInstanceError, astuple
@@ -9,6 +13,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
+import nexus_f05
 from nexus_f05 import BM25Evidence, BM25Hit, BM25Index, CapacityError, Fusion
 from nexus_f05.lexical import LexicalAnalyzer
 from nexus_simple import CapacityError as HostLimit
@@ -308,3 +313,43 @@ class HostTests(unittest.TestCase):
                     actual = run(host, vectors, ComponentFactories(evidence=BM25Evidence, fusion=Fusion()))
                 self.assertEqual(actual, expected)
                 self.assertEqual(run(host, vectors, ComponentFactories()), expected)
+
+    def test_b15_stable_across_hash_seeds(self):
+        code = """
+import sys
+from nexus_f05 import BM25Evidence
+assert not {'nexus_simple','numpy','nltk'} & sys.modules.keys()
+idx = BM25Evidence(backend="fallback", scorer="python")
+for i in range(37):
+    idx.add(f"doc-{i}", f"amber jade {'opal ' * (i%4)} silver brass gold mineral{i}.")
+idx.delete_sources(["doc-1","doc-2"])
+for _ in range(2):
+    print([(h.source,h.score.hex()) for h in idx.search("opal amber gold brass jade silver mineral7", 25)])
+    idx.compact()
+"""
+        outputs = [
+            subprocess.check_output(
+                [sys.executable, "-B", "-S", "-c", code],
+                cwd=Path(nexus_f05.__file__).resolve().parents[1],
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                text=True,
+            )
+            for seed in ("0", "1", "42", "50503")
+        ]
+        self.assertEqual(len(set(outputs)), 1)
+        self.assertNotIn("[]", outputs[0])
+
+    def test_b16_reopen_deleted_source_and_restore_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            opts = {"save_dir": folder, "embed_provider": "hash_offline", "use_bpcn": False}
+            factory = ComponentFactories(evidence=BM25Evidence)
+            with NexusMemory(**opts, components=factory) as memory:
+                memory.ingest_many(["Beacon omega. Photon marker.", "Lantern amber."])
+                self.assertIn(
+                    "Photon marker.", memory.ask_context("Photon marker", min_score=1).prompt_context
+                )
+                memory.forget_entity("Beacon")
+            for components in (factory, ComponentFactories()):
+                with NexusMemory(**opts, components=components) as memory:
+                    self.assertEqual(memory.ask_context("Photon marker", min_score=1).mode, "miss")
+                    self.assertIn("Lantern amber.", memory.ask_context("Lantern", min_score=1).prompt_context)
