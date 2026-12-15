@@ -229,6 +229,9 @@ def tree(root):
         "include/titan/ple_gate.hpp",
         "src/ple_gate.cpp",
         "tests/ple/gate.cpp",
+        "include/titan/ple_conv.hpp",
+        "src/ple_conv.cpp",
+        "tests/ple/conv.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -434,6 +437,8 @@ def compile_evidence(root, build, tests, authorized=None):
             and "-fno-fast-math" in args,
             "wrong toolchain or checks",
         )
+        if key == "src/ple_conv.cpp":
+            require("-ffp-contract=off" in args, "PLE direct f32 cannot fuse the taps")
         include = [
             x
             for x in args
@@ -546,6 +551,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_read",
                 "ple_project",
                 "ple_gate",
+                "ple_conv",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -701,6 +707,7 @@ def executions(root, xml):
     names |= {f"PLE.B0{n}" for n in range(1, 5)}
     names |= {f"PLE.C0{n}" for n in range(1, 5)}
     names |= {f"PLE.D0{n}" for n in range(1, 4)}
+    names |= {f"PLE.E0{n}" for n in range(1, 4)}
     names |= {
         "PLE.process." + name
         for name in (
