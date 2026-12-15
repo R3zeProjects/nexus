@@ -9,10 +9,12 @@ from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_f05 import BM25Hit, BM25Index, CapacityError
+from nexus_f05 import BM25Evidence, BM25Hit, BM25Index, CapacityError, Fusion
 from nexus_f05.lexical import LexicalAnalyzer
-from nexus_simple import EvidenceIndex
+from nexus_simple import CapacityError as HostLimit
+from nexus_simple import ComponentFactories, EvidenceIndex, NexusEngine, NexusMemory
 from nexus_simple.lexical_data import LEXICAL_RULES
+from nexus_simple.retrieval.evidence import Evidence
 
 
 class HitTests(unittest.TestCase):
@@ -256,3 +258,53 @@ class IndexTests(unittest.TestCase):
             index = BM25Index(self.analyzer, scorer="auto")
             index.add("large", " ".join(["Amber."] * 2050))
             self.assertEqual([x.start for x in index.search("amber")], [0, 7, 14])
+
+
+class HostTests(unittest.TestCase):
+    def test_b13_exact_host_types_and_limits(self):
+        backend = BM25Evidence(max_sentences=1)
+        self.assertEqual(backend.add("s", "Amber."), 1)
+        with self.assertRaises(HostLimit):
+            backend.add("q", "Indigo.")
+        (hit,) = backend.search("amber")
+        self.assertIs(type(hit), Evidence)
+        self.assertEqual((hit.source, hit.start, hit.end, hit.text), ("s", 0, 6, "Amber."))
+        self.assertEqual(backend.used, 7)
+        self.assertEqual(backend.delete_sources(["s"]), 1)
+        self.assertEqual(backend.compact(), 1)
+        self.assertEqual(backend.used, 0)
+
+    def test_b14_hosts_with_and_without_vectors(self):
+        def run(host, vectors, components):
+            with host(
+                components=components,
+                use_vector_db=vectors,
+                embed_provider="hash_offline",
+                use_bpcn=False,
+                enable_answer_cache=False,
+            ) as obj:
+                memory = obj if host is NexusMemory else obj.memory
+                memory.ingest_many(["Beacon omega. Photon marker.", "Lantern amber.", "Lamp | color = blue"])
+                initial = memory.ask_context("Photon marker", min_score=1)
+                self.assertIn("Photon marker.", initial.prompt_context)
+                lookup = memory.ask_context("lookup Lamp | color")
+                self.assertEqual(lookup.retrieved_value, "blue")
+                memory.forget_entity("Beacon")
+                self.assertEqual(memory.ask_context("Photon marker", min_score=1).mode, "miss")
+                purged = memory.compact()
+                self.assertEqual(purged["evidence_purged"], 2)
+                self.assertEqual(memory.ask_context("Photon marker", min_score=1).mode, "miss")
+                survivor = memory.ask_context("Lantern", min_score=1)
+                self.assertIn("Lantern amber.", survivor.prompt_context)
+                return initial, lookup, purged, survivor
+
+        for host in (NexusMemory, NexusEngine):
+            for vectors in (False, True):
+                expected = run(host, vectors, ComponentFactories())
+                with (
+                    patch.object(EvidenceIndex, "add", side_effect=AssertionError),
+                    patch.object(EvidenceIndex, "search", side_effect=AssertionError),
+                ):
+                    actual = run(host, vectors, ComponentFactories(evidence=BM25Evidence, fusion=Fusion()))
+                self.assertEqual(actual, expected)
+                self.assertEqual(run(host, vectors, ComponentFactories()), expected)
