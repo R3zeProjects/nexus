@@ -10,6 +10,7 @@
 #include <new>
 #include <limits>
 #include <optional>
+#include <sched.h>
 
 namespace titan::qcpu::v1 {
 namespace {
@@ -47,12 +48,12 @@ bool append_ids(View text,std::vector<Word>& out) {
 }
 std::optional<Request> parse(int argc,char** argv,Input input=Input::ids) {
     const bool text=input!=Input::ids,chat=input==Input::chat;
-    if (argc<(text ? 5 : 7) || argc>(chat ? 17 : text ? 15 : 14) || View(argv[2]).empty()) return std::nullopt;
+    if (argc<(text ? 5 : 7) || argc>(chat ? 19 : text ? 15 : 14) || View(argv[2]).empty()) return std::nullopt;
     Request r;
     r.input=input;
     if (chat) r.stop=Stop::eos;
     std::optional<Count> work,window,weight;
-    bool steps=false,stop=false,output=false;
+    bool steps=false,stop=false,output=false,workers=false;
     for (int i=3;i<argc;++i) {
         const View key(argv[i]);
         if (!text && key=="--logits" && !r.logits) {
@@ -69,6 +70,10 @@ std::optional<Request> parse(int argc,char** argv,Input input=Input::ids) {
             if (value!="bytes" && value!="text") return std::nullopt;
             r.strict=value=="text";
             output=true;
+        } else if (chat && key=="--projection-workers" && !workers) {
+            if (!decimal(value,r.options.projection_workers) ||
+                (r.options.projection_workers!=1 && r.options.projection_workers!=2)) return std::nullopt;
+            workers=true;
         } else if (chat && key=="--system-bytes" && !r.system_bytes) {
             Count n{};
             if (!decimal(value,n) || n>titan::qwen2::v1::max_input) return std::nullopt;
@@ -182,6 +187,11 @@ int once(std::streambuf& out,int argc,char** argv) {
     return 0;
 }
 namespace {
+bool dual_cpu_affinity() noexcept {
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    return ::sched_getaffinity(0,sizeof(cpus),&cpus)==0 && CPU_COUNT(&cpus)>=2;
+}
 int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input input) {
     if (!in) throw wire::Closed::input;
     const auto request=parse(argc,argv,input);
@@ -189,6 +199,8 @@ int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input i
         wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
         return 2;
     }
+    if (request->options.projection_workers==2 && !dual_cpu_affinity())
+        return reject(out,"projection_affinity");
     std::string frame;
     try {
         std::string prompt;
@@ -211,7 +223,7 @@ int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input i
         if (system && system->find('\0')!=View::npos) return reject(out,"invalid_system");
         if (!titan::tokenizer::v1::utf8_valid(user) || (system && !titan::tokenizer::v1::utf8_valid(*system)))
             return reject(out,"invalid_utf8");
-        auto store=wt::Store::open(argv[2],{request->window,1});
+        auto store=wt::Store::open(argv[2],{request->window,request->options.projection_workers});
         if (!store) return reject(out,wt::reason(store.error()));
         const auto reply=chat ? run_chat(*store,user,system,request->options,request->stop) :
                                 run_text(*store,user,request->options,request->stop);
