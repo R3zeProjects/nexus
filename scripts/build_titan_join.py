@@ -16,6 +16,8 @@ from pathlib import Path
 
 _COMMIT = re.compile("[0-9a-f]{40}")
 S26_ENGINE_COMMIT = "6a25f2a6809f20261a377686a2b72dad4fc3807b"
+S26_PARALLEL_ENGINE_COMMIT = "8175e0536a0b1937db8d7352c8e7cae49e9f0ceb"
+S26_ENGINE_COMMITS = (S26_ENGINE_COMMIT, S26_PARALLEL_ENGINE_COMMIT)
 _S26_SOURCES = (
     "qwen2_cpu.py",
     "_standalone_io.py",
@@ -90,8 +92,8 @@ def build(
     if jobs < 1:
         raise ValueError("--jobs must be positive")
     titan_commit, engine_commit = (_pin(repo, rev) for rev in (titan_commit, engine_commit))
-    if native_s26 and engine_commit != S26_ENGINE_COMMIT:
-        raise ValueError("--native-s26 requires the accepted 0.8.54 engine commit")
+    if native_s26 and engine_commit not in S26_ENGINE_COMMITS:
+        raise ValueError("--native-s26 requires the accepted 0.8.54 or 0.8.57 engine commit")
     if out.exists() or out.is_symlink():
         raise FileExistsError("kit output already exists; choose a fresh directory")
     with tempfile.TemporaryDirectory(prefix="titan-join-", dir=out.parent) as temp:
