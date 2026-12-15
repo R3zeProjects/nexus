@@ -1,4 +1,4 @@
-# E-DEFAULT: явный кандидат замены `nexus native`
+# E-DEFAULT / T-NATIVE-PERF: явный маршрут `nexus native`
 
 **Новый путь пока выбирается только явными флагами.** Вызов без `--joined-*`
 по-прежнему запускает старый `nexus-engine` через Flow/2. `nexus chat`,
@@ -9,9 +9,10 @@
 ## Собрать один wheel и установить выбранный worker
 
 Используется существующий [совместный комплект](TITAN-JOIN.ru.md), теперь с
-явным флагом сборки `--native-s26`. Он принимает только опубликованный
-[engine 0.8.54 · S26](https://github.com/R3zeProjects/nexus/commit/6a25f2a6809f20261a377686a2b72dad4fc3807b).
-Из его исходника строится worker, а ровно шесть файлов принятого Python-клиента
+явным флагом сборки `--native-s26`. Он принимает только два точных исходника:
+[engine 0.8.57 · S26 gate/up](https://github.com/R3zeProjects/nexus/commit/8175e0536a0b1937db8d7352c8e7cae49e9f0ceb)
+или [engine 0.8.54 · S26](https://github.com/R3zeProjects/nexus/commit/6a25f2a6809f20261a377686a2b72dad4fc3807b) для одного исполнителя.
+Из выбранного исходника строится worker, а ровно шесть файлов принятого Python-клиента
 без правок помещаются в приватную часть того же Titan wheel. Lock прежней
 схемы связывает SHA исходников с проверяемым worker; отдельная метка в wheel
 связывает клиент с тем же engine. Ни чужая ветка, ни второй Python wheel не
@@ -20,7 +21,7 @@ T-JOIN, в том числе с engine 0.8.50/0.8.48 для plain text.
 
 ```sh
 cd "$NEXUS_REPO"
-ENGINE=6a25f2a6809f20261a377686a2b72dad4fc3807b
+ENGINE=8175e0536a0b1937db8d7352c8e7cae49e9f0ceb
 # TITAN — полный SHA именно проверенного кандидата, OUT — новый локальный каталог.
 python3 -IB scripts/build_titan_join.py --repo "$NEXUS_REPO" \
   --titan-commit "$TITAN" --engine-commit "$ENGINE" --native-s26 --out "$OUT"
@@ -41,7 +42,7 @@ python3 -IB scripts/build_titan_join.py --repo "$NEXUS_REPO" \
 "$VENV/bin/nexus" native --model "$MODEL" --max-tokens 1 \
   --joined-lock "$OUT/join-lock.json" --joined-lock-sha256 "$LOCK_SHA256" \
   --joined-model-sha256 "$MODEL_SHA256" --joined-system 'Answer briefly.' \
-  --joined-json '2 + 2 ='
+  --joined-projection-workers 2 --joined-json '2 + 2 ='
 ```
 
 - `--model` и `--max-tokens` общие с прежней командой. Для S26 допустимо
@@ -53,6 +54,13 @@ python3 -IB scripts/build_titan_join.py --repo "$NEXUS_REPO" \
   (по умолчанию 1 МиБ, не общий RSS). `--joined-timeout-ms` включает чтение
   SHA модели и запрос (по умолчанию 120 000 мс, без жёсткой гарантии на
   неисправную файловую систему).
+- `--joined-projection-workers 2` включает только одновременные проекции gate
+  и up на engine 0.8.57. По умолчанию остаётся 1; `1` явно возвращает
+  прежнее поведение S26. Общий предел веса в окне не увеличивается. Комплект
+  0.8.54 отклоняет `2` до чтения модели; ограничение Linux до одного
+  доступного CPU возвращает `projection_affinity`. Fallback на один
+  исполнитель отсутствует. Два CPU в affinity не гарантируют два свободных
+  ядра; если нужна меньшая загрузка CPU, оставьте 1.
 - `--engine` и `--window-mib` относятся только к старому пути. Они
   отклоняются до старта S26, даже если переданный размер равен прежнему
   значению по умолчанию. Неполная группа `--joined-*` тоже ошибка, а не
@@ -69,7 +77,7 @@ python3 -IB scripts/build_titan_join.py --repo "$NEXUS_REPO" \
 from nexus_simple.joined_native import JoinedNative
 
 native = JoinedNative(lock=kit_lock, lock_sha256=kit_lock_sha256,
-                      model=model, model_sha256=model_sha256)
+                      model=model, model_sha256=model_sha256, projection_workers=2)
 reply = native.generate("2 + 2 =", system="Answer briefly.", max_tokens=1)
 assert reply.protocol == "titan-qwen2-chat/1"
 print(reply.output, reply.token_ids)
@@ -80,7 +88,10 @@ API сохраняет `finish_reason` и токены при корректно
 
 ## Явный откат и приёмка
 
-Удалите все `--joined-*` из **следующей** команды. Можно явно передать
+Чтобы отключить только параллельность, уберите новый флаг или установите
+1 (`projection_workers=1` в API); тот же проверенный worker остаётся.
+Для возврата на legacy удалите все `--joined-*` из **следующей** команды.
+Можно явно передать
 сохранённый проверенный `--engine /path/to/nexus-engine`. В Python снова
 создайте `NativeConfig.for_model(old_worker, model)` и `NexusSession`.
 Предыдущий вызов и его локальные данные не переигрываются; нет
@@ -89,24 +100,35 @@ API сохраняет `finish_reason` и токены при корректно
 Из другой директории, в чистом venv с одним установленным S26 Titan wheel:
 
 ```sh
-taskset -c 4 "$VENV/bin/python" -IB "$NEXUS_REPO/scripts/verify_titan_native_chat.py" \
-  --repo "$NEXUS_REPO" --titan-commit "$TITAN" \
+taskset -c 4,5 "$VENV/bin/python" -IB "$NEXUS_REPO/scripts/verify_titan_native_chat.py" \
+  --repo "$NEXUS_REPO" --titan-commit "$TITAN" --engine-commit "$ENGINE" \
   --lock "$OUT/join-lock.json" --lock-sha256 "$LOCK_SHA256" \
   --previous-worker "$S25_WORKER" --legacy-worker "$V074_WORKER" \
-  --real-model "$MODEL"
+  --projection-workers 2 --real-model "$MODEL"
 ```
 
-Ворота проверяют два интерфейса, четыре несовпадения lock/model/worker/S25,
-ошибки параметров и шаблона, EOS и отсутствие fallback. На реальном
-профиле с одинаковым явным system сравниваются 21 входная позиция, ID 19,
-байты `34` и завершение `length` для S26 CLI/API, принятого S26 и v0.7.4.
-В старом пользовательском CLI нет флага system; отдельный вызов для
-отката проверяет рабочий legacy-путь, а не равенство ответов с разными
-настройками. Отдельно проверяются варианты EOS на синтетике.
+Подставьте два допустимых CPU вашей системы вместо `4,5`. Для проверки
+0.8.54 укажите его SHA, привяжите к одному CPU и задайте 1. Без
+`--real-model` работают быстрые синтетические ворота. Ворота проверяют
+равенство шести файлов закрытого клиента исходнику, контрольные SHA
+собранных worker, оба интерфейса, неверные lock/model/worker/S25, EOS и
+прежний откат. Для 0.8.57 режим 2 дополнительно гейтируется реальным
+отказом при affinity на один CPU. Подтверждённый Release worker 0.8.57
+(GCC 14.2, CMake 3.31.10) имеет SHA-256
+`9819546b792ad42ad76372da28dfbf69d6ed4686c98aff94e8cc0ea764425756`.
 
-[Замер engine 0.8.54](https://github.com/R3zeProjects/nexus/blob/6a25f2a6809f20261a377686a2b72dad4fc3807b/docs/benchmarks/2026-12-15-engine-qwen2-chat.ru.md)
-уже показал на этом коротком профиле около 10,64× больше времени и
-12,68× меньше пикового RSS, чем у v0.7.4. Маршрут не заменяет математику
-engine. Скрипт дополнительно сохраняет длительности одной одинаковой
-проверки через CLI, API и исходный S26 и время проверки SHA модели;
-этого недостаточно для p95 или обоснования смены default.
+На реальном профиле с одинаковым явным system сравниваются 21 входная
+позиция, ID 19, байты `34` и завершение `length` для S26 CLI/API,
+принятого S26 и v0.7.4. В старом пользовательском CLI нет флага system:
+отдельный вызов для отката проверяет рабочий legacy-путь, а не равенство
+ответов с разными настройками.
+
+[Замеры декодера engine 0.8.57](https://github.com/R3zeProjects/nexus/blob/8175e0536a0b1937db8d7352c8e7cae49e9f0ceb/titan_native/docs/S26-gateup.ru.md)
+дали −18,14…−23,78% wall time в трёх сопоставимых парах на двух допустимых
+CPU, без различий в 607 744 байтах F32 логитов. Медианная цена:
++2,975 с CPU и +540 КиБ пикового RSS. Это не измерение всей команды и не
+p95. [Сравнение с v0.7.4](https://github.com/R3zeProjects/nexus/blob/6a25f2a6809f20261a377686a2b72dad4fc3807b/docs/benchmarks/2026-12-15-engine-qwen2-chat.ru.md)
+показало исходный компромисс: существенно большая задержка, существенно
+меньше RSS. Две проекции сокращают, но не закрывают разрыв. Скрипт сохраняет
+один явный замер для каждого CLI/API пути, включая CLI 1 и 2 на том же
+wheel, worker и модели; этого недостаточно для смены default.
