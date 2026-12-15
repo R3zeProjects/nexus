@@ -67,8 +67,9 @@ public:
 };
 
 class Store final {
-    std::unique_ptr<detail::State> state_;
-    explicit Store(std::unique_ptr<detail::State>) noexcept;
+    std::shared_ptr<detail::State> state_;
+    Count window_limit_{};
+    explicit Store(std::shared_ptr<detail::State>, Count window_limit=0) noexcept;
 public:
     Store() noexcept;
     ~Store();
@@ -89,6 +90,10 @@ public:
     [[nodiscard]] Result<void> verify(std::stop_token = {}) const noexcept;
     [[nodiscard]] Stats stats() const noexcept;
     [[nodiscard]] Count capacity() const noexcept;
+    [[nodiscard]] Count window_slots() const noexcept;
+    /// Smaller per-read limit over the same file, catalogue and accounting pool.
+    /// No reservation here; concurrent views still share both global limits.
+    [[nodiscard]] Result<Store> bounded_view(Count cap) const noexcept;
     [[nodiscard]] const input::Catalog* catalog() const & noexcept;
     const input::Catalog* catalog() const && = delete;
 };
