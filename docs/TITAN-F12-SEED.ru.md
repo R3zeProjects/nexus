@@ -42,3 +42,24 @@ Seed — целый номер от 0 до 2⁶⁴−1, не bool. Для одн
 `result["rgb"]` содержит RGB в памяти, диапазон 0…1.
 
 Тест API: `python -m pytest -q tests_image/test_titan_f12_seed.py`.
+
+## Командная строка
+
+```console
+nexus edit-cpu original.png --seed 0 --mask mask.png -o refined.png --json
+nexus edit-cpu original.png --seed 43 --region 0.1,0.2,0.6,0.7 --expert water -o refined-water.png
+```
+
+`--seed` обязателен. Выберите `--mask` или `--region`, где
+координаты — нормализованные left,top,right,bottom. `--expert`
+выбирает встроенного эксперта, а не модель или путь к весам.
+`--json` возвращает seed, фактический backend и счётчики пикселей.
+Без `--out` файл называется `nexus_cpu_edited.png`.
+`--overwrite` действует только для обычного существующего выхода.
+
+Справка работает и без image extras. Для CPU-правки нужны NumPy и
+Pillow: `python -m pip install "numpy>=1.24" "Pillow>=10.0"`.
+Штатные команды `nexus edit` и `nexus replace` не изменились.
+Код 2 означает ошибку синтаксиса, код 1 — правка или сохранение не удались.
+
+Тест CLI: `python -m pytest -q tests/test_titan_seed_cli.py tests/test_nexus_cli.py`.

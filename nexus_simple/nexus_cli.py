@@ -259,6 +259,31 @@ def _cmd_replace(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_edit_cpu(args: argparse.Namespace) -> int:
+    """Apply a reproducible built-in NumPy expert to one local selection."""
+    try:
+        from nexus_image import edit_image_region
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"numpy", "PIL"}:
+            raise
+        raise RuntimeError(
+            f'{exc}\nInstall image dependencies: python -m pip install "numpy>=1.24" "Pillow>=10.0"'
+        ) from None
+
+    try:
+        result = edit_image_region(
+            args.image, mask=args.mask, bbox=args.region, region=args.expert,
+            cpu_expert_seed=args.seed, output_path=args.out, overwrite=args.overwrite,
+        )
+    except FileExistsError as exc:
+        raise ValueError(f"{exc}; use --overwrite only to replace an existing output") from None
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(f"Saved {result['image_path']} (CPU seed={args.seed}, changed={result['changed_pixels']})")
+    return 0
+
+
 def _cmd_native_chat(args: argparse.Namespace) -> int:
     from dataclasses import replace
 
@@ -456,6 +481,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_replace.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
     p_replace.add_argument("--json", action="store_true", help="Print output path and pixel counts as JSON")
 
+    p_cpu = sub.add_parser("edit-cpu", help="Repeatable selected-region edit with a built-in NumPy expert")
+    p_cpu.add_argument("image", help="Original RGB image")
+    p_cpu.add_argument("--seed", required=True, type=int, help="CPU expert seed (integer from 0 to 2**64-1)")
+    p_cpu.add_argument("--expert", help="Built-in region expert, default plumage_fur")
+    cpu_selection = p_cpu.add_mutually_exclusive_group(required=True)
+    cpu_selection.add_argument("--mask", help="Grayscale mask: black keeps the original RGB")
+    cpu_selection.add_argument("--region", type=_parse_region, help="Normalized left,top,right,bottom (0..1)")
+    p_cpu.add_argument("-o", "--out", default="nexus_cpu_edited.png", help="Destination PNG")
+    p_cpu.add_argument("--overwrite", action="store_true", help="Replace an existing output, never inputs")
+    p_cpu.add_argument("--json", action="store_true", help="Print seed, backend, and pixel counts as JSON")
+
     p_nchat = sub.add_parser("native", help="Run local GGUF inference directly on native nexus-engine")
     p_nchat.add_argument("--model", required=True, help="Path to local .gguf model")
     p_nchat.add_argument("prompt", help="Prompt text")
@@ -541,6 +577,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_image(args)
         if args.command == "replace":
             return _cmd_replace(args)
+        if args.command == "edit-cpu":
+            return _cmd_edit_cpu(args)
         if args.command == "native":
             if _native_join_requested(args):
                 return _cmd_native_joined(args)
