@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.52] - 2026-12-15 (engine candidate, unreleased)
+
+- Integrate the checked literal Qwen2.5 Linux CPU input path
+  (`nexus-titan --qwen2-decode-text`) and explicit installed-wheel client
+  `Qwen2CPU`. Control EOS or fixed steps, bytes or strict text, resource
+  limits and worker SHA-256. Chat, default routing, PLE and quantized math
+  are unchanged. See [the standalone client contract](titan_native/docs/S25-python.ru.md).
+
 ## [0.8.50] - 2026-12-15 (engine candidate, unreleased)
 
 - Integrate the independently checked Qwen4Exp PLE dependency chain and one

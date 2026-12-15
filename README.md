@@ -1,7 +1,17 @@
-# Nexus AI · Engine (`0.8.50`)
+# Nexus AI · Engine (`0.8.52`)
 
 > **Working branch, not a full release.** The [explicit Qwen4Exp PLE step](titan_native/docs/Qwen4Exp-ple-step.ru.md)
 > tests one CPU step with caller-supplied hidden values and history. It does not generate text.
+>
+> S25 adds explicit literal UTF-8 generation for the supported dense Qwen2.5
+> profile on Linux x86-64 CPU. Use `nexus-titan --qwen2-decode-text` or
+> [the installed `Qwen2CPU` client](titan_native/docs/S25-python.ru.md) with
+> a separate worker and local GGUF. Choose end-of-sequence or fixed steps,
+> strict text or raw bytes, and explicit resource limits. No chat template,
+> routing change, or fallback. To roll back, use the previous verified
+> Engine wheel and worker pair and their ID-only contract.
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S24 adds **QWEN2_RAW_IDS_CPU**
 > to the standalone Linux x86-64 worker. Specify
@@ -10,8 +20,6 @@
 > No templates, text generation service, automatic EOS stops, GPU or Qwen4.
 > No fallback or persistent state; use S23 and its supported commands to roll back.
 > [S24 contract](titan_native/docs/S24-contract.ru.md) · [Examples](titan_native/README.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S23 adds **QWEN2_BPE_LAYOUT_ONLY**
 > to the independent Linux x86-64 worker. Use `--qwen2-layout FILE --positions P`
@@ -273,7 +281,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Engine-0.8.50-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Engine-0.8.52-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
