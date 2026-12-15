@@ -54,5 +54,8 @@ public:
     /// Individual pieces may contain non-UTF-8 bytes.
     [[nodiscard]] Result<View> piece(Id,bool show_special=false) const & noexcept;
     Result<View> piece(Id,bool=false) const && =delete;
+    [[nodiscard]] Result<Ids> encode(View,Special=Special::literal,std::stop_token = {}) const noexcept;
+    [[nodiscard]] Result<std::string> render(std::span<const Id>,bool show_special=false,
+                                             std::stop_token = {}) const noexcept;
 };
 } // namespace titan::qwen4::v1
