@@ -286,6 +286,52 @@ def _cmd_native_chat(args: argparse.Namespace) -> int:
     return 0
 
 
+class _ExplicitNativeWindow(argparse.Action):
+    """Distinguish an explicit legacy limit from the unchanged default."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        namespace._legacy_native_window = True
+
+
+def _cmd_native_joined(args: argparse.Namespace) -> int:
+    from dataclasses import asdict
+
+    from .joined_native import JoinedNative
+
+    if args.joined_lock is None or args.joined_lock_sha256 is None or args.joined_model_sha256 is None:
+        raise ValueError("--joined-lock requires --joined-lock-sha256 and --joined-model-sha256")
+    if args.engine is not None or getattr(args, "_legacy_native_window", False):
+        raise ValueError("--engine and --window-mib are legacy-only; use --joined-window-mib for S26")
+
+    opts = {}
+    if args.joined_window_mib is not None:
+        opts["window_bytes"] = args.joined_window_mib << 20
+    if args.joined_timeout_ms is not None:
+        opts["timeout_ms"] = args.joined_timeout_ms
+    result = JoinedNative(
+        lock=Path(args.joined_lock).expanduser(),
+        lock_sha256=args.joined_lock_sha256,
+        model=args.model,
+        model_sha256=args.joined_model_sha256,
+        **opts,
+    ).generate(args.prompt, system=args.joined_system, max_tokens=args.max_tokens)
+    if not result.output.strip():
+        raise RuntimeError("no text returned by the explicitly selected worker")
+    print(json.dumps(asdict(result), ensure_ascii=False) if args.joined_json else result.output)
+    return 0
+
+
+def _native_join_requested(args: argparse.Namespace) -> bool:
+    return args.joined_json or any(
+        getattr(args, name) is not None
+        for name in (
+            "joined_lock", "joined_lock_sha256", "joined_model_sha256", "joined_system",
+            "joined_timeout_ms", "joined_window_mib",
+        )
+    )
+
+
 def _cmd_joined(args: argparse.Namespace) -> int:
     from .joined_engine import JoinedEngine
 
@@ -380,10 +426,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_nchat.add_argument(
         "--window-mib",
         type=int,
+        action=_ExplicitNativeWindow,
         default=1536,
         help="Mapped expert (MoE) or dense window, MiB. 0 disables it. Not total RAM.",
     )
     p_nchat.add_argument("--max-tokens", type=int, default=256, help="Maximum tokens to generate")
+
+    p_nchat.add_argument("--joined-lock", help="Explicit S26 kit lock; never changes the default engine")
+    p_nchat.add_argument("--joined-lock-sha256", help="Trusted SHA-256 of the S26 kit lock")
+    p_nchat.add_argument("--joined-model-sha256", help="Trusted SHA-256 of the local Qwen GGUF")
+    p_nchat.add_argument("--joined-system", help="Optional one-turn S26 system text")
+    p_nchat.add_argument("--joined-timeout-ms", type=int, help="S26 model check and generation deadline")
+    p_nchat.add_argument("--joined-window-mib", type=int, help="S26 weight window, MiB (1..64; default 1)")
+    p_nchat.add_argument("--joined-json", action="store_true", help="Include S26 token IDs and verified provenance")
 
     p_join = sub.add_parser("joined", help="Opt in to a pinned standalone CPU worker from a Titan engine kit")
     p_join.add_argument("--lock", required=True, help="Local join-lock.json from the kit")
@@ -444,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("draw", "edit"):
             return _cmd_image(args)
         if args.command == "native":
+            if _native_join_requested(args):
+                return _cmd_native_joined(args)
             return _cmd_native_chat(args)
         if args.command == "joined":
             return _cmd_joined(args)
