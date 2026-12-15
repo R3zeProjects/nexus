@@ -1,9 +1,11 @@
 """F05.S03: synthetic labels, standalone CPU ranking, and v0.7.4 differential checks."""
 
 import json
+import random
 import unittest
 from array import array
 from dataclasses import FrozenInstanceError, astuple
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -208,3 +210,49 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(index.search("amber"), [])
         self.assertEqual(index.compact(), 1)
         self.assertEqual(index.search("amber"), [])
+
+    @unittest.skipUnless(find_spec("numpy"), "NumPy optional")
+    def test_b11_dense_boundary_and_cache_invalidation(self):
+        for size in (2**25, 2**35):
+            indexes = [
+                BM25Index(self.analyzer, max_bytes=size, scorer=scorer, order="compat")
+                for scorer in ("python", "auto", "numpy")
+            ]
+            legacy = EvidenceIndex(max_bytes=size)
+            cases = [*indexes, legacy]
+
+            def compare(legacy=legacy, indexes=indexes):
+                for query in ("signal", "signal sensor red", "amber blue green", "absent", "marker"):
+                    for k in (1, 5, 100):
+                        want = list(map(astuple, legacy.search(query, k)))
+                        for idx in indexes:
+                            self.assertEqual(list(map(astuple, idx.search(query, k))), want)
+
+            rng = random.Random(50503)
+            text = "\n".join(f"Signal sensor {rng.choice(('amber', 'green', 'blue'))}." for _ in range(2100))
+            for idx in cases:
+                idx.add("erase", "Signal sensor red. Marker.")
+                idx.add("keep", text)
+            compare()
+            for idx in cases:
+                idx.delete_sources(["erase"])
+            compare()
+            for idx in cases:
+                idx.add("extra", "Amber amber amber.")
+            compare()
+            for idx in cases:
+                self.assertEqual(idx.compact(), 2)
+            compare()
+            for idx in cases:
+                idx.delete_sources(["keep", "extra"])
+            compare()
+
+    def test_b12_numpy_selection(self):
+        with self.assertRaises(ValueError):
+            BM25Index(self.analyzer, scorer="gpu")
+        with patch("nexus_f05.bm25.find_spec", return_value=None):
+            with self.assertRaises(ImportError):
+                BM25Index(self.analyzer, scorer="numpy")
+            index = BM25Index(self.analyzer, scorer="auto")
+            index.add("large", " ".join(["Amber."] * 2050))
+            self.assertEqual([x.start for x in index.search("amber")], [0, 7, 14])

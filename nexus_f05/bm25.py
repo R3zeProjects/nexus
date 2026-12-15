@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from heapq import nsmallest
+from importlib.util import find_spec
 from threading import Lock
 
 from .lexical import LexicalAnalyzer, LexicalLimit, LexicalProfile, _text, sentence_ranges
@@ -35,11 +36,18 @@ class BM25Index:
         max_bytes: int = 32 * 1024 * 1024,
         max_sentences: int = 100_000,
         order: str = "stable",
+        scorer: str = "auto",
     ) -> None:
         if type(analyzer) is not LexicalAnalyzer:
             raise TypeError("expected an S02 lexical analyzer")
         if type(order) is not str or order not in ("stable", "compat"):
             raise ValueError("choose stable or compat query order")
+        if type(scorer) is not str or scorer not in ("auto", "python", "numpy"):
+            raise ValueError("choose auto, python or numpy scoring")
+        if scorer == "numpy" and find_spec("numpy") is None:
+            raise ImportError("the explicitly requested NumPy package is unavailable")
+        self._scorer = scorer
+        self._norm = None
         self._order = order
         self._analyzer = analyzer
         self._max_bytes = _integer(max_bytes)
@@ -121,6 +129,7 @@ class BM25Index:
                         self._postings.pop(term, None)
                 raise
             self._total, self._used = total, used
+            self._norm = None
             return len(spans)
 
     def search(self, text: str, top_k: int = 3) -> list[BM25Hit]:
@@ -139,7 +148,14 @@ class BM25Index:
             if not rows:
                 return []
             avg = max(1.0, self._total / n)
-            best = self._score(rows, n, avg, top_k)
+            dense = self._scorer == "numpy" or (
+                self._scorer == "auto"
+                and n <= 1_000_000
+                and sum(map(len, rows)) >= max(4096, n // 4)
+                and find_spec("numpy") is not None
+            )
+            score = self._score_numpy if dense else self._score
+            best = score(rows, n, avg, top_k)
             return [replace(self._docs[i], score=score) for i, score in best]
 
     def _score(self, rows, n, avg, top_k):
@@ -205,5 +221,37 @@ class BM25Index:
             self._total = sum(lengths)
             self._docs, self._lengths, self._postings = docs, lengths, postings
             self._sources, self._used = sources, used
+            self._norm = None
             self._deleted.clear()
             return purged
+
+    def _score_numpy(self, rows, n, avg, top_k):
+        import numpy as np
+
+        if self._norm is None:
+            lengths = np.asarray(self._lengths, dtype=np.float64)
+            self._norm = 1.2 * (0.25 + 0.75 * lengths / avg)
+        scores = np.zeros(n, dtype=np.float64)
+        dtype = np.uint32 if self._width == "I" else np.uint64
+        for posting in rows:
+            df = len(posting) // 2
+            idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
+            pairs = np.frombuffer(posting, dtype=dtype).reshape(-1, 2)
+            tf = pairs[:, 1]
+            # One pair per matching sentence, always appended in sentence order.
+            if df == n:
+                scores += idf * tf * 2.2 / (tf + self._norm)
+            else:
+                ids = pairs[:, 0]
+                scores[ids] += idf * tf * 2.2 / (tf + self._norm[ids])
+        for source in self._deleted:
+            ids = self._sources[source][0]
+            scores[ids.start : ids.stop] = 0.0
+        # A partial sort alone may pick arbitrary rows from the cut-off tie.
+        cutoff = np.partition(scores, -top_k)[-top_k] if n > top_k else 0.0
+        best = np.flatnonzero(scores > cutoff)
+        if cutoff > 0.0:
+            tied = np.flatnonzero(scores == cutoff)[: top_k - len(best)]
+            best = np.concatenate((best, tied))
+        ranked = best[np.lexsort((best, -scores[best]))]
+        return ((int(i), float(scores[i])) for i in ranked)
