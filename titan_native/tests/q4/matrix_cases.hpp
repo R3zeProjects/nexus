@@ -212,13 +212,43 @@ struct Cases {
         clear(nibbles);
         clear(eight);
     }
+    static void ordered_k() requires (code>=10 && code<=14) {
+        constexpr U cols=4*columns;
+        const Both one(1);
+        Bytes data;
+        for (U i=0;i<8;++i) data.insert(data.end(),one.packed.begin(),one.packed.end());
+        F input(cols);
+        input[0]=0x1p60F;
+        input[columns]=1;
+        input[2*columns]=-0x1p60F;
+        input[3*columns]=0.5F;
+        // The middle unit is rounded away before cancellation. A regrouped
+        // reduction could keep it, or lose the final half in a separate lane.
+        const F expected(2,first*0.5F);
+        for (U cap:{width,3*width+1,8*width}) {
+            auto s=open(matrix(code,{cols,2},data),cap);
+            num::Options opt{};
+            for (auto method:{Method::paired,Method::linear}) {
+                opt.nibbles=method;
+                for (auto reduce:{num::ordered,num::fused,num::ordered}) {
+                    opt.reduce=reduce;
+                    CHECK(num::matvec(s,"w",input,opt)==expected);
+                    clear(s);
+                }
+            }
+        }
+    }
+
     static void group(int id) {
         switch(id) {
         case 1: compare(1,1); break;
         case 2: compare(7,3); break;
         case 3: compare(3,49); break;
         case 4: invalid(); break;
-        case 5: numbers(); break;
+        case 5:
+            numbers();
+            if constexpr (code>=10 && code<=14) ordered_k();
+            break;
         case 6: isolation(); recovery(); break;
         }
     }
