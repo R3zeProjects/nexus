@@ -1,13 +1,21 @@
-# Nexus AI · Titan (`0.8.34`)
+# Nexus AI · Titan (`0.8.35`)
 
-> **Working branch, not a full release.** F04 S05 adds an opt-in hot
+> **Working branch, not a full release.** F04 S06 adds an opt-in
+> registry of active user instructions. Unpinning a rule leaves its
+> original quote intact. Replaying a processed user turn does not bring
+> the rule back. Selection counts all skipped rules, and the rendered
+> block includes its header in the character budget. A separate caller
+> must verify the origin and authorize each operation. The default
+> memory path is unchanged. [Intent API and checks](docs/TITAN-F04-INTENTS.ru.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> F04 S05 adds an opt-in hot
 > view of exact quotes from the cold archive. The bounded index persists
 > priorities and hits, not a second copy of the source text. A stale
 > version cannot become a hit. Admission still requires a current decision.
 > This does not switch the default memory path or prove a speedup.
 > [Hot view API and checks](docs/TITAN-F04-HOT.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S04.1 keeps an active SQLite
 > writer's lock intact when another local handle reads the cold archive.
@@ -247,7 +255,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.34-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.35-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
