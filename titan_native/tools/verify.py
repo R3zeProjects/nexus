@@ -70,6 +70,7 @@ PUBLIC += [("qcpu_text", item) for item in ("behavior", "stopping", "rejects")]
 PUBLIC += [("qcpu_chat", item) for item in ("behavior", "stopping", "rejects")]
 PUBLIC += [("dense", item) for item in ("plan", "scan", "rejection", "isolation")]
 PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
+PUBLIC += [("qwen4", item) for item in ("behavior", "markers", "rejection")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
 
@@ -477,6 +478,7 @@ def main():
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "qwen2_chat": "EXPLICIT_SINGLE_TURN_CHATML_ON_SYNTHETIC_DENSE_CPU",
+        "qwen4_vocab": "VOCABULARY_ONLY_NO_GENERATION",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_0": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
         "q5_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",

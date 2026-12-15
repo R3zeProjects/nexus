@@ -260,6 +260,8 @@ def tree(root):
         "src/qcpu.cpp",
         "tests/qcpu/raw.cpp",
         "include/titan/qwen4.hpp",
+        "include/titan/qwen4_service.hpp",
+        "app/qwen4_service.cpp",
         "include/titan/qwen2.hpp",
         "include/titan/qwen2_chat.hpp",
         "include/titan/qwen2_service.hpp",
@@ -708,6 +710,11 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::qcpu::v1::run_chat(",
         "titan::qcpu::v1::once_chat(",
         "titan::qwen2::v1::encode_chat(",
+        "titan::qwen4::v1::once(",
+        "titan::qwen4::v1::load(",
+        "titan::qwen4::v1::boundaries(",
+        "titan::qwen4::v1::Vocabulary::encode(",
+        "titan::qwen4::v1::Vocabulary::render[abi:cxx11](",
         "titan::qwen2::v1::once(",
         "titan::qwen2::v1::load(",
         "titan::qwen2::v1::boundaries(",
@@ -801,6 +808,7 @@ def executions(root, xml):
     names |= {"S24.process." + name for name in ("id", "raw", "reject", "isolate")}
     names |= {"S25.process." + name for name in ("behavior", "stopping", "rejects")}
     names |= {f"Q4V.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 4)}
+    names |= {"Q4V.process." + name for name in ("behavior", "markers", "rejection")}
     names |= {f"S26.A0{n}" for n in range(1, 4)}
     names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects")}
     names |= {f"S23.B0{n}" for n in range(1, 5)}

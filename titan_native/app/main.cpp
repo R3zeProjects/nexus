@@ -1,5 +1,6 @@
 #include "titan/control.hpp"
 #include "titan/qwen2_service.hpp"
+#include "titan/qwen4_service.hpp"
 #include "titan/dense_service.hpp"
 #include "titan/qcpu_service.hpp"
 #include "titan/catalog_service.hpp"
@@ -130,6 +131,19 @@ int dispatch(int argc, char** argv) {
     if (operation=="--qwen2-decode-text") return titan::qcpu::v1::once_text(stdin,out,argc,argv);
     if (operation=="--qwen2-decode-ids") return titan::qcpu::v1::once(out,argc,argv);
     if (operation=="--qwen2-layout") return titan::dense::v1::layout(out,argc,argv);
+    if (operation=="--qwen4-encode" || operation=="--qwen4-render") {
+        namespace q=titan::qwen4::v1;
+        q::Mode mode;
+        mode.render=operation=="--qwen4-render";
+        if (mode.render && argc==4 && View{argv[3]}=="--show-special") {
+            mode.show=true;
+        } else if (!mode.render && argc==5 && View{argv[3]}=="--special") {
+            const View special{argv[4]};
+            if (special=="all") mode.special=q::Special::all;
+            else if (special!="literal") return invalid(out);
+        } else if (argc!=3) return invalid(out);
+        return q::once(stdin,out,argv[2],mode);
+    }
     if (operation=="--qwen2-encode" || operation=="--qwen2-render") {
         namespace q=titan::qwen2::v1;
         q::Mode mode;

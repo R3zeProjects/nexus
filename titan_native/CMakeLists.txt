@@ -92,7 +92,7 @@ next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp app/ple_service.cpp
             app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
-            app/dense_service.cpp app/qcpu_service.cpp)
+            app/dense_service.cpp app/qcpu_service.cpp app/qwen4_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
@@ -305,6 +305,12 @@ if(BUILD_TESTING)
     foreach(id RANGE 1 3)
         add_test(NAME Q4V.C0${id} COMMAND test_qwen4_bpe ${id})
         set_tests_properties(Q4V.C0${id} PROPERTIES LABELS Q4V TIMEOUT 20)
+    endforeach()
+    foreach(part IN ITEMS behavior markers rejection)
+        add_test(NAME Q4V.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(Q4V.process.${part} PROPERTIES LABELS Q4V TIMEOUT 90)
     endforeach()
     add_executable(test_qwen2_chat tests/qwen2/chat.cpp)
     target_link_libraries(test_qwen2_chat PRIVATE titan_tokenizer)
