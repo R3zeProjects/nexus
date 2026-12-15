@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.51] - 2026-12-15 (Titan working candidate)
+
+- Added Linux regression gates for the [UTF-8 memory CLI](docs/TITAN-A-MEMORY-PARITY.ru.md)
+  and [compaction](docs/TITAN-A-COMPACT-PARITY.ru.md), with an exact installed-wheel
+  check and synthetic data. Coverage includes reopen, repeat forget, intact unrelated
+  records, and read-only SQLite checks. These gates do not change runtime behavior
+  or prove physical deletion.
+
 ## [0.8.49] - 2026-12-15 (Titan working candidate)
 
 - Fixed [verified frequency retunes](docs/TITAN-RETUNE-FREQUENCY.ru.md) expressed
