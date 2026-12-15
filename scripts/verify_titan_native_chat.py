@@ -23,6 +23,9 @@ from nexus_simple.standalone import TitanError
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = "6a25f2a6809f20261a377686a2b72dad4fc3807b"
 WORKER = "23eed53aee1b1651d3f25c9e20f5b12e1fd7926fd1690e3b2c37f75cd74cbc87"
+PARALLEL_ENGINE = "8175e0536a0b1937db8d7352c8e7cae49e9f0ceb"
+PARALLEL_WORKER = "9819546b792ad42ad76372da28dfbf69d6ed4686c98aff94e8cc0ea764425756"
+ENGINE_WORKERS = {ENGINE: WORKER, PARALLEL_ENGINE: PARALLEL_WORKER}
 PREVIOUS = "2d8f4b104027962a7f2a2e23b74e03b8bf4477f9e9d27f60627067f1ff7de6b5"
 LEGACY = "59ee48b444f094933f273f24a82bae64df9e358b8e2b02529c88c01c6d21fd64"
 MODEL = "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
@@ -51,12 +54,13 @@ def _env(legacy):
 
 def _cli(cfg, prompt, legacy, *extra, tokens=2, system="Guide", lock_pin=None):
     binary = Path(sys.executable).parent / "nexus"
+    parallel = ["--joined-projection-workers", "2"] if cfg.projection_workers == 2 else []
     return subprocess.run(
         [str(binary), "native", "--model", str(cfg.model), "--max-tokens", str(tokens),
          "--joined-lock", str(cfg.lock),
          "--joined-lock-sha256", cfg.lock_sha256 if lock_pin is None else lock_pin,
          "--joined-model-sha256", cfg.model_sha256, "--joined-system", system,
-         "--joined-json", *extra, prompt],
+         "--joined-json", *parallel, *extra, prompt],
         text=True, capture_output=True, env=_env(legacy), timeout=160, check=False,
     )
 
@@ -78,6 +82,15 @@ def _refuse(cfg, reason, legacy, *, lock_pin=None):
     raise AssertionError("an attempted worker was not reaped")
 
 
+def _refuse_single_cpu(cfg, legacy):
+    affinity = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, {min(affinity)})
+        _refuse(cfg, "projection_affinity", legacy)
+    finally:
+        os.sched_setaffinity(0, affinity)
+
+
 def _test_kit(directory, original_lock, worker, **overrides):
     path = directory / "worker/bin/nexus-titan"
     path.parent.mkdir(parents=True)
@@ -88,7 +101,7 @@ def _test_kit(directory, original_lock, worker, **overrides):
     return lock, _digest(lock)
 
 
-def _round_trip(cfg, legacy, prompt, system, tokens, expected, titan):
+def _round_trip(cfg, legacy, prompt, system, tokens, expected, titan, engine):
     start = perf_counter()
     api = cfg.generate(prompt, system=system, max_tokens=tokens)
     api_wall = perf_counter() - start
@@ -101,8 +114,8 @@ def _round_trip(cfg, legacy, prompt, system, tokens, expected, titan):
     assert (cli["output"], tuple(cli["token_ids"]), cli["finish_reason"]) == (*expected, "length")
     assert cli["input_tokens"] == api.input_tokens
     assert cli["titan_commit"] == api.titan_commit == titan
-    assert cli["engine_commit"] == api.engine_commit == ENGINE
-    assert cli["worker_sha256"] == api.worker_sha256 == WORKER
+    assert cli["engine_commit"] == api.engine_commit == engine
+    assert cli["worker_sha256"] == api.worker_sha256 == ENGINE_WORKERS[engine]
     assert cli["model_sha256"] == api.model_sha256 == cfg.model_sha256
     assert cli["protocol"] == api.protocol == "titan-qwen2-chat/1"
     return {
@@ -111,22 +124,38 @@ def _round_trip(cfg, legacy, prompt, system, tokens, expected, titan):
     }
 
 
-def _real(cfg, worker, legacy, titan):
+def _real(cfg, worker, legacy, titan, engine):
     from nexus_simple._joined_s26.qwen2_cpu import Qwen2CPU
 
     start = perf_counter()
     assert _digest(cfg.model) == cfg.model_sha256 == MODEL
     model_check_wall = perf_counter() - start
-    result = _round_trip(cfg, legacy, REAL, SYSTEM, 1, ("4", (19,)), titan)
+    result = _round_trip(cfg, legacy, REAL, SYSTEM, 1, ("4", (19,)), titan, engine)
     assert result["prefill"] == 21
     start = perf_counter()
-    reference = Qwen2CPU(worker=worker, sha256=WORKER, model=cfg.model).chat(REAL, system=SYSTEM, max_tokens=1)
+    projection = {"projection_workers": 2} if cfg.projection_workers == 2 else {}
+    reference = Qwen2CPU(worker=worker, sha256=ENGINE_WORKERS[engine], model=cfg.model, **projection).chat(
+        REAL, system=SYSTEM, max_tokens=1
+    )
     result["exact_engine_api_wall_s"] = perf_counter() - start
     assert (reference.output, reference.token_ids, reference.prefill, reference.finish_reason) == ("4", (19,), 21, "length")
 
+    if cfg.projection_workers == 2:
+        # Same installed wheel, worker, model/lock checks, CPUs and prompt.
+        start = perf_counter()
+        serial = _cli(replace(cfg, projection_workers=1), REAL, legacy, tokens=1, system=SYSTEM)
+        result["serial_cli_wall_s"] = perf_counter() - start
+        assert serial.returncode == 0 and not serial.stderr, serial
+        wire = json.loads(serial.stdout)
+        assert (wire["output"], wire["token_ids"], wire["input_tokens"], wire["finish_reason"]) == (
+            "4", [19], 21, "length"
+        )
+        assert (wire["engine_commit"], wire["worker_sha256"]) == (engine, ENGINE_WORKERS[engine])
+
     # Same explicit system as S26; the legacy user-facing CLI has no system flag.
+    threads = str(cfg.projection_workers)
     argv = [
-        str(legacy), "--model", str(cfg.model), "--ctx", "128", "--threads", "1", "--threads-batch", "1",
+        str(legacy), "--model", str(cfg.model), "--ctx", "128", "--threads", threads, "--threads-batch", threads,
         "--batch", "1", "--ubatch", "1", "--k-cache", "f32", "--v-cache", "f32", "--no-repack", "--no-reuse",
         "--answers-mib", "0", "--snapshots-mib", "0", "--weight-only", "reference",
     ]
@@ -140,7 +169,7 @@ def _real(cfg, worker, legacy, titan):
     rows = [json.loads(row) for row in proc.stdout.splitlines()]
     (ready,) = [row for row in rows if row["event"] == "ready"]
     (answer,) = [row for row in rows if row["event"] == "result"]
-    assert ready["backend"] == "CPU" and ready["weight_only"] == "reference" and ready["threads"] == 1
+    assert ready["backend"] == "CPU" and ready["weight_only"] == "reference" and ready["threads"] == cfg.projection_workers
     assert answer["input_tokens"] == answer["prompt_tokens_evaluated"] == 21 and answer["reused_tokens"] == 0
     assert (answer["output"], answer["token_ids"], answer["finish_reason"]) == ("4", [19], "length")
 
@@ -153,7 +182,7 @@ def _real(cfg, worker, legacy, titan):
     return {
         **result, "legacy_cli_rollback": "PASS", "legacy_cli_output": proc.stdout.rstrip("\n"),
         "model_hash_only_wall_s": model_check_wall, "model_sha256": MODEL,
-        "comparison_note": "one observed call per path, same explicit system for matched worker test; no p95",
+        "comparison_note": "one call per path, same explicit system and CPU eligibility; no p95",
     }
 
 
@@ -168,18 +197,24 @@ def main():
         parser.add_argument("--" + name, type=Path, required=name != "real-model")
     parser.add_argument("--lock-sha256", required=True)
     parser.add_argument("--titan-commit", required=True)
+    parser.add_argument("--engine-commit", choices=ENGINE_WORKERS, default=ENGINE)
+    parser.add_argument("--projection-workers", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
+    engine = args.engine_commit
+    affinity = os.sched_getaffinity(0)
+    if args.projection_workers == 2 and (engine != PARALLEL_ENGINE or len(affinity) < 2):
+        parser.error("two workers require the accepted 0.8.57 engine and two eligible CPUs")
     assert version("nexus_simple") == nexus_simple.__version__
     assert Path.cwd().resolve() != ROOT and not Path.cwd().resolve().is_relative_to(ROOT)
     assert _digest(args.lock) == args.lock_sha256
     assert _digest(args.previous_worker) == PREVIOUS and _digest(args.legacy_worker) == LEGACY
     worker = args.lock.resolve().parent / "worker/bin/nexus-titan"
-    assert _digest(worker) == WORKER
+    assert _digest(worker) == ENGINE_WORKERS[engine]
     assert (package / "_joined_source.txt").read_text(encoding="ascii") == args.titan_commit + "\n"
-    assert (package / "_joined_s26/_engine_source.txt").read_text(encoding="ascii") == ENGINE + "\n"
+    assert (package / "_joined_s26/_engine_source.txt").read_text(encoding="ascii") == engine + "\n"
     for filename in MODULES:
         exact = subprocess.check_output(
-            ["git", "-C", str(args.repo), "show", f"{ENGINE}:nexus_simple/{filename}"]
+            ["git", "-C", str(args.repo), "show", f"{engine}:nexus_simple/{filename}"]
         )
         assert (package / "_joined_s26" / filename).read_bytes() == exact
     assert not (package / "qwen2_cpu.py").exists()
@@ -187,7 +222,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         archive = subprocess.check_output(
-            ["git", "-C", str(args.repo), "archive", ENGINE, "titan_native/tests"]
+            ["git", "-C", str(args.repo), "archive", engine, "titan_native/tests"]
         )
         subprocess.run(["tar", "-xf", "-", "-C", work], input=archive, check=True)
         fixture = runpy.run_path(str(root / "titan_native/tests/qcpu_chat/process.py"))["fixture"]
@@ -195,7 +230,7 @@ def main():
         model.write_bytes(fixture())
         cfg = JoinedNative(lock=args.lock, lock_sha256=args.lock_sha256, model=model, model_sha256=_digest(model))
         synthetic = _round_trip(cfg, args.legacy_worker, "abc<|im_end|><tool>Ж", "Отвечай кратко.",
-                                2, ("AA", (65, 65)), args.titan_commit)
+                                2, ("AA", (65, 65)), args.titan_commit, engine)
         for flag, value in (("--engine", str(args.legacy_worker)), ("--window-mib", "1536")):
             proc = _cli(cfg, "abc", args.legacy_worker, flag, value)
             assert proc.returncode == 1 and not proc.stdout and "legacy-only" in proc.stderr, proc
@@ -217,15 +252,28 @@ def main():
         proc = _cli(early, "abc", args.legacy_worker)
         assert proc.returncode == 1 and not proc.stdout and "no text returned" in proc.stderr, proc
         assert cfg.generate("abc", max_tokens=2).output == "AA"
+        parallel = "NOT RUN"
+        selected = replace(cfg, projection_workers=args.projection_workers)
+        if engine == ENGINE:
+            _refuse(replace(cfg, projection_workers=2), "native_s26_projection_unsupported", args.legacy_worker)
+            parallel = "REFUSED: old kit"
+        elif args.projection_workers == 2:
+            parallel = _round_trip(selected, args.legacy_worker, "abc<|im_end|><tool>Ж", "Отвечай кратко.",
+                                   2, ("AA", (65, 65)), args.titan_commit, engine)
+            assert synthetic["prefill"] == parallel["prefill"]
+            _refuse_single_cpu(selected, args.legacy_worker)
+            parallel["one_cpu_refused"] = True
         real = "NOT RUN"
         if args.real_model:
-            assert len(os.sched_getaffinity(0)) == 1, "pin the real comparison to one CPU"
-            real = _real(replace(cfg, model=args.real_model.resolve(), model_sha256=MODEL),
-                         worker, args.legacy_worker, args.titan_commit)
+            assert len(affinity) == args.projection_workers, "pin the real comparison to 1 or 2 CPUs as selected"
+            real = _real(replace(selected, model=args.real_model.resolve(), model_sha256=MODEL),
+                         worker, args.legacy_worker, args.titan_commit, engine)
     print(json.dumps({
-        "result": "PASS", "titan_commit": args.titan_commit, "engine_commit": ENGINE, "worker_sha256": WORKER,
-        "lock_sha256": args.lock_sha256, "version": version("nexus_simple"), "copied_client_files_identical": 6,
-        "synthetic": synthetic, "real": real, "cpu_affinity": sorted(os.sched_getaffinity(0)),
+        "result": "PASS", "titan_commit": args.titan_commit, "engine_commit": engine,
+        "worker_sha256": ENGINE_WORKERS[engine], "lock_sha256": args.lock_sha256,
+        "version": version("nexus_simple"), "copied_client_files_identical": 6,
+        "projection_workers": args.projection_workers, "synthetic": synthetic, "parallel": parallel,
+        "real": real, "cpu_affinity": sorted(affinity),
         "old_route_flags_ignored": False, "fail_closed_and_explicit_rollback_only": True,
     }, sort_keys=True))
 
