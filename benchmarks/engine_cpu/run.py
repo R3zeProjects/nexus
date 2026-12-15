@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import platform
 import runpy
 import shutil
 import statistics
 import struct
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -218,3 +220,95 @@ def preflight(binary, path, ids, steps, known):
     ):
         raise ValueError("worker disagrees with pinned ID workload")
     return row
+
+
+def run_case(args, engines, files, quant, ids, known):
+    info = {role: {"sha256": digest(f), "bytes": f.stat().st_size} for role, f in files.items()}
+    controls = {
+        role: preflight(engines[role]["worker"], files[role], ids, args.steps, known) for role in "AB"
+    }
+    if any(controls["A"][key] != controls["B"][key] for key in ("ids", "vocab", "kv_bytes")):
+        raise ValueError("incompatible model outputs")
+    rows = []
+    for pair, order in enumerate(pair_order(args.pairs), 1):
+        for role in order:
+            control = controls[role]
+            argv = [
+                engines[role]["probe"],
+                files[role],
+                str(args.window_bytes),
+                str(args.steps),
+                *map(str, ids),
+            ]
+            lines = checked(argv).splitlines()
+            for mode, line in zip(("cold", "warm"), lines, strict=True):
+                row = validate(json.loads(line), args.cpu, mode, len(ids), control["ids"], control["vocab"])
+                if rows:
+                    compare(rows[0], row)
+                if (
+                    row["kv_bytes"] != control["kv_bytes"]
+                    or row["workspace_bound_bytes"] != control["workspace_bound_bytes"]
+                    or not 0 < row["peak_payload_bytes"] <= args.window_bytes
+                ):
+                    raise ValueError("worker/probe memory accounting mismatch")
+                rows.append(dict(row, role=role, pair=pair, order=order))
+    for role, path in files.items():
+        if digest(path) != info[role]["sha256"]:
+            raise ValueError("model changed during benchmark")
+    return {
+        "layout": f"Q{quant}_K",
+        "models": info,
+        "input_ids": ids,
+        "quality": {
+            "ids": rows[0]["ids"],
+            "pinned_prefix_tokens": min(args.steps, len(known)),
+            "last_logits": controls["A"]["vocab"],
+            "logits_sha256": rows[0]["logits_sha256"],
+        },
+        "rows": rows,
+        "summary": summary(rows),
+    }
+
+
+def benchmark(args, folder):
+    a = b = build_probe(args.build, args.worker, folder / "probe-B")
+    if args.baseline_build:
+        a = build_probe(args.baseline_build, args.baseline_worker, folder / "probe-A")
+    engines = {"A": a, "B": b}
+    cases = []
+    for quant in [args.quant] if args.quant else range(2, 7):
+        files, prompts = models(folder, quant, args.stories15m)
+        if args.baseline_build:
+            files["A"] = files["B"]
+        for ids, known in prompts:
+            cases.append(run_case(args, engines, files, quant, ids, known))
+    for entry in engines.values():
+        for key in ("worker", "probe"):
+            if digest(entry[key]) != entry["identity"][key + "_sha256"]:
+                raise ValueError(f"{key} changed during benchmark")
+    return {
+        "protocol": "nexus-engine-cpu/1",
+        "axis": "same_gguf_two_builds" if args.baseline_build else "expanded_vs_packed",
+        "fixture": "TinyStories-15M" if args.stories15m else "synthetic",
+        "source_sha256": TRAINED if args.stories15m else digest(ROOT / "titan_native/tests/quant/models.py"),
+        "utc": datetime.now(timezone.utc).isoformat(),
+        "host": {
+            "kernel": platform.release(),
+            "architecture": platform.machine(),
+            "cpu_name": next(
+                (
+                    line.split(":", 1)[1].strip()
+                    for line in Path("/proc/cpuinfo").read_text().splitlines()
+                    if line.startswith("model name")
+                ),
+                None,
+            ),
+            "python": platform.python_version(),
+        },
+        "cpu": args.cpu,
+        "pairs": args.pairs,
+        "steps": args.steps,
+        "window_bytes": args.window_bytes,
+        "builds": {role: entry["identity"] for role, entry in engines.items()},
+        "cases": cases,
+    }
