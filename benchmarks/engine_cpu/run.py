@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import runpy
-import sys
+import shutil
 import statistics
 import struct
+import subprocess
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -150,3 +153,68 @@ def models(folder, quant, stories):
         ([1, 9038], list(expected["Once"])),
         ([1, 450, 2217, 7826], list(expected["The little girl"])),
     ]
+
+
+def checked(argv):
+    return subprocess.check_output(argv, timeout=180, text=True)
+
+
+def build_probe(build, worker, output):
+    """Compile against the same Release archive closure as the native test_decoder target."""
+    build = build.resolve(strict=True)
+    cache = {}
+    for line in (build / "CMakeCache.txt").read_text().splitlines():
+        if line.startswith("CMAKE_") and "=" in line:
+            key, value = line.split("=", 1)
+            cache[key.split(":")[0]] = value
+    if cache["CMAKE_BUILD_TYPE"] != "Release":
+        raise ValueError("use a clean native Release build")
+    home = Path(cache["CMAKE_HOME_DIRECTORY"]).resolve(strict=True)
+    binary = build / "nexus-titan"
+    target = (worker or binary).resolve(strict=True)
+    pin = digest(binary)
+    if digest(target) != pin:
+        raise ValueError("installed worker does not match the specified build")
+    libs = (
+        "titan_decoder titan_numeric titan_weights titan_catalog next_source "
+        "next_execution next_manifest next_routing next_ledger next_scalar"
+    )
+    archives = [build / f"lib{name}.a" for name in libs.split()]
+    flags = (
+        "-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Wconversion "
+        "-Wsign-conversion -Wshadow -Werror -fno-fast-math"
+    )
+    compiler = shutil.which("c++")
+    if not compiler or not Path(compiler).samefile(cache["CMAKE_CXX_COMPILER"]):
+        raise ValueError("use the compiler of the native build")
+    checked([compiler, *flags.split(), "-I", home / "include", HERE / "probe.cpp", *archives, "-o", output])
+    identity = {
+        "checkout_head": checked(["git", "-C", home, "rev-parse", "HEAD"]).strip(),
+        "native_tree": checked(["git", "-C", home, "rev-parse", "HEAD:./"]).strip(),
+        "native_dirty": bool(checked(["git", "-C", home, "status", "--porcelain", "--", "."])),
+        "worker": str(target),
+        "worker_sha256": pin,
+        "probe_sha256": digest(output),
+        "archives_sha256": {file.name: digest(file) for file in archives},
+        "compiler": checked([compiler, "--version"]).splitlines()[0],
+        "flags": flags,
+    }
+    return {"probe": output, "worker": target, "identity": identity}
+
+
+def preflight(binary, path, ids, steps, known):
+    """Use the uninstrumented user-facing executable for every measured input."""
+    command = [binary, "--decode-ids", path, "--ids", ",".join(map(str, ids)), "--steps", str(steps)]
+    row = json.loads(checked(command))
+    if (
+        row["event"] != "decoded"
+        or row["protocol"] != "titan-ids/1"
+        or row["backend"] != "cpu"
+        or row["input_tokens"] != len(ids)
+        or row["steps"] != steps
+        or row["live_payload_bytes"] != 0
+        or len(row["ids"]) != steps
+        or row["ids"][: len(known)] != known[:steps]
+    ):
+        raise ValueError("worker disagrees with pinned ID workload")
+    return row
