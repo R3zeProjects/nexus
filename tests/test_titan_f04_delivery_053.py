@@ -1,12 +1,14 @@
 """Public selected-entry S08 journal on the official P3, not the old verify_set."""
+from contextlib import closing
 from dataclasses import replace
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from nexus_f04.archive import ColdArchive
 from nexus_f04.bridge import ArchiveBridge
-from nexus_f04.delivery import DeliveryAck, DeliveryEntry, DeliveryJournal, DeliveryMismatch
+from nexus_f04.delivery import DeliveryAck, DeliveryEntry, DeliveryJournal, DeliveryMismatch, LocalRecipient
 from nexus_f04.documents import Key, Material
 from nexus_f04.prepared import PreparedStore
 from nexus_f04.transfer import Omission, Outcome, Scope, TransferPlan
@@ -104,6 +106,66 @@ class LocalJournalTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             journal.acknowledge(self.outcome(before[0]), **{**self.rights, "check_recipient": revoke})
         self.assertEqual(self.reopen().pending(**self.rights), before)
+
+
+    def test_explicit_dispatch_calls_one_recipient_without_sender_transaction(self):
+        journal = self.journal()
+        a_first, a_second, b_first, b_second = journal.pending(**self.rights)
+        seen = []
+
+        def observe(d):
+            with closing(sqlite3.connect(self.path, timeout=0)) as separate, separate:
+                separate.execute("BEGIN IMMEDIATE")
+            seen.append(d)
+            return DeliveryAck(d.delivery_id, d.recipient, Outcome(d.task.link, d.task.payload, "reject", f"r{len(seen)}"))
+
+        target = LocalRecipient("processor-b", observe)
+        r = journal.dispatch_one("processor-b", target=target, **self.rights)
+        self.assertEqual((r.outcome.status, r.delivery_id), ("reject", b_first.delivery_id))
+        self.assertEqual(self.reopen().pending(**self.rights), (a_first, a_second, b_second))
+        r = self.reopen().dispatch_one("processor-b", target=target, **self.rights)
+        self.assertEqual(r.delivery_id, b_second.delivery_id)
+        self.assertIsNone(self.reopen().dispatch_one("processor-b", target=target, **self.rights))
+        self.assertEqual(seen, [b_first, b_second])
+        self.assertEqual(self.reopen().pending(**self.rights), (a_first, a_second))
+
+    def test_dispatch_wrong_recipient_or_late_revoke_does_not_checkpoint(self):
+        journal = self.journal()
+        pending = journal.pending(**self.rights)
+        seen = []
+
+        def observe(d):
+            seen.append(d)
+            self.revision += 1
+            return self.outcome(d)
+
+        target = LocalRecipient("processor-b", observe)
+        with self.assertRaises(DeliveryMismatch):
+            journal.dispatch_one("processor-a", target=target, **self.rights)
+        self.assertFalse(seen)
+        with self.assertRaises(PermissionError):
+            journal.dispatch_one("processor-b", target=target, **self.rights)
+        self.assertEqual(seen, [pending[2]])
+        self.assertEqual(self.reopen().pending(**self.rights), pending)
+
+    def test_revocation_during_second_authorization_and_wrong_ack_fail_closed(self):
+        journal = self.journal()
+        pending = journal.pending(**self.rights)
+
+        def wrong(d):
+            ack = self.outcome(d)
+            return replace(ack, outcome=replace(ack.outcome, payload="wrong"))
+
+        with self.assertRaises(DeliveryMismatch):
+            journal.dispatch_one("processor-b", target=LocalRecipient("processor-b", wrong), **self.rights)
+
+        def revoke(q):
+            return q.action != "acknowledge" or q.phase != "release"
+
+        with self.assertRaises(PermissionError):
+            journal.dispatch_one("processor-b", target=LocalRecipient("processor-b", self.outcome),
+                                 **{**self.rights, "check_recipient": revoke})
+        self.assertEqual(self.reopen().pending(**self.rights), pending)
 
 
 if __name__ == "__main__":

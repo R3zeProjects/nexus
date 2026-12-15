@@ -178,8 +178,9 @@ class DeliveryJournal:
         if self._revision() != revision:
             raise PermissionError("authority changed during delivery")
 
-    def _authorized(self, action, check_archive, check_recipient):
-        revision = self._revision()
+    def _authorized(self, action, check_archive, check_recipient, *, revision=None):
+        if revision is None:
+            revision = self._revision()
         requests = tuple(DeliveryRequest(action, "access", revision, self.entry, r) for r in self.recipients)
         for q in requests:
             self._same(revision)
@@ -251,20 +252,58 @@ class DeliveryJournal:
 
     def pending(self, *, check_archive: Callable, check_recipient: Callable) -> tuple[Delivery, ...]:
         """Resume from the journal, skipping only committed, matching acknowledgements."""
-        revision, deliveries = self._authorized("pending", check_archive, check_recipient)
+        return self._pending("pending", check_archive, check_recipient)[1]
+
+    def _pending(self, action, check_archive, check_recipient):
+        revision, deliveries = self._authorized(action, check_archive, check_recipient)
         with _connect_existing(self.path, write=False) as db, db:
             db.execute("BEGIN")
             acknowledged = self._read(db, deliveries)
         result = tuple(d for d in deliveries if d.delivery_id not in acknowledged)
         self._same(revision)
-        return result
+        return revision, result
+
+    def dispatch_one(
+        self,
+        recipient: str,
+        *,
+        target: LocalRecipient,
+        check_archive: Callable,
+        check_recipient: Callable,
+    ) -> DeliveryAck | None:
+        """Call one named local handler once. None means this recipient has no pending tasks.
+
+        The caller holds the shared authority lease through the entire operation.
+        A lost acknowledgement requires an idempotent recipient, not an automatic retry.
+        """
+        _label("recipient", recipient, 128)
+        if type(target) is not LocalRecipient:
+            raise TypeError("expected an explicitly bound LocalRecipient")
+        if recipient != target.recipient or recipient not in self.recipients:
+            raise DeliveryMismatch("wrong or unknown local recipient")
+
+        revision, pending = self._pending("dispatch", check_archive, check_recipient)
+        selected = next((item for item in pending if item.recipient == recipient), None)
+        self._same(revision)
+        if selected is None:
+            return None
+
+        # No journal transaction spans receiver code. Re-check the original revision
+        # and both archive copies before even an identical acknowledgement is accepted.
+        observed = target(selected)
+        self._same(revision)
+        self._record(observed, check_archive, check_recipient, revision=revision)
+        return observed
 
     def acknowledge(self, ack: DeliveryAck, *, check_archive, check_recipient) -> bool:
         """Record one independently observed outcome; False is an identical replay."""
+        return self._record(ack, check_archive, check_recipient)
+
+    def _record(self, ack, check_archive, check_recipient, *, revision=None):
         if type(ack) is not DeliveryAck:
             raise TypeError("expected an independently observed DeliveryAck")
         delivery_id, observed = ack.delivery_id, ack.outcome
-        revision, deliveries = self._authorized("acknowledge", check_archive, check_recipient)
+        revision, deliveries = self._authorized("acknowledge", check_archive, check_recipient, revision=revision)
         match = next((d for d in deliveries if d.delivery_id == delivery_id), None)
         if match is None or (match.recipient, match.task.link, match.task.payload) != (
             ack.recipient, observed.link, observed.payload
