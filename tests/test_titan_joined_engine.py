@@ -95,6 +95,17 @@ def test_plain_wheel_does_not_claim_source_provenance(tmp_path):
         JoinedEngine(lock=path, lock_sha256=sha)
 
 
+def test_source_marker_is_read_each_time_without_caching(tmp_path, monkeypatch):
+    stamp = tmp_path / "_joined_source.txt"
+    monkeypatch.setattr(joined_engine, "_SOURCE", stamp)
+    lock, sha = lock_file(tmp_path)
+    stamp.write_text(TITAN + "\n", encoding="ascii")
+    assert JoinedEngine(lock=lock, lock_sha256=sha).titan_commit == TITAN
+    stamp.write_text(ENGINE + "\n", encoding="ascii")
+    with pytest.raises(TitanJoinError, match="^join_titan_source_mismatch$"):
+        JoinedEngine(lock=lock, lock_sha256=sha)
+
+
 def test_missing_or_nonregular_lock(tmp_path):
     for path in (tmp_path, tmp_path / "missing"):
         with pytest.raises(TitanJoinError, match="^join_lock_unavailable$"):

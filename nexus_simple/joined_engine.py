@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from importlib import resources
 from pathlib import Path
 
 from ._standalone_io import PathArg
@@ -18,7 +17,7 @@ _LOCK_LIMIT = 4096
 _LOCK_KEYS = {"schema", "titan_commit", "engine_commit", "worker_sha256"}
 _COMMIT = re.compile("[0-9a-f]{40}")
 _SHA256 = re.compile("[0-9a-f]{64}")
-_SOURCE = "_joined_source.txt"
+_SOURCE = Path(__file__).with_name("_joined_source.txt")
 _WORKER = Path("worker/bin/nexus-titan")
 
 
@@ -67,7 +66,7 @@ def _read_lock(path: Path, sha256: str) -> dict:
 
 def _source_id() -> str:
     try:
-        return resources.files(__package__).joinpath(_SOURCE).read_text(encoding="ascii")
+        return _SOURCE.read_text(encoding="ascii")
     except (OSError, UnicodeError):
         raise TitanJoinError("join_wheel_unstamped") from None
 
