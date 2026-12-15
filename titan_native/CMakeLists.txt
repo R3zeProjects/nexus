@@ -154,7 +154,7 @@ if(BUILD_TESTING)
         add_test(NAME PLE.E0${id} COMMAND test_ple_conv ${id})
         set_tests_properties(PLE.E0${id} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    foreach(part IN ITEMS behavior header reject read errors project limits arithmetic gate gate_errors)
+    foreach(part IN ITEMS behavior header reject read errors project limits arithmetic gate gate_errors conv conv_errors)
         add_test(NAME PLE.process.${part}
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ple/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
