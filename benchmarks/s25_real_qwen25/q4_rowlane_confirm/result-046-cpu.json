@@ -1,0 +1,2740 @@
+{
+  "schema": 1,
+  "task": "E-S25-Q4-ROWLANE-CONFIRM",
+  "base": "b2f1c492f3b5947a7094555adb1761efee6334cc",
+  "native_tree": "c9db7cef583efb71dad8863b5171e74d53b33770",
+  "previous": "a7938e15dcbeca9b7dcb1fe0263c1198e7f1e4e1",
+  "started_utc": "2026-12-15T09:47:54.927280+00:00",
+  "ended_utc": "2026-12-15T09:48:04.200815+00:00",
+  "verdict": "NOT RUN",
+  "selected_cpu": null,
+  "model": {
+    "sha256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed",
+    "revision": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "bytes": 428730208
+  },
+  "sha256": {
+    "preregistration": "095490f0dbcbd9a5f1ac97cc2dd6a9a76311b79becaa87769a63d7034d37b334",
+    "confirm": "9ca4577ca4cd4026cf27c579be0d85c63d30a18a83fcd875ee16d33cfac6f9d2",
+    "previous_rowlane_object": "8e135ce6576b504d33776d0f589834d369d6467dd3ea01c8dfc8d52e3b409bc3",
+    "exact_qa": "d1666472216986a2fd023c1e898b1f4c4a6152cf0f56e4db33183ca540e51ddf",
+    "stock_worker": "09677820772729dc5226a333efa18c7066cdc2baf2e651a572deb67b9fcbe971",
+    "stock_archives": {
+      "libtitan_numeric.a": "0aa1ae220176c3c5a8027697d39826afd2fd025bc73154d9cbec57d7de6e4b70",
+      "libtitan_weights.a": "f26f9a98e9dba7ae83ad75f264f49fb7707111fae22a5570e81ef31fa6a6d299",
+      "libtitan_catalog.a": "0e3c6e7f1abc4d0b2dd278e74025f213ec754c43abd51cfa013206f3c1254e9f",
+      "libnext_source.a": "9dcc562356fb2bc7515b8ae28606e5cb0eb968d4a2ae458041cb2ab0967c7762",
+      "libnext_execution.a": "0e77b14a7cf8c6bea1aac14cd7e5d270544997fd9ac0e1fee74a91b657197f68",
+      "libnext_manifest.a": "65d55ca94ca9fa09721bd6d52df58885a419ae1d27fc3052dc961bf53b604ed9",
+      "libnext_routing.a": "62bca2d6e901f3d68b2a953887776fb7167a710857d15f6dd29f964d1d104cb3",
+      "libnext_ledger.a": "7b37ff9a35eeb73fe1904bf5336632b49b858e639b387a44632e7db8b1302cd6",
+      "libnext_scalar.a": "a362297e203114fa536679dfc9560a690330464cd7503b72c14b42005c3b0574"
+    }
+  },
+  "host": {
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "allowed_cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "clock_ticks": 100,
+    "model_name": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+  },
+  "cpu_screens": [
+    {
+      "cpu": 6,
+      "available": true,
+      "raw": {
+        "started_utc": "2026-12-15T09:47:54.940820+00:00",
+        "ended_utc": "2026-12-15T09:47:56.418473+00:00",
+        "rows": [
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_q.weight",
+            "columns": 896,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 6,
+              "minor_faults": 4431,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 8,
+              "shared_peak_rss_kib": 16328,
+              "cpu_ticks": [
+                114815,
+                288,
+                18292,
+                1623881,
+                641,
+                0,
+                382,
+                35002
+              ],
+              "thread_schedstat": [
+                534347249,
+                458920,
+                10
+              ]
+            },
+            "after": {
+              "cpu": 6,
+              "minor_faults": 4439,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 10,
+              "shared_peak_rss_kib": 16328,
+              "cpu_ticks": [
+                114819,
+                288,
+                18292,
+                1623881,
+                641,
+                0,
+                382,
+                35005
+              ],
+              "thread_schedstat": [
+                611011112,
+                614176,
+                12
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    5.697694,
+                    5.680608
+                  ],
+                  [
+                    3.147842,
+                    3.146545
+                  ],
+                  [
+                    6.689857,
+                    6.686515
+                  ],
+                  [
+                    3.168759,
+                    3.167404
+                  ],
+                  [
+                    4.363322,
+                    4.362362
+                  ],
+                  [
+                    7.361675,
+                    7.34606
+                  ],
+                  [
+                    7.191168,
+                    7.187829
+                  ],
+                  [
+                    4.712828,
+                    4.711284
+                  ]
+                ],
+                "b": [
+                  [
+                    8.089813,
+                    8.087254
+                  ],
+                  [
+                    3.001326,
+                    2.999168
+                  ],
+                  [
+                    3.455144,
+                    3.452779
+                  ],
+                  [
+                    2.674946,
+                    2.673351
+                  ],
+                  [
+                    4.025883,
+                    4.024478
+                  ],
+                  [
+                    3.989512,
+                    3.988106
+                  ],
+                  [
+                    3.961693,
+                    3.957726
+                  ],
+                  [
+                    5.012927,
+                    4.869819
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_k.weight",
+            "columns": 896,
+            "rows": 128,
+            "verified_words_per_call": 128,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 6,
+              "minor_faults": 4456,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 10,
+              "shared_peak_rss_kib": 16328,
+              "cpu_ticks": [
+                114819,
+                288,
+                18292,
+                1623881,
+                641,
+                0,
+                382,
+                35005
+              ],
+              "thread_schedstat": [
+                611011112,
+                614176,
+                12
+              ]
+            },
+            "after": {
+              "cpu": 6,
+              "minor_faults": 4456,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 10,
+              "shared_peak_rss_kib": 16328,
+              "cpu_ticks": [
+                114820,
+                288,
+                18292,
+                1623881,
+                641,
+                0,
+                382,
+                35006
+              ],
+              "thread_schedstat": [
+                621021525,
+                614176,
+                12
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    0.588537,
+                    0.587435
+                  ],
+                  [
+                    0.502291,
+                    0.50129
+                  ],
+                  [
+                    0.330577,
+                    0.330345
+                  ],
+                  [
+                    0.342603,
+                    0.342294
+                  ],
+                  [
+                    0.571774,
+                    0.569854
+                  ],
+                  [
+                    2.436947,
+                    2.435933
+                  ],
+                  [
+                    0.333313,
+                    0.333008
+                  ],
+                  [
+                    0.366319,
+                    0.365999
+                  ]
+                ],
+                "b": [
+                  [
+                    0.337893,
+                    0.336991
+                  ],
+                  [
+                    0.354013,
+                    0.353703
+                  ],
+                  [
+                    0.327269,
+                    0.327026
+                  ],
+                  [
+                    0.332322,
+                    0.332107
+                  ],
+                  [
+                    0.327307,
+                    0.326986
+                  ],
+                  [
+                    0.433251,
+                    0.432828
+                  ],
+                  [
+                    0.353458,
+                    0.353176
+                  ],
+                  [
+                    0.327748,
+                    0.327501
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_gate.weight",
+            "columns": 896,
+            "rows": 4864,
+            "verified_words_per_call": 4864,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 6,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 10,
+              "shared_peak_rss_kib": 17352,
+              "cpu_ticks": [
+                114824,
+                288,
+                18292,
+                1623881,
+                641,
+                0,
+                382,
+                35008
+              ],
+              "thread_schedstat": [
+                693950040,
+                614176,
+                12
+              ]
+            },
+            "after": {
+              "cpu": 6,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 12,
+              "shared_peak_rss_kib": 17352,
+              "cpu_ticks": [
+                114847,
+                288,
+                18293,
+                1623881,
+                641,
+                0,
+                382,
+                35023
+              ],
+              "thread_schedstat": [
+                1085192996,
+                776067,
+                14
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    24.687257,
+                    24.682462
+                  ],
+                  [
+                    19.121562,
+                    19.10413
+                  ],
+                  [
+                    24.360275,
+                    24.358294
+                  ],
+                  [
+                    21.928235,
+                    21.925656
+                  ],
+                  [
+                    27.98001,
+                    27.976553
+                  ],
+                  [
+                    30.546357,
+                    30.544283
+                  ],
+                  [
+                    30.319075,
+                    30.315526
+                  ],
+                  [
+                    18.671491,
+                    18.667226
+                  ]
+                ],
+                "b": [
+                  [
+                    21.778639,
+                    21.776549
+                  ],
+                  [
+                    21.260176,
+                    21.257261
+                  ],
+                  [
+                    19.55144,
+                    19.549415
+                  ],
+                  [
+                    27.970228,
+                    27.821102
+                  ],
+                  [
+                    30.18039,
+                    30.177323
+                  ],
+                  [
+                    24.623905,
+                    24.620977
+                  ],
+                  [
+                    25.128554,
+                    25.125228
+                  ],
+                  [
+                    21.23548,
+                    21.233123
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_down.weight",
+            "columns": 4864,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 6,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 16,
+              "shared_peak_rss_kib": 17352,
+              "cpu_ticks": [
+                114851,
+                288,
+                18295,
+                1623881,
+                641,
+                0,
+                382,
+                35027
+              ],
+              "thread_schedstat": [
+                1155816647,
+                14633369,
+                18
+              ]
+            },
+            "after": {
+              "cpu": 6,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 17,
+              "shared_peak_rss_kib": 17352,
+              "cpu_ticks": [
+                114872,
+                288,
+                18296,
+                1623881,
+                641,
+                0,
+                382,
+                35034
+              ],
+              "thread_schedstat": [
+                1457491121,
+                14953066,
+                19
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    20.675944,
+                    20.673856
+                  ],
+                  [
+                    15.678895,
+                    15.677072
+                  ],
+                  [
+                    15.63856,
+                    15.636031
+                  ],
+                  [
+                    23.626642,
+                    23.624386
+                  ],
+                  [
+                    22.916857,
+                    22.595261
+                  ],
+                  [
+                    17.600027,
+                    17.59685
+                  ],
+                  [
+                    16.869169,
+                    16.867251
+                  ],
+                  [
+                    16.296757,
+                    16.294531
+                  ]
+                ],
+                "b": [
+                  [
+                    15.369308,
+                    15.36655
+                  ],
+                  [
+                    20.208686,
+                    20.205814
+                  ],
+                  [
+                    24.351088,
+                    24.34761
+                  ],
+                  [
+                    16.32978,
+                    16.327965
+                  ],
+                  [
+                    22.350271,
+                    22.346871
+                  ],
+                  [
+                    21.310564,
+                    21.308227
+                  ],
+                  [
+                    15.950757,
+                    15.948629
+                  ],
+                  [
+                    15.871474,
+                    15.868984
+                  ]
+                ]
+              }
+            ]
+          }
+        ],
+        "returncode": 0,
+        "stderr": ""
+      },
+      "summary": [
+        {
+          "tensor": "blk.0.attn_q.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.24185837232610252
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9953651787698804,
+            "min_call_cpu_wall_diagnostic": 0.9714522074628255,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 8,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 2,
+            "cpu_steal_ticks": 3,
+            "thread_schedstat_delta": [
+              76663863,
+              155256,
+              2
+            ],
+            "shared_peak_rss_kib": 16328
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.attn_k.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.9589731349616781
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9988664855991773,
+            "min_call_cpu_wall_diagnostic": 0.9966420298929297,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 1,
+            "thread_schedstat_delta": [
+              10010413,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16328
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.ffn_gate.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.03139027615530332
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9991246281753418,
+            "min_call_cpu_wall_diagnostic": 0.9946684024170271,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 2,
+            "cpu_steal_ticks": 15,
+            "thread_schedstat_delta": [
+              391242956,
+              161891,
+              2
+            ],
+            "shared_peak_rss_kib": 17352
+          },
+          "qualifies": true
+        },
+        {
+          "tensor": "blk.0.ffn_down.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.01849701337704035
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9977387370854693,
+            "min_call_cpu_wall_diagnostic": 0.9859668365518012,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 1,
+            "cpu_steal_ticks": 7,
+            "thread_schedstat_delta": [
+              301674474,
+              319697,
+              1
+            ],
+            "shared_peak_rss_kib": 17352
+          },
+          "qualifies": true
+        }
+      ]
+    },
+    {
+      "cpu": 3,
+      "available": true,
+      "raw": {
+        "started_utc": "2026-12-15T09:47:56.425701+00:00",
+        "ended_utc": "2026-12-15T09:47:58.516745+00:00",
+        "rows": [
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_q.weight",
+            "columns": 896,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 3,
+              "minor_faults": 4431,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 7,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                112189,
+                107,
+                18227,
+                1621177,
+                705,
+                0,
+                410,
+                42109
+              ],
+              "thread_schedstat": [
+                692069325,
+                4687783,
+                9
+              ]
+            },
+            "after": {
+              "cpu": 3,
+              "minor_faults": 4439,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 7,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                112193,
+                107,
+                18227,
+                1621177,
+                705,
+                0,
+                410,
+                42113
+              ],
+              "thread_schedstat": [
+                772711751,
+                4687783,
+                9
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    8.303986,
+                    8.299984
+                  ],
+                  [
+                    6.19329,
+                    6.190465
+                  ],
+                  [
+                    4.647487,
+                    4.644818
+                  ],
+                  [
+                    3.770733,
+                    3.769823
+                  ],
+                  [
+                    2.900804,
+                    2.898734
+                  ],
+                  [
+                    3.608739,
+                    3.606388
+                  ],
+                  [
+                    5.399771,
+                    5.398222
+                  ],
+                  [
+                    3.065962,
+                    3.064918
+                  ]
+                ],
+                "b": [
+                  [
+                    5.882471,
+                    5.880413
+                  ],
+                  [
+                    6.487027,
+                    6.484254
+                  ],
+                  [
+                    3.865691,
+                    3.864383
+                  ],
+                  [
+                    3.067894,
+                    3.066246
+                  ],
+                  [
+                    4.132625,
+                    4.130974
+                  ],
+                  [
+                    3.4121,
+                    3.409848
+                  ],
+                  [
+                    4.962215,
+                    4.960037
+                  ],
+                  [
+                    8.429942,
+                    8.426603
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_k.weight",
+            "columns": 896,
+            "rows": 128,
+            "verified_words_per_call": 128,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 3,
+              "minor_faults": 4456,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 7,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                112193,
+                107,
+                18227,
+                1621177,
+                705,
+                0,
+                410,
+                42113
+              ],
+              "thread_schedstat": [
+                776073489,
+                4687783,
+                9
+              ]
+            },
+            "after": {
+              "cpu": 3,
+              "minor_faults": 4456,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 7,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                112194,
+                107,
+                18227,
+                1621177,
+                705,
+                0,
+                410,
+                42114
+              ],
+              "thread_schedstat": [
+                787056894,
+                4687783,
+                9
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    0.476474,
+                    0.475716
+                  ],
+                  [
+                    1.998574,
+                    1.996363
+                  ],
+                  [
+                    0.487185,
+                    0.486711
+                  ],
+                  [
+                    0.355361,
+                    0.355023
+                  ],
+                  [
+                    0.460634,
+                    0.459878
+                  ],
+                  [
+                    0.330491,
+                    0.330259
+                  ],
+                  [
+                    0.33857,
+                    0.338276
+                  ],
+                  [
+                    1.507286,
+                    1.505702
+                  ]
+                ],
+                "b": [
+                  [
+                    0.341846,
+                    0.340948
+                  ],
+                  [
+                    0.355611,
+                    0.355325
+                  ],
+                  [
+                    0.436941,
+                    0.436096
+                  ],
+                  [
+                    0.570805,
+                    0.56911
+                  ],
+                  [
+                    0.332104,
+                    0.331864
+                  ],
+                  [
+                    0.955002,
+                    0.953363
+                  ],
+                  [
+                    1.619005,
+                    1.618032
+                  ],
+                  [
+                    0.337796,
+                    0.337545
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_gate.weight",
+            "columns": 896,
+            "rows": 4864,
+            "verified_words_per_call": 4864,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 3,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 7,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                112198,
+                107,
+                18228,
+                1621177,
+                705,
+                0,
+                410,
+                42123
+              ],
+              "thread_schedstat": [
+                924482423,
+                4687783,
+                9
+              ]
+            },
+            "after": {
+              "cpu": 3,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 12,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                112221,
+                107,
+                18230,
+                1621177,
+                705,
+                0,
+                410,
+                42158
+              ],
+              "thread_schedstat": [
+                1520725573,
+                4826786,
+                14
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    55.395834,
+                    55.391715
+                  ],
+                  [
+                    54.276253,
+                    54.272347
+                  ],
+                  [
+                    44.13574,
+                    44.040066
+                  ],
+                  [
+                    30.850835,
+                    30.82354
+                  ],
+                  [
+                    39.450276,
+                    39.446589
+                  ],
+                  [
+                    27.607692,
+                    27.604103
+                  ],
+                  [
+                    32.066462,
+                    32.062481
+                  ],
+                  [
+                    30.280284,
+                    30.277933
+                  ]
+                ],
+                "b": [
+                  [
+                    43.035162,
+                    43.027973
+                  ],
+                  [
+                    27.268456,
+                    27.26501
+                  ],
+                  [
+                    40.889304,
+                    40.886856
+                  ],
+                  [
+                    41.196197,
+                    41.191197
+                  ],
+                  [
+                    38.242069,
+                    38.228121
+                  ],
+                  [
+                    38.593611,
+                    38.578948
+                  ],
+                  [
+                    22.049135,
+                    22.047243
+                  ],
+                  [
+                    30.354217,
+                    30.33125
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_down.weight",
+            "columns": 4864,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 3,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 12,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                112225,
+                107,
+                18230,
+                1621177,
+                705,
+                0,
+                410,
+                42161
+              ],
+              "thread_schedstat": [
+                1591920818,
+                4826786,
+                14
+              ]
+            },
+            "after": {
+              "cpu": 3,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 26,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                112248,
+                107,
+                18232,
+                1621177,
+                705,
+                0,
+                410,
+                42184
+              ],
+              "thread_schedstat": [
+                2059678741,
+                19552937,
+                28
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    26.813042,
+                    26.809603
+                  ],
+                  [
+                    32.709333,
+                    32.707393
+                  ],
+                  [
+                    25.648455,
+                    25.645099
+                  ],
+                  [
+                    30.100952,
+                    30.099127
+                  ],
+                  [
+                    42.800484,
+                    42.796011
+                  ],
+                  [
+                    30.108865,
+                    30.104817
+                  ],
+                  [
+                    31.546041,
+                    31.541848
+                  ],
+                  [
+                    45.361237,
+                    30.69327
+                  ]
+                ],
+                "b": [
+                  [
+                    34.049916,
+                    34.033598
+                  ],
+                  [
+                    34.671403,
+                    34.666381
+                  ],
+                  [
+                    25.59425,
+                    25.592458
+                  ],
+                  [
+                    31.247641,
+                    31.212019
+                  ],
+                  [
+                    21.791689,
+                    21.788426
+                  ],
+                  [
+                    18.105769,
+                    18.10417
+                  ],
+                  [
+                    23.81995,
+                    23.818346
+                  ],
+                  [
+                    25.535409,
+                    25.515332
+                  ]
+                ]
+              }
+            ]
+          }
+        ],
+        "returncode": 0,
+        "stderr": ""
+      },
+      "summary": [
+        {
+          "tensor": "blk.0.attn_q.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.062033220613797235
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9995402574537146,
+            "min_call_cpu_wall_diagnostic": 0.9992864047346874,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 8,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 4,
+            "thread_schedstat_delta": [
+              80642426,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16300
+          },
+          "qualifies": true
+        },
+        {
+          "tensor": "blk.0.attn_k.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.20347782593590868
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9986205600602936,
+            "min_call_cpu_wall_diagnostic": 0.9970305095435393,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 1,
+            "thread_schedstat_delta": [
+              10983405,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16300
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.ffn_gate.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.11494021532395404
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9995395770056296,
+            "min_call_cpu_wall_diagnostic": 0.9978322783304416,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 5,
+            "cpu_steal_ticks": 35,
+            "thread_schedstat_delta": [
+              596243150,
+              139003,
+              5
+            ],
+            "shared_peak_rss_kib": 17324
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.ffn_down.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.16609843407136005
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9445798439267105,
+            "min_call_cpu_wall_diagnostic": 0.6766409390467019,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 14,
+            "cpu_steal_ticks": 23,
+            "thread_schedstat_delta": [
+              467757923,
+              14726151,
+              14
+            ],
+            "shared_peak_rss_kib": 17324
+          },
+          "qualifies": false
+        }
+      ]
+    },
+    {
+      "cpu": 1,
+      "available": true,
+      "raw": {
+        "started_utc": "2026-12-15T09:47:58.524677+00:00",
+        "ended_utc": "2026-12-15T09:48:00.176750+00:00",
+        "rows": [
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_q.weight",
+            "columns": 896,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 1,
+              "minor_faults": 4431,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 5,
+              "shared_peak_rss_kib": 16308,
+              "cpu_ticks": [
+                136241,
+                29,
+                20980,
+                1595318,
+                1440,
+                0,
+                566,
+                41987
+              ],
+              "thread_schedstat": [
+                402696437,
+                212128,
+                7
+              ]
+            },
+            "after": {
+              "cpu": 1,
+              "minor_faults": 4439,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 5,
+              "shared_peak_rss_kib": 16308,
+              "cpu_ticks": [
+                136246,
+                29,
+                20980,
+                1595318,
+                1440,
+                0,
+                566,
+                41990
+              ],
+              "thread_schedstat": [
+                484464992,
+                212128,
+                7
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    5.233461,
+                    5.229714
+                  ],
+                  [
+                    4.920376,
+                    4.918102
+                  ],
+                  [
+                    6.982542,
+                    6.97834
+                  ],
+                  [
+                    4.816085,
+                    4.815013
+                  ],
+                  [
+                    4.235741,
+                    4.233956
+                  ],
+                  [
+                    2.647103,
+                    2.646425
+                  ],
+                  [
+                    5.001264,
+                    4.999936
+                  ],
+                  [
+                    4.860312,
+                    4.857661
+                  ]
+                ],
+                "b": [
+                  [
+                    4.458845,
+                    4.455974
+                  ],
+                  [
+                    5.992053,
+                    5.988435
+                  ],
+                  [
+                    5.273185,
+                    5.271213
+                  ],
+                  [
+                    3.530917,
+                    3.528617
+                  ],
+                  [
+                    4.927968,
+                    4.925721
+                  ],
+                  [
+                    3.508712,
+                    3.506875
+                  ],
+                  [
+                    6.580903,
+                    6.577342
+                  ],
+                  [
+                    5.29621,
+                    5.293611
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_k.weight",
+            "columns": 896,
+            "rows": 128,
+            "verified_words_per_call": 128,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 1,
+              "minor_faults": 4455,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 6,
+              "shared_peak_rss_kib": 16308,
+              "cpu_ticks": [
+                136246,
+                29,
+                20980,
+                1595318,
+                1440,
+                0,
+                566,
+                41990
+              ],
+              "thread_schedstat": [
+                487204462,
+                311852,
+                8
+              ]
+            },
+            "after": {
+              "cpu": 1,
+              "minor_faults": 4455,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 6,
+              "shared_peak_rss_kib": 16308,
+              "cpu_ticks": [
+                136246,
+                29,
+                20980,
+                1595318,
+                1440,
+                0,
+                566,
+                41991
+              ],
+              "thread_schedstat": [
+                496095159,
+                311852,
+                8
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    1.15514,
+                    1.15288
+                  ],
+                  [
+                    0.381452,
+                    0.381024
+                  ],
+                  [
+                    0.677069,
+                    0.676427
+                  ],
+                  [
+                    0.776841,
+                    0.775331
+                  ],
+                  [
+                    0.340835,
+                    0.340595
+                  ],
+                  [
+                    0.324626,
+                    0.324298
+                  ],
+                  [
+                    1.165503,
+                    1.164718
+                  ],
+                  [
+                    0.701218,
+                    0.699841
+                  ]
+                ],
+                "b": [
+                  [
+                    0.35638,
+                    0.35567
+                  ],
+                  [
+                    0.36238,
+                    0.361836
+                  ],
+                  [
+                    0.34928,
+                    0.348868
+                  ],
+                  [
+                    0.33398,
+                    0.333665
+                  ],
+                  [
+                    0.385138,
+                    0.384771
+                  ],
+                  [
+                    0.344263,
+                    0.343957
+                  ],
+                  [
+                    0.326253,
+                    0.326039
+                  ],
+                  [
+                    0.650045,
+                    0.648371
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_gate.weight",
+            "columns": 896,
+            "rows": 4864,
+            "verified_words_per_call": 4864,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 1,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 8,
+              "shared_peak_rss_kib": 17332,
+              "cpu_ticks": [
+                136251,
+                29,
+                20981,
+                1595318,
+                1440,
+                0,
+                566,
+                41993
+              ],
+              "thread_schedstat": [
+                570434126,
+                407798,
+                10
+              ]
+            },
+            "after": {
+              "cpu": 1,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 9,
+              "shared_peak_rss_kib": 17332,
+              "cpu_ticks": [
+                136274,
+                29,
+                20982,
+                1595318,
+                1440,
+                0,
+                566,
+                42016
+              ],
+              "thread_schedstat": [
+                1038602977,
+                499996,
+                11
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    33.796164,
+                    33.055019
+                  ],
+                  [
+                    22.959183,
+                    22.956087
+                  ],
+                  [
+                    24.90125,
+                    24.898264
+                  ],
+                  [
+                    26.618776,
+                    26.61561
+                  ],
+                  [
+                    28.723975,
+                    28.718644
+                  ],
+                  [
+                    29.398257,
+                    29.393901
+                  ],
+                  [
+                    36.223552,
+                    36.220139
+                  ],
+                  [
+                    32.144263,
+                    32.141838
+                  ]
+                ],
+                "b": [
+                  [
+                    25.794285,
+                    25.695724
+                  ],
+                  [
+                    22.264298,
+                    22.260483
+                  ],
+                  [
+                    34.27761,
+                    34.27519
+                  ],
+                  [
+                    22.309448,
+                    22.306625
+                  ],
+                  [
+                    41.428874,
+                    41.426673
+                  ],
+                  [
+                    26.052883,
+                    26.049594
+                  ],
+                  [
+                    28.062069,
+                    28.058852
+                  ],
+                  [
+                    32.25905,
+                    32.257137
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_down.weight",
+            "columns": 4864,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 1,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 11,
+              "shared_peak_rss_kib": 17332,
+              "cpu_ticks": [
+                136278,
+                29,
+                20982,
+                1595318,
+                1440,
+                0,
+                566,
+                42025
+              ],
+              "thread_schedstat": [
+                1170635337,
+                597951,
+                13
+              ]
+            },
+            "after": {
+              "cpu": 1,
+              "minor_faults": 4868,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 17,
+              "shared_peak_rss_kib": 17332,
+              "cpu_ticks": [
+                136301,
+                29,
+                20983,
+                1595318,
+                1440,
+                0,
+                566,
+                42048
+              ],
+              "thread_schedstat": [
+                1642918498,
+                996386,
+                19
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    30.677189,
+                    30.477382
+                  ],
+                  [
+                    22.685141,
+                    22.682413
+                  ],
+                  [
+                    35.251052,
+                    35.118007
+                  ],
+                  [
+                    31.045503,
+                    31.043045
+                  ],
+                  [
+                    30.28323,
+                    30.280075
+                  ],
+                  [
+                    25.125225,
+                    25.119789
+                  ],
+                  [
+                    29.968564,
+                    29.965118
+                  ],
+                  [
+                    27.862505,
+                    27.845737
+                  ]
+                ],
+                "b": [
+                  [
+                    38.711938,
+                    38.708387
+                  ],
+                  [
+                    25.771825,
+                    25.711778
+                  ],
+                  [
+                    27.32705,
+                    27.323967
+                  ],
+                  [
+                    24.2011,
+                    24.197877
+                  ],
+                  [
+                    29.908768,
+                    29.906365
+                  ],
+                  [
+                    31.273588,
+                    31.270021
+                  ],
+                  [
+                    29.942867,
+                    29.940718
+                  ],
+                  [
+                    30.332348,
+                    30.330585
+                  ]
+                ]
+              }
+            ]
+          }
+        ],
+        "returncode": 0,
+        "stderr": ""
+      },
+      "summary": [
+        {
+          "tensor": "blk.0.attn_q.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.02245760486910431
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9994691523696466,
+            "min_call_cpu_wall_diagnostic": 0.9992840302048683,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 8,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 3,
+            "thread_schedstat_delta": [
+              81768555,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16308
+          },
+          "qualifies": true
+        },
+        {
+          "tensor": "blk.0.attn_k.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.7772476400798276
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9985384778997072,
+            "min_call_cpu_wall_diagnostic": 0.9974247936681307,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 1,
+            "thread_schedstat_delta": [
+              8890697,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16308
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.ffn_gate.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.007184702804857945
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.996737517816721,
+            "min_call_cpu_wall_diagnostic": 0.9780701442921156,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 1,
+            "cpu_steal_ticks": 23,
+            "thread_schedstat_delta": [
+              468168851,
+              92198,
+              1
+            ],
+            "shared_peak_rss_kib": 17332
+          },
+          "qualifies": true
+        },
+        {
+          "tensor": "blk.0.ffn_down.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.020892354890002407
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.998424879750896,
+            "min_call_cpu_wall_diagnostic": 0.9934867891578985,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 6,
+            "cpu_steal_ticks": 23,
+            "thread_schedstat_delta": [
+              472283161,
+              398435,
+              6
+            ],
+            "shared_peak_rss_kib": 17332
+          },
+          "qualifies": true
+        }
+      ]
+    },
+    {
+      "cpu": 4,
+      "available": true,
+      "raw": {
+        "started_utc": "2026-12-15T09:48:00.182818+00:00",
+        "ended_utc": "2026-12-15T09:48:03.020956+00:00",
+        "rows": [
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_q.weight",
+            "columns": 896,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 4,
+              "minor_faults": 4432,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 17,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                290387,
+                0,
+                35822,
+                1300313,
+                682,
+                0,
+                291,
+                165852
+              ],
+              "thread_schedstat": [
+                821474376,
+                31239395,
+                19
+              ]
+            },
+            "after": {
+              "cpu": 4,
+              "minor_faults": 4440,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 20,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                290392,
+                0,
+                35822,
+                1300313,
+                682,
+                0,
+                291,
+                165868
+              ],
+              "thread_schedstat": [
+                1035177114,
+                34702449,
+                22
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    8.426275,
+                    8.419951
+                  ],
+                  [
+                    9.585496,
+                    9.58338
+                  ],
+                  [
+                    9.311009,
+                    9.307202
+                  ],
+                  [
+                    11.969054,
+                    11.963538
+                  ],
+                  [
+                    8.035358,
+                    8.032317
+                  ],
+                  [
+                    13.454908,
+                    13.453078
+                  ],
+                  [
+                    12.891053,
+                    12.655371
+                  ],
+                  [
+                    5.825239,
+                    5.821798
+                  ]
+                ],
+                "b": [
+                  [
+                    9.746036,
+                    9.744564
+                  ],
+                  [
+                    11.182693,
+                    11.18105
+                  ],
+                  [
+                    10.053051,
+                    10.051284
+                  ],
+                  [
+                    13.521923,
+                    13.517238
+                  ],
+                  [
+                    6.415171,
+                    6.413291
+                  ],
+                  [
+                    66.720649,
+                    66.718025
+                  ],
+                  [
+                    7.015868,
+                    7.013011
+                  ],
+                  [
+                    10.04226,
+                    6.804725
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.attn_k.weight",
+            "columns": 896,
+            "rows": 128,
+            "verified_words_per_call": 128,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 451584,
+            "before": {
+              "cpu": 4,
+              "minor_faults": 4457,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 20,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                290392,
+                0,
+                35822,
+                1300313,
+                682,
+                0,
+                291,
+                165868
+              ],
+              "thread_schedstat": [
+                1038175375,
+                34702449,
+                22
+              ]
+            },
+            "after": {
+              "cpu": 4,
+              "minor_faults": 4457,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 20,
+              "shared_peak_rss_kib": 16300,
+              "cpu_ticks": [
+                290392,
+                0,
+                35822,
+                1300313,
+                682,
+                0,
+                291,
+                165869
+              ],
+              "thread_schedstat": [
+                1048954155,
+                34702449,
+                22
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    1.119433,
+                    1.117569
+                  ],
+                  [
+                    0.338815,
+                    0.338428
+                  ],
+                  [
+                    0.699059,
+                    0.697508
+                  ],
+                  [
+                    0.962047,
+                    0.960501
+                  ],
+                  [
+                    2.304364,
+                    2.302582
+                  ],
+                  [
+                    0.381992,
+                    0.38167
+                  ],
+                  [
+                    0.424806,
+                    0.424128
+                  ],
+                  [
+                    0.586528,
+                    0.585421
+                  ]
+                ],
+                "b": [
+                  [
+                    0.541283,
+                    0.538704
+                  ],
+                  [
+                    0.348926,
+                    0.348594
+                  ],
+                  [
+                    0.34498,
+                    0.34457
+                  ],
+                  [
+                    0.361642,
+                    0.361306
+                  ],
+                  [
+                    0.331337,
+                    0.331042
+                  ],
+                  [
+                    0.887272,
+                    0.885809
+                  ],
+                  [
+                    0.341558,
+                    0.341266
+                  ],
+                  [
+                    0.651913,
+                    0.65108
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_gate.weight",
+            "columns": 896,
+            "rows": 4864,
+            "verified_words_per_call": 4864,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 4,
+              "minor_faults": 4869,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 20,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                290396,
+                0,
+                35823,
+                1300313,
+                682,
+                0,
+                291,
+                165884
+              ],
+              "thread_schedstat": [
+                1253991812,
+                34702449,
+                22
+              ]
+            },
+            "after": {
+              "cpu": 4,
+              "minor_faults": 4869,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 24,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                290421,
+                0,
+                35824,
+                1300313,
+                682,
+                0,
+                291,
+                165924
+              ],
+              "thread_schedstat": [
+                1902101924,
+                34783399,
+                26
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "AB",
+                "a": [
+                  [
+                    55.951129,
+                    55.946032
+                  ],
+                  [
+                    40.100531,
+                    40.081989
+                  ],
+                  [
+                    32.699612,
+                    32.684485
+                  ],
+                  [
+                    34.514023,
+                    34.51046
+                  ],
+                  [
+                    43.056468,
+                    43.048938
+                  ],
+                  [
+                    44.784473,
+                    44.781127
+                  ],
+                  [
+                    37.806558,
+                    36.82162
+                  ],
+                  [
+                    42.43475,
+                    42.421352
+                  ]
+                ],
+                "b": [
+                  [
+                    45.299699,
+                    45.295964
+                  ],
+                  [
+                    35.034965,
+                    35.031966
+                  ],
+                  [
+                    48.781946,
+                    48.776623
+                  ],
+                  [
+                    40.18737,
+                    40.183518
+                  ],
+                  [
+                    32.900071,
+                    32.853146
+                  ],
+                  [
+                    34.889569,
+                    34.886949
+                  ],
+                  [
+                    44.602611,
+                    44.594262
+                  ],
+                  [
+                    34.338235,
+                    34.334548
+                  ]
+                ]
+              }
+            ]
+          },
+          {
+            "event": "screen",
+            "tensor": "blk.0.ffn_down.weight",
+            "columns": 4864,
+            "rows": 896,
+            "verified_words_per_call": 896,
+            "simd_rows": 0,
+            "scalar_blocks": 0,
+            "window_requests": 0,
+            "packed_scratch_high": 0,
+            "store_limit": 1048576,
+            "store_held_peak": 1048572,
+            "before": {
+              "cpu": 4,
+              "minor_faults": 4869,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 24,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                290426,
+                0,
+                35824,
+                1300313,
+                682,
+                0,
+                291,
+                165933
+              ],
+              "thread_schedstat": [
+                2042191639,
+                34783399,
+                26
+              ]
+            },
+            "after": {
+              "cpu": 4,
+              "minor_faults": 4869,
+              "major_faults": 0,
+              "voluntary_cs": 1,
+              "involuntary_cs": 38,
+              "shared_peak_rss_kib": 17324,
+              "cpu_ticks": [
+                290450,
+                0,
+                35825,
+                1300313,
+                682,
+                0,
+                291,
+                165980
+              ],
+              "thread_schedstat": [
+                2742197605,
+                65537194,
+                40
+              ]
+            },
+            "pairs": [
+              {
+                "role": "screen",
+                "first": "BA",
+                "a": [
+                  [
+                    37.110828,
+                    37.108711
+                  ],
+                  [
+                    34.116417,
+                    34.112726
+                  ],
+                  [
+                    32.641532,
+                    32.638392
+                  ],
+                  [
+                    50.401463,
+                    50.397333
+                  ],
+                  [
+                    45.967368,
+                    45.964672
+                  ],
+                  [
+                    57.856772,
+                    57.818928
+                  ],
+                  [
+                    48.58871,
+                    48.570454
+                  ],
+                  [
+                    51.576068,
+                    51.57165
+                  ]
+                ],
+                "b": [
+                  [
+                    33.908606,
+                    33.905136
+                  ],
+                  [
+                    21.340822,
+                    21.338882
+                  ],
+                  [
+                    47.981454,
+                    47.978084
+                  ],
+                  [
+                    44.413295,
+                    44.411263
+                  ],
+                  [
+                    79.303893,
+                    48.571416
+                  ],
+                  [
+                    48.194412,
+                    48.1908
+                  ],
+                  [
+                    66.220184,
+                    66.216027
+                  ],
+                  [
+                    28.951514,
+                    28.947088
+                  ]
+                ]
+              }
+            ]
+          }
+        ],
+        "returncode": 0,
+        "stderr": ""
+      },
+      "summary": [
+        {
+          "tensor": "blk.0.attn_q.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.6588688805373926
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9758387546045624,
+            "min_call_cpu_wall_diagnostic": 0.6776089246842842,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 8,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 3,
+            "cpu_steal_ticks": 16,
+            "thread_schedstat_delta": [
+              213702738,
+              3463054,
+              3
+            ],
+            "shared_peak_rss_kib": 16300
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.attn_k.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.7904110356406571
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9982829737948722,
+            "min_call_cpu_wall_diagnostic": 0.9952353944239889,
+            "failures": [
+              "screen A/A #1"
+            ],
+            "qualified": false
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 0,
+            "cpu_steal_ticks": 1,
+            "thread_schedstat_delta": [
+              10778780,
+              0,
+              0
+            ],
+            "shared_peak_rss_kib": 16300
+          },
+          "qualifies": false
+        },
+        {
+          "tensor": "blk.0.ffn_gate.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.04538284668226478
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9968264711206067,
+            "min_call_cpu_wall_diagnostic": 0.9739479589757947,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 4,
+            "cpu_steal_ticks": 40,
+            "thread_schedstat_delta": [
+              648110112,
+              80950,
+              4
+            ],
+            "shared_peak_rss_kib": 17324
+          },
+          "qualifies": true
+        },
+        {
+          "tensor": "blk.0.ffn_down.weight",
+          "noise": {
+            "aa": [
+              {
+                "where": "screen",
+                "relative_cpu": 0.05484816092001954
+              }
+            ],
+            "cpu_pre_post_drift": null,
+            "min_aggregate_cpu_wall": 0.9169475929871224,
+            "min_call_cpu_wall_diagnostic": 0.6124720258058454,
+            "failures": [],
+            "qualified": true
+          },
+          "scheduler": {
+            "minor_faults": 0,
+            "major_faults": 0,
+            "voluntary_cs": 0,
+            "involuntary_cs": 14,
+            "cpu_steal_ticks": 47,
+            "thread_schedstat_delta": [
+              700005966,
+              30753795,
+              14
+            ],
+            "shared_peak_rss_kib": 17324
+          },
+          "qualifies": true
+        }
+      ]
+    }
+  ],
+  "preflight_not_timed": null,
+  "confirm": null,
+  "reason": "No CPU passed the fixed stock-only A/A screen",
+  "b_runtime_change": false,
+  "hero_comparison": "NOT RUN: no comparable row kernel timing in public Hero",
+  "end_to_end": "NOT RUN: no inference CLI, quality, physical disk I/O, or real availability",
+  "p95": "NOT RUN: 16 samples do not establish p95 or SLA",
+  "model_unchanged": true
+}

@@ -1,0 +1,36 @@
+{
+  "task": "E-S25-Q4-ROWLANE-CONFIRM",
+  "base": "b2f1c492f3b5947a7094555adb1761efee6334cc",
+  "previous_result": "a7938e15dcbeca9b7dcb1fe0263c1198e7f1e4e1",
+  "native_tree": "c9db7cef583efb71dad8863b5171e74d53b33770",
+  "candidate_object_sha256": "8e135ce6576b504d33776d0f589834d369d6467dd3ea01c8dfc8d52e3b409bc3",
+  "previous_qa_binary_sha256": "d1666472216986a2fd023c1e898b1f4c4a6152cf0f56e4db33183ca540e51ddf",
+  "frozen_before_timing": true,
+  "candidate": "The unmodified four-row SSE2 Q4_0 object from E-S25-Q4-ROWLANE-MICRO (same exact F32/F64/FE/Store contract). Baseline A is exact installed engine-a 0.8.46's numeric::matvec, no alternative runtime.",
+  "shapes": ["blk.0.attn_q.weight", "blk.0.attn_k.weight", "blk.0.ffn_gate.weight", "blk.0.ffn_down.weight"],
+  "cpu_screen_order": [6, 3, 1, 4],
+  "selection": "One process and one stock A/A pair per shape per present vCPU in fixed order; first CPU to pass every shape. Do not rank CPUs by B, repeat CPU screens or retry final timing.",
+  "calls_per_side": 8,
+  "pairs_per_shape": 16,
+  "groups_per_shape": 4,
+  "schedule": "One process, one open Store with a 1 MiB window, one thread pinned to selected vCPU; 2 AA before, 1 AA between each set of 4 AB pairs, 2 AA after each shape. Alternate first caller for each adjacent pair of invocations within a sample (4 AB and 4 BA); balanced first caller across each group of 4 aggregated pairs. Each side is the arithmetic mean of its 8 calls. Compare every result outside clocks.",
+  "noise": {
+    "max_relative_aa_and_pre_post_drift": 0.10,
+    "minimum_cpu_wall_fraction": 0.90,
+    "screen_guard": "Max stock A/A thread-CPU ratio minus one <=10%, min aggregate thread CPU/wall >=.90, all 4 shapes.",
+    "final_guard": "Same limits on every before/between/after A/A pair, before/after median stock drift, and min CPU/wall over both sides of all AA and AB pairs. Per-call min fraction, scheduler ticks, run queue and context switches are diagnostics, not filtering.",
+    "failed_control": "Keep all raw rows and all failed attempts. No adaptive filtering, dropping pairs, relaunch, third timing or criterion change. No passing CPU: NOT RUN main / quiet host blocked. Failed final control: NOT QUALIFIED (noise)."
+  },
+  "gate": {
+    "ffn_thread_cpu_median_reduction_min": 0.15,
+    "ffn_lower_bootstrap_and_exact_positive": true,
+    "ffn_block_resampling_lower_positive": true,
+    "attn_thread_cpu_median_regression_max": 0.05,
+    "bootstrap_draws": 20000,
+    "bootstrap_seed": 280461,
+    "alpha": 0.025,
+    "paired_effect": "1 - elapsed(B) / elapsed(A); whole AB pairs resampled together; exact conservative one-sided lower median order statistic at alpha 0.025, n=16, conditional on independent draws. Report all four chronological groups' whole-block resampling distribution (all 4^4 draws), requiring positive lower quantile to reduce sensitivity to within-group dependence, not claiming proof of process independence.",
+    "correctness_storage": "Original synthetic failure/FE/cancellation checks, exact real F32 words on every completed A/B invocation, genuine SIMD work, same Store budget and requests; tile contents unchanged and explicit packed scratch <=128 bytes."
+  },
+  "out_of_scope": "Inferred p95, separate process RSS, physical I/O, full token inference/quality, speedup over Hero 0.7.4, native/package/default change or deployment. No E2E timing."
+}
