@@ -151,6 +151,7 @@ int dispatch(int argc, char** argv) {
         if (argc!=7 || View{argv[3]}!="--ids" || View{argv[5]}!="--steps") return invalid(out);
         return titan::decoder::v1::once(out,argv[2],argv[4],argv[6]);
     }
+    if (operation=="--qwen4-ple-project") return titan::ple::v1::project_once(out,argc,argv);
     if (operation=="--qwen4-ple-read") return titan::ple::v1::read_once(out,argc,argv);
     if (operation=="--qwen4-ple-index") return titan::ple::v1::once(out,argc,argv);
     if (operation == "--scan-weights") {
