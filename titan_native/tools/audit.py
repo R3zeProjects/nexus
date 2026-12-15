@@ -235,6 +235,10 @@ def tree(root):
         "include/titan/ple_residual.hpp",
         "src/ple_residual.cpp",
         "tests/ple/residual.cpp",
+        "include/titan/ple_step.hpp",
+        "src/ple_step.cpp",
+        "src/ple_conv_internal.hpp",
+        "tests/ple/step.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -556,6 +560,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_gate",
                 "ple_conv",
                 "ple_residual",
+                "ple_step",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -600,6 +605,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::ple::v1::gate(",
         "titan::ple::v1::conv_once(",
         "titan::ple::v1::convolve(",
+        "titan::ple::v1::residual(",
+        "titan::ple::v1::step_once(",
+        "titan::ple::v1::step(",
         "titan::ple::v1::Index::bind(",
         "titan::ple::v1::Index::rows(",
         "titan::catalog::v1::scan(",
@@ -715,6 +723,7 @@ def executions(root, xml):
     names |= {f"PLE.D0{n}" for n in range(1, 4)}
     names |= {f"PLE.E0{n}" for n in range(1, 4)}
     names |= {f"PLE.F0{n}" for n in range(1, 4)}
+    names |= {f"PLE.G0{n}" for n in range(1, 4)}
     names |= {
         "PLE.process." + name
         for name in (
@@ -730,6 +739,8 @@ def executions(root, xml):
             "gate_errors",
             "conv",
             "conv_errors",
+            "step",
+            "step_errors",
         )
     }
     names |= {f"S1.G{n:02}" for n in range(1, 16)}

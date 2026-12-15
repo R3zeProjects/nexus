@@ -3,11 +3,12 @@
 
 namespace ple_fixture {
 using namespace sample;
-inline Writer header(V change={},U base=0,bool project=false,bool gate=false) {
+inline Writer header(V change={},U base=0,bool project=false,bool gate=false,bool conv=false) {
     Writer w;
     const bool extra=project && (change=="scale" || change=="bias");
     w.put(W{0x46554747});w.put(W{3});
-    w.put(gate?U{6}:project?(extra?U{4}:U{3}):U{1});w.put(gate?U{17}:project?U{16}:U{14});
+    w.put(conv?U{7}:gate?U{6}:project?(extra?U{4}:U{3}):U{1});
+    w.put(conv?U{18}:gate?U{17}:project?U{16}:U{14});
     auto text=[&](V k,V x){w.text(k);w.put(W{8});w.text(x);};
     auto number=[&](V k,W x){w.text(k);w.put(W{4});w.put(x);};
     auto array=[&](V k,W type,U n){w.text(k);w.put(W{9});w.put(type);w.put(n);};
@@ -38,6 +39,7 @@ inline Writer header(V change={},U base=0,bool project=false,bool gate=false) {
         w.text("qwen4exp.attention.layer_norm_rms_epsilon");w.put(W{6});
         w.put(change=="epsilon"?1.0e-4F:1.0e-6F);
     }
+    if (conv) number("qwen4exp.ple.conv_kernel",change=="conv_taps"?5U:4U);
     w.text(change=="table"?"other":"per_layer_token_embd.weight");
     w.put(W{2});w.put(U{128});w.put(base+176);w.put(W{7});w.put(U{0});
     if (project) {
@@ -55,6 +57,10 @@ inline Writer header(V change={},U base=0,bool project=false,bool gate=false) {
                 w.put(W{1});w.put(last && change=="size"?U{8191}:U{8192});
                 w.put(last && change=="f16"?W{1}:W{0});w.put(at);
                 at+=8192*4;
+            }
+            if (conv) {
+                w.text("blk.1.ple_conv1d.weight");w.put(W{2});w.put(U{4});w.put(U{8192});
+                w.put(W{0});w.put(at);
             }
         }
         if (extra) {

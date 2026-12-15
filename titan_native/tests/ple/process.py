@@ -19,6 +19,8 @@ CONV_CHANNELS = 8192
 CONV_POSITION_BYTES = CONV_CHANNELS * 4
 CONV_STATE_BYTES = 9 * CONV_POSITION_BYTES
 CONV_WEIGHT_BYTES = CONV_CHANNELS * 4 * 4
+STEP = "--qwen4-ple-step"
+STEP_BYTES = GATE_BYTES + CONV_WEIGHT_BYTES
 MULTIPLIERS = (2**64 - 17, 211, 37)
 
 
@@ -84,6 +86,8 @@ def invoke(exe, model, args, code=0, reason=None, *, mode=MODE, stdin=b""):
     p = subprocess.run([exe, mode, model, *args], input=stdin, capture_output=True, timeout=20, check=False)
     require(p.returncode == code and not p.stderr, f"exit status {p.returncode}, expected {code}")
     require(p.stdout.endswith(b"\n") and p.stdout.count(b"\n") == 1 and b"PRIVATE" not in p.stdout, "frame")
+    if mode == STEP:
+        require(len(p.stdout) <= 1 << 20, "bounded step reply")
     frame = json.loads(p.stdout)
     if code:
         require(frame == {"event": "fatal" if code == 2 else "error", "reason": reason}, "rejection")
@@ -181,7 +185,7 @@ def reject(exe, model):
     require(invoke(exe, model, base)["rows"] == oracle([1]), "recovery")
 
 
-def payload():
+def payload(*, bounded=False):
     """Generate Q5_1 blocks and a separate little-endian float32 oracle before packing."""
     raw, decoded = bytearray(), bytearray()
     scales = (
@@ -192,7 +196,7 @@ def payload():
         (0.25, 16.0),
         (0.0, -2.5),
         (-0.0, -0.0),
-        (65504.0, -2048.0),
+        (0.03125, -0.0625) if bounded else (65504.0, -2048.0),
     )
     for block in range(208 * 4):
         step, offset = scales[(block + block // 4) % len(scales)]
@@ -303,13 +307,14 @@ def errors(exe, model):
     require(read_frame(exe, model, (3,), bits=True) == expected, "read recovery")
 
 
-def q5k_pattern(seed):
+def q5k_pattern(seed, *, bounded=False):
     """Eight superblocks; keep the exact pre-pack coefficients and codes as the oracle."""
     packed = bytearray()
     original = []
     for block in range(8):
         n = seed * 8 + block
-        params = struct.pack("<ee", (n % 11 + 0.125) / 37, (n % 17 + 0.25) / 53)
+        attenuate = 2**-13 if bounded else 1.0
+        params = struct.pack("<ee", attenuate * (n % 11 + 0.125) / 37, attenuate * (n % 17 + 0.25) / 53)
         step, bias = struct.unpack("<ee", params)
         scales = [(n * 17 + g * 37 + 13) % 64 for g in range(8)]
         mins = [(n * 31 + g * 23 + 1) % 64 for g in range(8)]
@@ -329,10 +334,10 @@ def q5k_pattern(seed):
     return bytes(packed), original
 
 
-def projection_data(*, gate=False, convolution=False):
+def projection_data(*, gate=False, convolution=False, bounded=False):
     prefix, size = fixture(projection=True, gate=gate, convolution=convolution)
-    table, decoded = payload()
-    patterns = [q5k_pattern(i) for i in range(29)]
+    table, decoded = payload(bounded=bounded)
+    patterns = [q5k_pattern(i, bounded=bounded) for i in range(29)]
     order = [(i * 37 + i // 31 + (7 if i >= 8192 else 0)) % len(patterns) for i in range(10240)]
     matrices = b"".join(patterns[i][0] for i in order)
     require(len(table) == size and len(matrices) == 10240 * 1408, "Q5_K dimensions")
@@ -608,7 +613,7 @@ def gate_errors(exe, model):
     gate_frame(exe, model, (3,), hidden, arithmetic="scalar074")
 
 
-def convolution_fixture(*, full=False):
+def convolution_fixture(*, full=False, bounded=False):
     """F32 tap codes in file order. Keep the unpacked coefficients independently."""
     weights = [
         1.0 if c % 31 == 0 else (((k * 17 + c * 3 + c // 71) % 29) - 14) / 8
@@ -617,7 +622,7 @@ def convolution_fixture(*, full=False):
     ]
     packed = struct.pack("<32768f", *weights)
     if full:
-        header, table, _, matrices, _, _ = projection_data(gate=True, convolution=True)
+        header, table, _, matrices, _, _ = projection_data(gate=True, convolution=True, bounded=bounded)
         return header + table + matrices + norm_data() + packed, weights
     header, size = fixture(convolution=True)
     # Invalid Q5_1 content would fail on a gather; the isolated convolution never reads it.
@@ -786,6 +791,153 @@ def conv_errors(exe, model):
     conv_frame(exe, model, one, bytes(CONV_STATE_BYTES), bits=True)
 
 
+def step_frame(exe, model, tokens, hidden, history=None, window=None, *, bits=False, arithmetic=None):
+    selector = "zero-history" if history is None else "history"
+    args = ["--input-f32le", selector, "--id", str(tokens[-1])]
+    if tokens[:-1]:
+        args.extend(["--history-ids", csv(tokens[:-1])])
+    if window is not None:
+        args.extend(["--window-bytes", str(window), "--weight-bytes", str(STEP_BYTES)])
+    if bits:
+        args.insert(0, "--bits")
+    if arithmetic is not None:
+        args.extend(["--arithmetic", arithmetic])
+    frame = invoke(exe, model, args, mode=STEP, stdin=hidden if history is None else history + hidden)
+    if bits:
+        hidden_out = struct.pack("<8192I", *frame.pop("updated_hidden_u32"))
+        state_out = struct.pack("<73728I", *frame.pop("conv_history_u32"))
+        gates = struct.pack("<4I", *frame.pop("gates_u32"))
+    limit = (1 << 20) if window is None else window
+    require(
+        frame
+        == {
+            "event": "result",
+            "protocol": "titan-qwen4-ple-step/1",
+            "generation": False,
+            "backend": "cpu",
+            "hidden_scope": "current_position",
+            "history_order": "oldest_first",
+            "input_f32le": selector,
+            "streams": 4,
+            "width": 2048,
+            "history_positions": 9,
+            "arithmetic": arithmetic or "ordered64",
+            "weight_bytes": STEP_BYTES,
+            "window_bytes": limit,
+            "payload_bytes": STEP_BYTES,
+            "peak_payload_bytes": max(
+                min(limit // 176, 8192 * 8) * 176,
+                min(limit // 4, 8192) * 4,
+                min(limit // 16, 8192) * 16,
+            ),
+            "live_payload_bytes": 0,
+            "rows": oracle(tokens)[-1],
+        },
+        "step frame",
+    )
+    return (gates, hidden_out, state_out) if bits else None
+
+
+def residual_oracle(hidden, gated, activated):
+    def f(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    rows = zip(*(struct.unpack("<8192f", data) for data in (hidden, gated, activated)), strict=True)
+    return struct.pack("<8192f", *(f(h + f(g + a)) for h, g, a in rows))
+
+
+def step(exe, model):
+    blob, _ = convolution_fixture(full=True, bounded=True)
+    model.write_bytes(blob)
+    hidden = hidden_data(17)
+    history = conv_seed_history()
+    step_frame(exe, model, (3,), hidden)
+    for indices, state, window, mode in (
+        ((1,), None, 176, None),
+        ((0, 2, 1), history, 1407, "scalar074"),
+        ((4, 2, 1), history, 1 << 20, "ordered64"),
+    ):
+        intermediate = gate_frame(exe, model, indices, hidden, window, bits=True, arithmetic=mode)
+        gates, gated, normalized = intermediate[:16], intermediate[16:32784], intermediate[32784:]
+        activated, next_history = conv_frame(exe, model, normalized, state, window, bits=True)
+        expected = (gates, residual_oracle(hidden, gated, activated), next_history)
+        zero = bytes(CONV_POSITION_BYTES)
+        for missing in (
+            residual_oracle(zero, gated, activated),
+            residual_oracle(hidden, zero, activated),
+            residual_oracle(hidden, gated, zero),
+        ):
+            require(expected[1] != missing, "each residual term must be observable in the fixture")
+        actual = step_frame(exe, model, indices, hidden, state, window, bits=True, arithmetic=mode)
+        require(actual == expected, "explicit step stages")
+        if mode is None:
+            require(
+                actual
+                == step_frame(exe, model, indices, hidden, state, window, bits=True, arithmetic="ordered64"),
+                "default is stable",
+            )
+        else:
+            require(
+                next_history[: 8 * CONV_POSITION_BYTES] == state[CONV_POSITION_BYTES:],
+                "EOS does not reset conv history",
+            )
+        require(
+            next_history[-CONV_POSITION_BYTES:] == normalized,
+            "history is normalized, not the residual output",
+        )
+
+
+def step_errors(exe, model):
+    blob, _ = convolution_fixture(full=True, bounded=True)
+    model.write_bytes(blob)
+    hidden = hidden_data(1)
+    args = ["--id", "3", "--input-f32le", "zero-history"]
+    history = ["--id", "3", "--input-f32le", "history"]
+
+    def reject(cmd, code, why, data=hidden):
+        invoke(exe, model, cmd, code, why, mode=STEP, stdin=data)
+
+    for cmd in (
+        args[:2],
+        args[2:],
+        [*args, "--id", "0"],
+        [*args, "--input-f32le", "history"],
+        [*args, "--history-ids", "1,2,3"],
+        [*args, "--history-ids", "1", "--history-ids", "2"],
+        [*args, "--history", "1,2"],
+        [*args, "--arithmetic", "auto"],
+        [*args, "--arithmetic", "scalar074", "--arithmetic", "ordered64"],
+        [*args, "--bits", "--bits"],
+        [*args, "--weight-bytes", "18446744073709551616"],
+        [*args, "--window-bytes", "67108865"],
+        [*args, "--prefix-file-bytes", "1"],
+    ):
+        reject(cmd, 2, "invalid_arguments")
+    for cmd, data in (
+        (args, b""),
+        (args, hidden[:-1]),
+        (args, hidden + bytes(1)),
+        (history, hidden),
+        (history, bytes(CONV_STATE_BYTES) + hidden + bytes(1)),
+    ):
+        reject(cmd, 6, "invalid_ple_step_input", data)
+    reject([*args, "--weight-bytes", str(STEP_BYTES - 1)], 6, "weight_limit")
+    reject([*args, "--window-bytes", "175"], 6, "window_too_small")
+    reject([*args, "--history-ids", "5"], 6, "invalid_id")
+    reject(args, 6, "nonfinite_input", hidden[:-4] + struct.pack("<f", float("inf")))
+    state = bytearray(CONV_STATE_BYTES)
+    struct.pack_into("<f", state, CONV_POSITION_BYTES, float("nan"))
+    reject(history, 6, "nonfinite_input", state + hidden)
+    model.write_bytes(blob.replace(b"blk.1.ple_conv1d.weight", b"blk.1.ple_conv1d.bogus!"))
+    reject(args, 6, "invalid_ple_conv")
+    model.write_bytes(blob[:-1])
+    reject(args, 6, "truncated_gguf_weights")
+    model.write_bytes(blob[:-4] + struct.pack("<f", float("nan")))
+    reject([*args, "--bits"], 6, "nonfinite_weight")
+    model.write_bytes(blob)
+    step_frame(exe, model, (3,), hidden, bytes(CONV_STATE_BYTES), bits=True, arithmetic="scalar074")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
@@ -803,5 +955,7 @@ if __name__ == "__main__":
             "gate_errors": gate_errors,
             "conv": conv,
             "conv_errors": conv_errors,
+            "step": step,
+            "step_errors": step_errors,
         }[group](binary, Path(tmp) / "PRIVATE модель.gguf")
     print("PLE", group, "PASS")

@@ -1,4 +1,4 @@
-#include "titan/ple_conv.hpp"
+#include "ple_conv_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,6 +40,16 @@ bool finite(std::span<const float> values) noexcept {
 }
 } // namespace
 
+std::expected<Count,View> detail::convolution_chunk(const wt::Store& store,Count weight_bytes) noexcept {
+    const auto* catalog=store.catalog();
+    if (!catalog) return std::unexpected("store_closed");
+    if (!supports(*catalog)) return std::unexpected("invalid_ple_conv");
+    if (weight_bytes<conv_weight_bytes) return std::unexpected("weight_limit");
+    const auto chunk=store.capacity()/record_bytes;
+    if (!chunk) return std::unexpected("window_too_small");
+    return chunk;
+}
+
 ConvResult convolve(const wt::Store& store,std::span<const float> normalized,
                     std::span<const float> history,Count weight_bytes,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return std::unexpected("cancelled");
@@ -47,19 +57,15 @@ ConvResult convolve(const wt::Store& store,std::span<const float> normalized,
     if (history.size()!=conv_state_values) return std::unexpected("invalid_ple_conv_history");
     if (!num::environment_ok()) return std::unexpected("floating_environment");
     if (!finite(normalized) || !finite(history)) return std::unexpected("nonfinite_input");
-    const auto* catalog=store.catalog();
-    if (!catalog) return std::unexpected("store_closed");
-    if (!supports(*catalog)) return std::unexpected("invalid_ple_conv");
-    if (weight_bytes<conv_weight_bytes) return std::unexpected("weight_limit");
-    const auto chunk=store.capacity()/record_bytes;
-    if (!chunk) return std::unexpected("window_too_small");
+    const auto chunk=detail::convolution_chunk(store,weight_bytes);
+    if (!chunk) return std::unexpected(chunk.error());
 
     try {
         Convolved result;
         result.activated.resize(conv_channels);
         result.history.resize(conv_state_values);
         for (Count base=0;base<conv_channels;) {
-            const auto n=std::min(chunk,conv_channels-base);
+            const auto n=std::min(*chunk,conv_channels-base);
             const auto window=store.read(name,{base*record_bytes,n*record_bytes},stop);
             if (!window) return std::unexpected(wt::reason(window.error()));
             ++result.windows;

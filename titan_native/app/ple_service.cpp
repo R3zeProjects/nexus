@@ -1,6 +1,7 @@
 #include "titan/ple_service.hpp"
 #include "titan/ple_gate.hpp"
 #include "titan/ple_conv.hpp"
+#include "titan/ple_step.hpp"
 #include "nexus_next/model_source.hpp"
 #include "nexus_next/wire.hpp"
 
@@ -138,6 +139,52 @@ std::optional<ConvRequest> parse_conv(int argc,char** argv) noexcept {
     return r;
 }
 
+struct StepRequest final {
+    Id token{};
+    std::array<Id,2> previous{};
+    std::size_t history{};
+    std::optional<ConvInput> input;
+    std::optional<Arithmetic> arithmetic;
+    Count window{},weight{};
+    bool bits{};
+};
+std::optional<StepRequest> parse_step(int argc,char** argv) noexcept {
+    if (argc<7 || argc>16 || View(argv[2]).empty()) return {};
+    StepRequest r;
+    bool token=false;
+    for (int i=3;i<argc;++i) {
+        const View key(argv[i]);
+        if (key=="--bits" && !r.bits) {
+            r.bits=true;
+            continue;
+        }
+        if (++i==argc) return {};
+        const View value(argv[i]);
+        if (key=="--id" && !token) {
+            if (!decimal(value,r.token)) return {};
+            token=true;
+        } else if (key=="--history-ids") {
+            if (!ids(value,r.previous,r.history)) return {};
+        } else if (key=="--input-f32le" && !r.input) {
+            if (value=="zero-history") r.input=ConvInput::start;
+            else if (value=="history") r.input=ConvInput::resume;
+            else return {};
+        } else if (key=="--arithmetic" && !r.arithmetic) {
+            if (value=="ordered64") r.arithmetic=Arithmetic::ordered64;
+            else if (value=="scalar074") r.arithmetic=Arithmetic::scalar074;
+            else return {};
+        } else if (key=="--window-bytes" && !r.window) {
+            if (!decimal(value,r.window) || !r.window || r.window>weights::v1::max_bytes) return {};
+        } else if (key=="--weight-bytes" && !r.weight) {
+            if (!decimal(value,r.weight) || !r.weight) return {};
+        } else return {};
+    }
+    if (!token || !r.input) return {};
+    if (!r.window) r.window=weights::v1::default_bytes;
+    if (!r.weight) r.weight=step_bytes;
+    return r;
+}
+
 void number(std::string& frame,View key,Count n) {
     frame.append(",\"").append(key).append("\":").append(std::to_string(n));
 }
@@ -223,14 +270,20 @@ void words(std::string& frame,View key,std::span<const float> values) {
     frame.push_back(']');
 }
 
+bool read_f32le(std::FILE* in,std::span<float> output) noexcept {
+    static_assert(sizeof(float)==4);
+    const auto bytes=std::as_writable_bytes(output);
+    if (!in || std::fread(bytes.data(),1,bytes.size(),in)!=bytes.size() ||
+        std::fgetc(in)!=EOF || std::ferror(in)) return false;
+    if constexpr (std::endian::native==std::endian::big)
+        for (auto& f:output) f=std::bit_cast<float>(std::byteswap(std::bit_cast<Id>(f)));
+    return true;
+}
+
 GateResult from_hidden(std::FILE* in,const weights::v1::Store& store,const ReadRequest& r,
                        std::span<const Id> previous) noexcept {
     std::array<float,8192> hidden;
-    static_assert(sizeof(float)==4);
-    if (!in || std::fread(hidden.data(),1,32768,in)!=32768 ||
-        std::fgetc(in)!=EOF || std::ferror(in)) return std::unexpected("invalid_ple_hidden");
-    if constexpr (std::endian::native==std::endian::big)
-        for (auto& f:hidden) f=std::bit_cast<float>(std::byteswap(std::bit_cast<Id>(f)));
+    if (!read_f32le(in,hidden)) return std::unexpected("invalid_ple_hidden");
     return gate(store,r.token,hidden,previous,r.arithmetic.value_or(Arithmetic::ordered64),r.weight);
 }
 
@@ -332,11 +385,7 @@ int conv_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
             numeric::v1::Vector input(conv_state_values+conv_channels);
             const auto buffer=std::span(input);
             const auto to_read=start ? buffer.last(conv_channels):buffer;
-            const auto bytes=std::as_writable_bytes(to_read);
-            if (!in || std::fread(bytes.data(),1,bytes.size(),in)!=bytes.size() ||
-                std::fgetc(in)!=EOF || std::ferror(in)) return std::unexpected("invalid_ple_conv_input");
-            if constexpr (std::endian::native==std::endian::big)
-                for (auto& f:to_read) f=std::bit_cast<float>(std::byteswap(std::bit_cast<Id>(f)));
+            if (!read_f32le(in,to_read)) return std::unexpected("invalid_ple_conv_input");
             return convolve(*store,buffer.last(conv_channels),buffer.first(conv_state_values),r->weight);
         }();
         if (!result) return reject(out,result.error());
@@ -362,6 +411,65 @@ int conv_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
         if (r->bits) {
             words(frame,"activated_u32",result->activated);
             words(frame,"history_u32",result->history);
+        }
+        frame.push_back('}');
+        if (frame.size()>=nx::wire::max_line) return reject(out,"internal_error");
+        if (const auto ok=store->verify();!ok) return reject(out,wt::reason(ok.error()));
+        store->reset();
+        nx::wire::publish(out,frame);
+        return 0;
+    } catch (const std::bad_alloc&) {
+        return reject(out,"allocation_failed");
+    }
+}
+int step_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+    const auto r=parse_step(argc,argv);
+    if (!r) {
+        nx::wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
+        return 2;
+    }
+    try {
+        namespace wt=titan::weights::v1;
+        auto store=wt::Store::open(argv[2],{r->window,1});
+        if (!store) return reject(out,wt::reason(store.error()));
+        const bool start=r->input==ConvInput::start;
+        const auto arithmetic=r->arithmetic.value_or(Arithmetic::ordered64);
+        const auto result=[&]() -> StepResult {
+            numeric::v1::Vector input(conv_state_values+conv_channels);
+            const auto buffer=std::span(input);
+            if (!read_f32le(in,start ? buffer.last(conv_channels):buffer))
+                return std::unexpected("invalid_ple_step_input");
+            return step(*store,r->token,buffer.last(conv_channels),std::span(r->previous).first(r->history),
+                        buffer.first(conv_state_values),{arithmetic,r->weight});
+        }();
+        if (!result) return reject(out,result.error());
+        const auto stats=store->stats();
+        if (stats.live || stats.slots || !stats.peak || stats.peak>r->window ||
+            result->payload_bytes!=step_bytes || result->arithmetic!=arithmetic)
+            return reject(out,"internal_error");
+        std::string frame{R"({"event":"result","protocol":"titan-qwen4-ple-step/1","generation":false,)"};
+        frame.append(R"("backend":"cpu","hidden_scope":"current_position","history_order":"oldest_first",)");
+        frame.append(R"("input_f32le":")").append(start?"zero-history":"history");
+        frame.append(result->arithmetic==Arithmetic::scalar074
+            ? R"(","arithmetic":"scalar074")":R"(","arithmetic":"ordered64")");
+        number(frame,"streams",conv_streams);
+        number(frame,"width",conv_width);
+        number(frame,"history_positions",conv_steps);
+        number(frame,"weight_bytes",r->weight);
+        number(frame,"window_bytes",r->window);
+        number(frame,"payload_bytes",result->payload_bytes);
+        number(frame,"peak_payload_bytes",stats.peak);
+        number(frame,"live_payload_bytes",stats.live);
+        frame.append(",\"rows\":[");
+        for (std::size_t i=0;i<result->rows.size();++i) {
+            if (i) frame.push_back(',');
+            frame.append(std::to_string(result->rows[i]));
+        }
+        frame.push_back(']');
+        if (r->bits) {
+            words(frame,"gates_u32",result->gates);
+            words(frame,"updated_hidden_u32",result->updated_hidden);
+            words(frame,"conv_history_u32",result->conv_history);
         }
         frame.push_back('}');
         if (frame.size()>=nx::wire::max_line) return reject(out,"internal_error");
