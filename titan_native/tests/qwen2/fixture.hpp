@@ -19,6 +19,7 @@ struct Fixture {
     std::vector<std::int32_t> types;
     std::vector<std::string> merges{"b c","a b","a a","a bc","aa aa","aa a","' s","Ġ h","1 2","x 's"};
     V architecture="qwen2",model="gpt2",pre="qwen2";
+    std::optional<V> chat_name="{{ this is opaque }}";
     W bos=266,eos=268,pad=266,kind=5;
     bool extra=false,wrong_flag=false,add_bos=false;
     void add(std::string word,std::int32_t type) {
@@ -36,7 +37,7 @@ struct Fixture {
     }
     cc::Owner catalog() const {
         Writer w;
-        w.put(W{0x46554747});w.put(W{3});w.put(U{1});w.put(U{11}+U(extra));
+        w.put(W{0x46554747});w.put(W{3});w.put(U{1});w.put(U{10}+U(extra)+U(chat_name.has_value()));
         auto text=[&](V key,V v){w.text(key);w.put(W{8});w.text(v);};
         auto number=[&](V key,W v){w.text(key);w.put(W{4});w.put(v);};
         auto array=[&](V key,W type,U n){w.text(key);w.put(W{9});w.put(type);w.put(n);};
@@ -50,7 +51,7 @@ struct Fixture {
         if (wrong_flag) number("tokenizer.ggml.add_bos_token",0);
         else { w.text("tokenizer.ggml.add_bos_token");w.put(W{7});w.put(std::uint8_t(add_bos)); }
         if (extra) text("tokenizer.ggml.vocab_extension","unknown");
-        text("tokenizer.chat_template","{{ this is opaque }}");
+        if (chat_name) text("tokenizer.chat_template",*chat_name);
         w.text("w");w.put(W{1});w.put(U{1});w.put(W{0});w.put(U{0});w.align();w.put(0.F);
         cc::Memory source(w.raw);auto result=cc::scan(source);CHECK(result);
         return std::move(*result);

@@ -57,6 +57,8 @@ public:
     [[nodiscard]] Id size() const noexcept;
     [[nodiscard]] Id bos() const noexcept;
     [[nodiscard]] Id eos() const noexcept;
+    /// Validated ChatML start-of-turn control ID from the same vocabulary.
+    [[nodiscard]] Id turn_start() const noexcept;
     /// Diagnostic lookup; no rule is represented by std::nullopt.
     [[nodiscard]] std::optional<Rule> rule(Id left,Id right) const noexcept;
     /// Tokens need not begin or end on a UTF-8 boundary.

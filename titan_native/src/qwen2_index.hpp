@@ -17,7 +17,7 @@ struct Index {
     std::vector<Merge> merges;
     std::array<Id,256> alphabet{};
     std::array<std::vector<Id>,256> markers;
-    struct {Id bos{},eos{};} ids;
+    struct {Id bos{},eos{},start{};} ids;
     [[nodiscard]] std::optional<Rule> find(Id,Id) const noexcept;
 };
 } // namespace titan::qwen2::v1::detail

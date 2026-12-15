@@ -128,7 +128,7 @@ struct Builder {
         for (const auto id:{bos,eos,start})
             require(id<index.entries.size() && index.entries[id].role==Role::control,E::invalid_controls);
         require(bos==lookup(names,"<|endoftext|>") && eos==lookup(names,"<|im_end|>"),E::invalid_controls);
-        index.ids={bos,eos};
+        index.ids={bos,eos,start};
     }
     void rules(const cc::Field& pairs) {
         require(pairs.size()<=max_tokens,E::dictionary_limit);
@@ -183,6 +183,7 @@ Result<Owner> load(const cc::Catalog& model,std::stop_token stop,Scratch* scratc
 Id Vocabulary::size() const noexcept { return static_cast<Id>(index_->entries.size()); }
 Id Vocabulary::bos() const noexcept { return index_->ids.bos; }
 Id Vocabulary::eos() const noexcept { return index_->ids.eos; }
+Id Vocabulary::turn_start() const noexcept { return index_->ids.start; }
 std::optional<Rule> Vocabulary::rule(Id a,Id b) const noexcept { return index_->find(a,b); }
 Result<View> Vocabulary::piece(Id id,bool show) const & noexcept {
     if (id>=size()) return std::unexpected(Error::invalid_id);

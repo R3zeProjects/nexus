@@ -73,7 +73,7 @@ target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
 add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp
-            src/qwen2_lex.cpp src/qwen2_index.cpp src/qwen2_bpe.cpp)
+            src/qwen2_lex.cpp src/qwen2_index.cpp src/qwen2_bpe.cpp src/qwen2_chat.cpp)
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
@@ -284,6 +284,13 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S24.process.${part} PROPERTIES LABELS S24 TIMEOUT 90)
+    endforeach()
+    add_executable(test_qwen2_chat tests/qwen2/chat.cpp)
+    target_link_libraries(test_qwen2_chat PRIVATE titan_tokenizer)
+    next_target(test_qwen2_chat)
+    foreach(id RANGE 1 3)
+        add_test(NAME S26.A0${id} COMMAND test_qwen2_chat ${id})
+        set_tests_properties(S26.A0${id} PROPERTIES LABELS S26 TIMEOUT 20)
     endforeach()
     foreach(part IN ITEMS behavior stopping rejects)
         add_test(NAME S25.process.${part}
