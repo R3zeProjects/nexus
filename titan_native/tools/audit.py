@@ -216,6 +216,9 @@ def tree(root):
         "src/catalog_layout.cpp",
         "app/catalog_service.cpp",
         "tests/catalog/unit.cpp",
+        "include/titan/ple.hpp",
+        "src/ple.cpp",
+        "tests/ple/index.cpp",
         "include/titan/dense.hpp",
         "include/titan/dense_service.hpp",
         "app/dense_service.cpp",
@@ -527,6 +530,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "quant_decoder",
                 "ownership",
                 "pages",
+                "ple_index",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -669,6 +673,7 @@ def executions(root, xml):
     require(len(names) == 338, "unexpected baseline case count")
     names |= {"S0.C0" + str(n) for n in range(1, 7)}
     names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
+    names |= {f"PLE.A0{n}" for n in range(1, 4)}
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
     names |= {f"S2.W{n:02}" for n in range(1, 14)}
