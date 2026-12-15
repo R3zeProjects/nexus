@@ -33,7 +33,7 @@ from nexus_simple.media.math_core import TensorCanvas, clamp, encode_png
 from .regions import box_alpha, composite, cosine, mask_plane, smooth
 from .ai_composer import detect_prefabs_from_prompt, expand_ai_scene_spec
 from .generative_diffusion import apply_detail_micro_enhance_np
-from .micro_experts import MicroExpertRegistry
+from .micro_experts import MicroExpertRegistry, MicroRegionExpert, VALID_REGIONS
 from .neural_prior import SpectralTexturePrior
 from .photoreal import fbm_value_np
 from .render_pro import render_frame_pro
@@ -357,6 +357,13 @@ def _write_detail_png(rgb, output_path, inputs, overwrite: bool) -> str:
     return str(out)
 
 
+def _changed_rgb8_pixels(base, out, active) -> int:
+    """Count actual differences at the same precision as _save_rgb_png."""
+    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
+    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
+    return int(_np.count_nonzero(_np.any(before != after, axis=1)))
+
+
 def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: bool):
     """Composite an aligned replacement without inference, grading or a second feather."""
     if (mask is None) == (bbox is None):
@@ -370,10 +377,7 @@ def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: boo
         raise ValueError("empty edit mask")
     out = composite(base, _detail_rgb(replacement), alpha)
 
-    # Count actual differences in the same precision as _save_rgb_png, not support area.
-    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
-    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
-    changed = int(_np.count_nonzero(_np.any(before != after, axis=1)))
+    changed = _changed_rgb8_pixels(base, out, active)
     if not changed:
         raise ValueError("replacement did not change any selected RGB pixel")
     saved = (
@@ -395,6 +399,43 @@ def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: boo
     }
 
 
+def _seeded_cpu_edit(source, mask, bbox, region, output_path, overwrite: bool, cpu_expert_seed: int):
+    if (mask is None) == (bbox is None):
+        raise ValueError("choose exactly one mask or bbox for a seeded CPU edit")
+    target = "plumage_fur" if region is None else str(region).strip().lower()
+    if target not in VALID_REGIONS:
+        raise ValueError(f"unknown built-in region expert: {target}; choose {', '.join(VALID_REGIONS)}")
+    base = _detail_rgb(source)
+    h, w = base.shape[:2]
+    plane = _detail_alpha(mask, (w, h)) if mask is not None else None
+    alpha, edited = _resolve_edit_mask(h, w, mask=plane, bbox=bbox)
+    if not edited:
+        raise ValueError("empty edit mask")
+
+    expert = MicroRegionExpert(region=target, source="builtin_seeded_v1", _cpu_expert_seed=cpu_expert_seed)
+    depth, normals, _ = estimate_pseudo_depth_and_regions(base)
+    adjusted = expert.apply_to_region(base, region_mask=alpha, depth_norm=depth, normals=normals)
+    out = composite(base, adjusted, alpha)
+    changed = _changed_rgb8_pixels(base, out, alpha > 0)
+    if not changed:
+        raise ValueError("seeded CPU edit did not change any selected RGB pixel")
+    saved = _write_detail_png(out, output_path, (source, mask), overwrite) if output_path is not None else ""
+    return {
+        "kind": "edit_region",
+        "width": w,
+        "height": h,
+        "edited_pixels": edited,
+        "changed_pixels": changed,
+        "locked_pixels": h * w - edited,
+        "locked_preservation_ratio": round((h * w - edited) / (h * w), 4),
+        "style": None,
+        "micro_experts": [{"region": target, "source": expert.source, "backend": expert.backend}],
+        "cpu_expert_seed": int(cpu_expert_seed),
+        "image_path": saved,
+        "rgb": out if output_path is None else None,
+    }
+
+
 def edit_image_region(
     base_image: str | Path | TensorCanvas | Any,
     *,
@@ -411,8 +452,16 @@ def edit_image_region(
     seed: int = 42,
     replacement: Any | None = None,
     overwrite: bool = False,
+    cpu_expert_seed: int | None = None,
 ) -> dict[str, Any]:
-    """Edit a selected region, or composite an aligned replacement without inference."""
+    """Edit a selected region; an explicit cpu_expert_seed fixes the built-in NumPy expert."""
+    if cpu_expert_seed is not None:
+        if (
+            replacement is not None or prompt or patch_layers or patch_prefabs or style
+            or memory is not None or expert_registry is not None or seed != 42
+        ):
+            raise ValueError("seeded CPU edit cannot use replacement, generated edits, external experts or legacy seed")
+        return _seeded_cpu_edit(base_image, mask, bbox, region, output_path, overwrite, cpu_expert_seed)
     if replacement is not None:
         if (
             prompt or region or patch_layers or patch_prefabs or style

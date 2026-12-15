@@ -10,10 +10,12 @@ Each loaded Micro-Expert runs strictly inside its semantic region mask (`sky`, `
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
+import hashlib
 import io
 import json
 import math
+from numbers import Integral
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -44,9 +46,35 @@ VALID_REGIONS = (
 )
 
 
-def _init_region_kernels_np(region: str, *, in_ch: int = 7, hidden: int = 16) -> dict[str, Any]:
-    """Build deterministic domain-specialized residual conv weights usable both in PyTorch & pure NumPy."""
-    rng = _np.random.default_rng(abs(hash(region)) % (2**31) + 101)
+# Compatibility anchor for the explicit CPU path only: Hero 0.7.4 with
+# CPython 3.12 x86-64 and PYTHONHASHSEED=0. Legacy calls keep their own policy.
+_HERO_ZERO_REGION_SEEDS = {
+    "sky": 664075299,
+    "water": 542723751,
+    "foliage": 425360922,
+    "plumage_fur": 1414664352,
+    "architecture": 1771655047,
+    "ground_rock": 380610834,
+}
+
+
+def _seeded_kernel_seed(region: str, seed: int) -> int:
+    if isinstance(seed, bool) or not isinstance(seed, Integral) or not 0 <= seed < 2**64:
+        raise ValueError("cpu_expert_seed must be an integer in [0, 2**64-1], not bool")
+    seed = int(seed)
+    if seed == 0 and region in _HERO_ZERO_REGION_SEEDS:
+        return _HERO_ZERO_REGION_SEEDS[region]
+    payload = seed.to_bytes(8, "big") + region.encode("utf-8")
+    return int.from_bytes(hashlib.sha256(b"nexus/f12/cpu-expert/v1\0" + payload).digest()[:16], "big")
+
+
+def _init_region_kernels_np(
+    region: str, *, in_ch: int = 7, hidden: int = 16, kernel_seed: int | None = None,
+) -> dict[str, Any]:
+    """Build domain-specialized residual conv weights for PyTorch and NumPy."""
+    if kernel_seed is None:
+        kernel_seed = abs(hash(region)) % (2**31) + 101
+    rng = _np.random.default_rng(kernel_seed)
     # w1: (hidden, in_ch, 3, 3), b1: (hidden,), w2: (3, hidden, 1, 1), b2: (3,)
     w1 = rng.normal(0.0, 0.04, size=(hidden, in_ch, 3, 3)).astype(_np.float32)
     b1 = _np.zeros((hidden,), dtype=_np.float32)
@@ -181,18 +209,27 @@ class MicroRegionExpert:
     torch_module: Any = None
     in_ch: int = 7
     hidden: int = 16
+    _cpu_expert_seed: InitVar[int | None] = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, _cpu_expert_seed: int | None = None) -> None:
         if _np is None:
             return
+        kernel_seed = None
+        if _cpu_expert_seed is not None:
+            if self.weights_np or self.torch_module is not None:
+                raise ValueError("seeded CPU experts cannot use external weights or a Torch module")
+            kernel_seed = _seeded_kernel_seed(self.region, _cpu_expert_seed)
         if not self.weights_np:
-            raw = _init_region_kernels_np(self.region, in_ch=self.in_ch, hidden=self.hidden)
+            raw = _init_region_kernels_np(self.region, in_ch=self.in_ch, hidden=self.hidden, kernel_seed=kernel_seed)
             self.weights_np = {
                 "conv1.weight": raw["w1"],
                 "conv1.bias": raw["b1"],
                 "conv2.weight": raw["w2"],
                 "conv2.bias": raw["b2"],
             }
+        if _cpu_expert_seed is not None:
+            self.backend = "numpy"
+            return
         if _torch is not None and self.torch_module is None:
             net = _MicroRegionConvNet(in_ch=self.in_ch, hidden=self.hidden)
             with _torch.no_grad():
