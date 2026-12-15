@@ -43,8 +43,13 @@ def fixture(tmp_path, monkeypatch, *, engine=joined_native._S26_ENGINE):
     )
 
 
-def test_trusts_exact_forwarded_worker_and_model(tmp_path, monkeypatch):
-    cfg = fixture(tmp_path, monkeypatch, engine=builder.S26_ENGINE_COMMIT)
+@pytest.mark.parametrize("engine,projection_workers", [
+    (builder.S26_ENGINE_COMMIT, 1),
+    (builder.S26_PARALLEL_ENGINE_COMMIT, 1),
+    (builder.S26_PARALLEL_ENGINE_COMMIT, 2),
+])
+def test_trusts_exact_forwarded_worker_and_model(tmp_path, monkeypatch, engine, projection_workers):
+    cfg = replace(fixture(tmp_path, monkeypatch, engine=engine), projection_workers=projection_workers)
     received = {}
 
     class Client:
@@ -58,18 +63,22 @@ def test_trusts_exact_forwarded_worker_and_model(tmp_path, monkeypatch):
                 window_bytes=received["window_bytes"], worker_sha256=WORKER,
             )
 
-    def client(engine):
-        assert engine == builder.S26_ENGINE_COMMIT
+    def client(selected):
+        assert selected == engine
         return Client, RuntimeError
 
     monkeypatch.setattr(joined_native, "_client", client)
     result = cfg.generate("X", system="Guide", max_tokens=2)
     assert received["model"] == cfg.model
+    if projection_workers == 2:
+        assert received["projection_workers"] == 2
+    else:
+        assert "projection_workers" not in received
     assert received["worker"] == tmp_path / "worker/bin/nexus-titan"
     assert received["sha256"] == WORKER and 0 < received["timeout_ms"] <= cfg.timeout_ms
     assert result == JoinedNativeResult(
         "AA", (65, 65), "length", 19, 1 << 20, "titan-qwen2-chat/1",
-        TITAN, builder.S26_ENGINE_COMMIT, str(received["worker"]), WORKER, cfg.model_sha256,
+        TITAN, engine, str(received["worker"]), WORKER, cfg.model_sha256,
     )
 
 
@@ -100,7 +109,10 @@ def test_refuses_model_change_before_publishing_result(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"model_sha256": "a" * 63}, {"timeout_ms": 0}, {"window_bytes": 65 << 20}, {"work_bytes": True}]
+    "kwargs", [
+        {"model_sha256": "a" * 63}, {"timeout_ms": 0}, {"window_bytes": 65 << 20}, {"work_bytes": True},
+        *({"projection_workers": bad} for bad in (0, 3, True, 2.0, "2", None)),
+    ],
 )
 def test_refuses_invalid_budget_or_pin(tmp_path, monkeypatch, kwargs):
     cfg = fixture(tmp_path, monkeypatch)
@@ -119,6 +131,24 @@ def test_refuses_old_engine_and_wrong_or_missing_client(tmp_path, monkeypatch):
         cfg.generate("user", max_tokens=1)
     stamp.write_text("0" * 40 + "\n", encoding="ascii")
     with pytest.raises(JoinedNativeError, match="^native_s26_source_mismatch$"):
+        cfg.generate("user", max_tokens=1)
+
+
+def test_parallel_pins_remain_narrow_and_refuse_mixed_profiles(tmp_path, monkeypatch):
+    assert builder.S26_ENGINE_COMMITS == (joined_native._S26_ENGINE, joined_native._S26_PARALLEL_ENGINE)
+    stamp = tmp_path / "engine-source.txt"
+    monkeypatch.setattr(joined_native, "_S26_SOURCE", stamp)
+    for wheel, lock in (builder.S26_ENGINE_COMMITS, builder.S26_ENGINE_COMMITS[::-1]):
+        stamp.write_text(wheel + "\n", encoding="ascii")
+        with pytest.raises(JoinedNativeError, match="^native_s26_source_mismatch$"):
+            joined_native._client(lock)
+
+
+def test_refuses_parallel_for_old_profile_before_model_or_worker(tmp_path, monkeypatch):
+    cfg = replace(fixture(tmp_path, monkeypatch), projection_workers=2)
+    monkeypatch.setattr(joined_native, "_client", lambda engine: (fail, RuntimeError))
+    monkeypatch.setattr(joined_native, "_verified_model", fail)
+    with pytest.raises(JoinedNativeError, match="^native_s26_projection_unsupported$"):
         cfg.generate("user", max_tokens=1)
 
 
