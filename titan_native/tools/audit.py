@@ -773,7 +773,7 @@ def executions(root, xml):
     }
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
-    names |= {f"S2.W{n:02}" for n in range(1, 14)}
+    names |= {f"S2.W{n:02}" for n in range(1, 15)}
     names |= {"S2.process." + name for name in ("content", "arguments", "errors", "pipe")}
     names |= {f"S3.N{n:02}" for n in range(1, 12)}
     names |= {f"S3.D{n:02}" for n in range(1, 10)}
@@ -810,7 +810,8 @@ def executions(root, xml):
     names |= {f"Q4V.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 4)}
     names |= {"Q4V.process." + name for name in ("behavior", "markers", "rejection")}
     names |= {f"S26.A0{n}" for n in range(1, 4)}
-    names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects")}
+    names.add("S26.projection_pair")
+    names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects", "parallel")}
     names |= {f"S23.B0{n}" for n in range(1, 5)}
     names |= {"S23.process." + name for name in ("plan", "scan", "rejection", "isolation")}
     names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}

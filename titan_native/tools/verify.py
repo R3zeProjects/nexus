@@ -67,7 +67,7 @@ PUBLIC += [
 ]
 PUBLIC += [("qcpu", item) for item in ("id", "raw", "reject", "isolate")]
 PUBLIC += [("qcpu_text", item) for item in ("behavior", "stopping", "rejects")]
-PUBLIC += [("qcpu_chat", item) for item in ("behavior", "stopping", "rejects")]
+PUBLIC += [("qcpu_chat", item) for item in ("behavior", "stopping", "rejects", "parallel")]
 PUBLIC += [("dense", item) for item in ("plan", "scan", "rejection", "isolation")]
 PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
 PUBLIC += [("qwen4", item) for item in ("behavior", "markers", "rejection")]
