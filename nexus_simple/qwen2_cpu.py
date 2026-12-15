@@ -1,4 +1,4 @@
-"""One-shot literal Qwen2 CPU protocol. Not the resident TitanSession or a chat template."""
+"""Explicit one-shot Qwen2 CPU text and chat protocols, separate from TitanSession."""
 
 from __future__ import annotations
 
@@ -72,13 +72,44 @@ def _rendered(value: object, output: str) -> str | bytes:
     raise wire.TitanProtocolError("invalid_output")
 
 
+def _generation_options(max_tokens: int, stop: str, output: str) -> None:
+    if not wire.bounded(max_tokens, 256):
+        raise ValueError("invalid max_tokens")
+    if type(stop) is not str or stop not in ("length", "eos"):
+        raise ValueError("invalid stop")
+    if type(output) is not str or output not in ("bytes", "text"):
+        raise ValueError("invalid output")
+
+
+def _chat_bytes(value: str, *, system: bool = False) -> bytes:
+    reason = "invalid system" if system else "invalid prompt"
+    if type(value) is not str or (not value and not system) or len(value) > 65536 or "\0" in value:
+        raise ValueError(reason)
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(reason) from None
+    if len(data) > 65536:
+        raise ValueError(reason)
+    return data
+
+
 def _result(
-    line: bytes, code: int, signature: str, *, steps: int, stop: str, output: str, window: int, work: int
+    line: bytes,
+    code: int,
+    signature: str,
+    *,
+    steps: int,
+    stop: str,
+    output: str,
+    window: int,
+    work: int,
+    chat: bool = False,
 ) -> Qwen2Generation:
     row = wire._read(line, limit=_MAX_FRAME)
     if code != 0:
         if code == 2 and row == {"event": "fatal", "reason": "invalid_arguments"}:
-            raise wire.TitanProcessError("unsupported_qwen2_text")
+            raise wire.TitanProcessError("unsupported_qwen2_chat" if chat else "unsupported_qwen2_text")
         if set(row) == {"event", "reason"} and row["event"] == "error":
             reason = wire._reason(row)
             if code == 6 and reason != "internal_error":
@@ -89,7 +120,8 @@ def _result(
 
     key = "text" if output == "text" else "bytes_hex"
     expected = _HEADER.keys() | _COUNTS | {"generation", "finish_reason", "ids", key}
-    if set(row) != expected or any(row[k] != v for k, v in _HEADER.items()) or row["generation"] is not True:
+    header = dict(_HEADER, protocol="titan-qwen2-chat/1") if chat else _HEADER
+    if set(row) != expected or any(row[k] != v for k, v in header.items()) or row["generation"] is not True:
         raise wire.TitanProtocolError("invalid_frame")
     if not all(wire.bounded(row[k], wire.MAX_ID, 0) for k in _COUNTS):
         raise wire.TitanProtocolError("invalid_counters")
@@ -174,7 +206,15 @@ def _exchange(child: subprocess.Popen, identity: tuple, prompt: bytes, deadline:
 
 
 def _once(
-    spec: Qwen2CPU, prompt: bytes, steps: int, stop: str, output: str, deadline: int
+    spec: Qwen2CPU,
+    prompt: bytes,
+    steps: int,
+    stop: str,
+    output: str,
+    deadline: int,
+    *,
+    chat: bool = False,
+    system_bytes: int | None = None,
 ) -> tuple[bytes, int, str]:
     if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
         raise wire.TitanProcessError("unsupported_platform")
@@ -184,7 +224,7 @@ def _once(
         raise wire.TitanProcessError("worker_unavailable")
     args = [
         str(worker),
-        "--qwen2-decode-text",
+        "--qwen2-chat" if chat else "--qwen2-decode-text",
         str(model),
         "--steps",
         str(steps),
@@ -199,6 +239,8 @@ def _once(
         "--weight-bytes",
         str(spec.weight_bytes),
     ]
+    if chat and system_bytes is not None:
+        args += ["--system-bytes", str(system_bytes)]
     try:
         with worker.open("rb") as image, tempfile.TemporaryDirectory(prefix="nexus-qwen2-") as directory:
             fd = image.fileno()
@@ -226,10 +268,10 @@ def _once(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Qwen2CPU:
-    """Explicit Linux x86-64 CPU worker. Every generate call is a new bounded process.
+    """Explicit Linux x86-64 CPU worker. Every call starts one bounded process.
 
     Supply absolute worker/model paths and optionally a trusted lowercase worker SHA-256.
-    The timeout includes hashing and IPC, not just model execution. No chat, session state,
+    The timeout includes hashing and IPC, not just model execution. No session state,
     worker discovery, automatic retry or fallback.
     """
 
@@ -268,12 +310,7 @@ class Qwen2CPU:
             raise ValueError("invalid prompt") from None
         if len(data) > 65536:
             raise ValueError("invalid prompt")
-        if not wire.bounded(max_tokens, 256):
-            raise ValueError("invalid max_tokens")
-        if type(stop) is not str or stop not in ("length", "eos"):
-            raise ValueError("invalid stop")
-        if type(output) is not str or output not in ("bytes", "text"):
-            raise ValueError("invalid output")
+        _generation_options(max_tokens, stop, output)
         line, code, signature = _once(self, data, max_tokens, stop, output, deadline)
         result = _result(
             line,
@@ -284,6 +321,45 @@ class Qwen2CPU:
             output=output,
             window=self.window_bytes,
             work=self.work_bytes,
+        )
+        io._left(deadline)
+        return result
+
+    def chat(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        max_tokens: int = 16,
+        stop: str = "eos",
+        output: str = "text",
+    ) -> Qwen2Generation:
+        """Generate one explicit ChatML turn. Prompt and system are literal; no tools or history.
+
+        The verified model template decides whether omitting system supplies a default.
+        EOS admits both im_end and endoftext. Use generate() to keep a literal prefix.
+        """
+        deadline = io.after(self.timeout_ms)
+        user = _chat_bytes(prompt)
+        guide = None if system is None else _chat_bytes(system, system=True)
+        if guide is not None and len(guide) + len(user) > 65536:
+            raise ValueError("invalid prompt")
+        _generation_options(max_tokens, stop, output)
+        prefix_size = None if guide is None else len(guide)
+        data = user if guide is None else guide + user
+        line, code, signature = _once(
+            self, data, max_tokens, stop, output, deadline, chat=True, system_bytes=prefix_size
+        )
+        result = _result(
+            line,
+            code,
+            signature,
+            steps=max_tokens,
+            stop=stop,
+            output=output,
+            window=self.window_bytes,
+            work=self.work_bytes,
+            chat=True,
         )
         io._left(deadline)
         return result
