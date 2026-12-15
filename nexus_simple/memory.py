@@ -420,10 +420,11 @@ class NexusMemory:
     ) -> dict:
         """Dynamically adapt retrieval depth and token budget to query and memory size."""
         count = self.ctrl.vec_db.record_count() if self.ctrl.vec_db is not None else 0
+        provider = self.components.retrieval_budget_provider
         budget = self.components.context_budget(
             question,
             count,
-            self.ctrl.bpcn,
+            self.ctrl.bpcn if provider is None else provider,
             model_ctx_tokens=model_ctx_tokens,
             reserve_reply_tokens=reserve_reply_tokens,
             min_mem_tokens=min_mem_tokens,

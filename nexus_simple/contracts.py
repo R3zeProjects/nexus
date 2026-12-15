@@ -59,9 +59,12 @@ class VectorBackend(Protocol):
     def close(self) -> None: ...
 
 
-class BudgetBackend(Protocol):
-    def step(self, text: str, *, write: bool = False) -> dict: ...
+class BudgetProvider(Protocol):
     def recommend_budget(self, question: str) -> dict: ...
+
+
+class BudgetBackend(BudgetProvider, Protocol):
+    def step(self, text: str, *, write: bool = False) -> dict: ...
     def telemetry(self) -> dict: ...
     def reset(self) -> None: ...
 
@@ -81,7 +84,7 @@ class FusionPolicy(Protocol):
 
 
 class ContextBudgetPolicy(Protocol):
-    def __call__(self, question: str, count: int, bpcn: BudgetBackend | None, *,
+    def __call__(self, question: str, count: int, bpcn: BudgetProvider | None, *,
                  model_ctx_tokens: int, reserve_reply_tokens: int,
                  min_mem_tokens: int, max_mem_tokens: int) -> RetrievalBudget: ...
 

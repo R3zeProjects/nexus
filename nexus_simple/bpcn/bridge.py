@@ -5,6 +5,7 @@ import hashlib
 import re
 from typing import Any, Sequence
 
+from ..context.bpcn_budget import budget_from_drive
 from .legacy import load_continuous
 from .svyaz import BANKS
 
@@ -114,29 +115,7 @@ class BPCNEngine:
         long_n = float(probe_state.long.norm().item()) if probe_state is not None else 0.0
         # Normalized load: how strongly BPCN reacts relative to stored long-term state
         drive_ratio = (salience + attention) / max(1.0, hippo + long_n)
-        if drive_ratio < 1.05:
-            # Focused/low-novelty query: aggressively compress context
-            mode = "tight"
-            top_k_delta = -2
-            min_score_delta = 0.05
-            budget_scale = 0.65
-        elif drive_ratio < 1.35:
-            mode = "balanced"
-            top_k_delta = -1
-            min_score_delta = 0.02
-            budget_scale = 0.80
-        else:
-            mode = "expand"
-            top_k_delta = 0
-            min_score_delta = 0.0
-            budget_scale = 1.0
-        return {
-            "bpcn_gate": mode,
-            "drive_ratio": round(drive_ratio, 4),
-            "top_k_delta": top_k_delta,
-            "min_score_delta": min_score_delta,
-            "budget_scale": budget_scale,
-        }
+        return budget_from_drive(drive_ratio)
 
     def weight_bytes(self) -> int:
         from ..runtimes.packed_layers import module_tensor_bytes

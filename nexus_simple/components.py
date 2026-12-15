@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, TYPE_CHECKING
 from .contracts import (FactBackend, EvidenceBackend, EmbeddingBackend, VectorBackend,
-                        BudgetBackend, TextClient, Chunker, FusionPolicy, ContextBudgetPolicy,
+                        BudgetBackend, BudgetProvider, TextClient, Chunker, FusionPolicy, ContextBudgetPolicy,
                         ExpertPredictor, LongQueryBackend)
 from .context.chunking import chunk_text
 from .context.budget import adaptive_budget
@@ -85,3 +85,4 @@ class ComponentFactories:
     weightopt_client: Callable = make_weightopt
     acsoe_client: Callable = make_acsoe
     long_query: Callable[[NexusMemory, Chunker], LongQueryBackend] = make_long_query
+    retrieval_budget_provider: BudgetProvider | None = None
