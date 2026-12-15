@@ -319,7 +319,7 @@ def projection_data():
     return prefix, table, decoded, matrices, patterns, order
 
 
-def projection_oracle(tokens, decoded, patterns, order):
+def projection_oracle(tokens, decoded, patterns, order, *, scalar=False):
     selected = select(decoded, oracle(tokens)[-1], 512)
     input_values = struct.unpack("<2048f", selected)
     words = []
@@ -327,12 +327,13 @@ def projection_oracle(tokens, decoded, patterns, order):
         total = 0.0
         # Explicit order: not a vectorized or compensated sum.
         for x, w in zip(input_values, weights, strict=True):
-            total += x * w
+            product = x * w
+            total += struct.unpack("<f", struct.pack("<f", product))[0] if scalar else product
         words.append(struct.pack("<f", total))
     return b"".join(words[i] for i in order)
 
 
-def project_frame(exe, model, tokens, window=None, *, bits=False):
+def project_frame(exe, model, tokens, window=None, *, bits=False, arithmetic=None):
     args = ["--id", str(tokens[-1])]
     if tokens[:-1]:
         args.extend(["--history", csv(tokens[:-1])])
@@ -340,6 +341,8 @@ def project_frame(exe, model, tokens, window=None, *, bits=False):
         args.extend(["--window-bytes", str(window), "--weight-bytes", str(PROJECTION_BYTES)])
     if bits:
         args.insert(0, "--bits")
+    if arithmetic is not None:
+        args.extend(["--arithmetic", arithmetic])
     frame = invoke(exe, model, args, mode=PROJECT)
     if bits:
         key = struct.pack("<8192I", *frame.pop("key_u32"))
@@ -352,6 +355,7 @@ def project_frame(exe, model, tokens, window=None, *, bits=False):
             "protocol": "titan-qwen4-ple-project/1",
             "backend": "cpu",
             "type": "q5_k",
+            "arithmetic": arithmetic or "ordered64",
             "generation": False,
             "streams": 4,
             "key_width": 8192,
@@ -406,6 +410,29 @@ def limits(exe, model):
     project_frame(exe, model, (3,))
 
 
+def arithmetic(exe, model):
+    prefix, table, decoded, matrices, patterns, order = projection_data()
+    model.write_bytes(prefix + table + matrices)
+    tokens = (1, 4, 0)
+    ordered = projection_oracle(tokens, decoded, patterns, order)
+    scalar = projection_oracle(tokens, decoded, patterns, order, scalar=True)
+    require(ordered != scalar, "fixture must distinguish product rounding")
+    for mode, expected in ((None, ordered), ("ordered64", ordered), ("scalar074", scalar)):
+        actual = project_frame(exe, model, tokens, 1407, bits=True, arithmetic=mode)
+        require(actual == expected, "explicit arithmetic and reported mode")
+    project_frame(exe, model, tokens, arithmetic="scalar074")
+    base = ["--id", "3", "--arithmetic"]
+    for rest in ([], [""], ["automatic"], ["SCALAR074"], ["scalar074", "--arithmetic", "ordered64"]):
+        invoke(exe, model, [*base, *rest], 2, "invalid_arguments", mode=PROJECT)
+    invoke(exe, model, [*base, "scalar074"], 2, "invalid_arguments", mode=READ)
+    invoke(exe, model, ["--ids", "3", "--arithmetic", "scalar074"], 2, "invalid_arguments")
+    for flag, limit, why in (
+        ("--window-bytes", "175", "window_too_small"),
+        ("--weight-bytes", "1", "weight_limit"),
+    ):
+        invoke(exe, model, [*base, "scalar074", flag, limit], 6, why, mode=PROJECT)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(sys.argv[1]).resolve(strict=True)
@@ -418,5 +445,6 @@ if __name__ == "__main__":
             "errors": errors,
             "project": project,
             "limits": limits,
+            "arithmetic": arithmetic,
         }[group](binary, Path(tmp) / "PRIVATE модель.gguf")
     print("PLE", group, "PASS")

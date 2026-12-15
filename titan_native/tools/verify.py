@@ -29,7 +29,10 @@ from audit import (
 
 FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
-PUBLIC += [("ple", item) for item in ("behavior", "header", "reject", "read", "errors", "project", "limits")]
+PUBLIC += [
+    ("ple", item)
+    for item in ("behavior", "header", "reject", "read", "errors", "project", "limits", "arithmetic")
+]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
