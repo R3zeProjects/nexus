@@ -13,4 +13,6 @@ namespace titan::ple::v1 {
 [[nodiscard]] int gate_once(std::FILE*,std::streambuf& out,int argc,char** argv);
 /// One normalized position optionally preceded by nine history positions, then EOF.
 [[nodiscard]] int conv_once(std::FILE*,std::streambuf& out,int argc,char** argv);
+/// One complete PLE step with explicit hidden, previous IDs and optional explicit conv-state bytes.
+[[nodiscard]] int step_once(std::FILE*,std::streambuf& out,int argc,char** argv);
 } // namespace titan::ple::v1

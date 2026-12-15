@@ -44,6 +44,8 @@ PUBLIC += [
         "gate_errors",
         "conv",
         "conv_errors",
+        "step",
+        "step_errors",
     )
 ]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
@@ -149,6 +151,7 @@ def negative(source, build, work, env):
         "ple_gate",
         "ple_conv",
         "ple_residual",
+        "ple_step",
         "weights",
         "numeric",
         "q8",

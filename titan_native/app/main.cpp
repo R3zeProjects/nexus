@@ -150,6 +150,7 @@ int dispatch(int argc, char** argv) {
         if (argc!=7 || View{argv[3]}!="--ids" || View{argv[5]}!="--steps") return invalid(out);
         return titan::decoder::v1::once(out,argv[2],argv[4],argv[6]);
     }
+    if (operation=="--qwen4-ple-step") return titan::ple::v1::step_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-conv") return titan::ple::v1::conv_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-gate") return titan::ple::v1::gate_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-project") return titan::ple::v1::project_once(out,argc,argv);
