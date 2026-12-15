@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import platform
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,6 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-CHECKER = Path(__file__).with_name("verify_titan_memory_cli.py")
 CHAIN = ("avx512", "avx2", "avx", "sse42")
 REQUIRED = {
     "sse42": {"sse4_2"},
@@ -65,6 +63,18 @@ else:
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def load_cli_probe():
+    # Resolve exact source without changing the import path or creating bytecode.
+    source = Path(__file__).resolve().with_name("_titan_cli_probe.py")
+    require(not source.is_symlink() and source.is_file(), "cli_helper_not_regular")
+    scope = {"__name__": "_titan_cli_probe", "__file__": str(source)}
+    try:
+        exec(compile(source.read_bytes(), str(source), "exec", dont_inherit=True), scope)
+    except SyntaxError as exc:
+        raise ValueError("cli_helper_invalid") from exc
+    return scope["installed_cli"], scope["run"]
 
 
 def linux_visible_flags(tier):
@@ -201,8 +211,8 @@ def main(argv=None):
     }
     try:
         require(platform.system() == "Linux" and platform.machine() == "x86_64", "requires_linux_x86_64")
-        helpers = runpy.run_path(str(CHECKER))
-        exe, version, report["payload_files"] = helpers["installed_cli"](args.wheel, args.sha256)
+        installed_cli, run = load_cli_probe()
+        exe, version, report["payload_files"] = installed_cli(args.wheel, args.sha256)
         report["version"] = version
     except (ValueError, KeyError, ImportError, OSError, zipfile.BadZipFile) as exc:
         report["reason"] = str(exc) if type(exc) is ValueError else type(exc).__name__
@@ -219,7 +229,7 @@ def main(argv=None):
         report["isa_module_sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
         report["policy"] = policy(cpu_isa, build_parser())
         with tempfile.TemporaryDirectory(prefix="titan-isa-parity-") as work:
-            smoke(helpers["run"], exe, version, Path(work), report)
+            smoke(run, exe, version, Path(work), report)
         report["result"] = "PASS"
     except (
         ValueError,

@@ -30,6 +30,7 @@ CONTROL = {
     "tests/test_titan_compact_parity.py",
     "docs/TITAN-A-MEMORY-PARITY.ru.md",
     "scripts/verify_titan_memory_cli.py",
+    "scripts/_titan_cli_probe.py",
     "tests/test_titan_memory_parity.py",
     "docs/TITAN-A-RETRIEVAL-FRESHNESS.ru.md",
     "scripts/verify_titan_freshness.py",

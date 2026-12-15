@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import runpy
 import sqlite3
 import subprocess
 import sys
@@ -17,7 +16,6 @@ from importlib import metadata
 from pathlib import Path
 
 GUIDE = "v0.7.4:docs/USAGE-GUIDE-RU.md#L133"
-CHECKER = Path(__file__).with_name("verify_titan_memory_cli.py")
 NS = "compact"
 TARGET = "The code of Unit-C9 is Z8Q2."
 RETAINED = "The status of Reactor Alpha is GREEN."
@@ -32,6 +30,18 @@ ONE = dict.fromkeys(PURGE_FIELDS, 1)
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
+
+
+def load_cli_probe():
+    # Resolve exact source without changing the import path or creating bytecode.
+    source = Path(__file__).resolve().with_name("_titan_cli_probe.py")
+    require(not source.is_symlink() and source.is_file(), "cli_helper_not_regular")
+    scope = {"__name__": "_titan_cli_probe", "__file__": str(source)}
+    try:
+        exec(compile(source.read_bytes(), str(source), "exec", dont_inherit=True), scope)
+    except SyntaxError as exc:
+        raise ValueError("cli_helper_invalid") from exc
+    return scope["installed_cli"], scope["run"]
 
 
 def number(value, expected):
@@ -233,9 +243,8 @@ def main(argv=None):
         "result": "NOT RUN",
     }
     try:
-        # Reuse the published, local CLI parity runner's installation check and subprocess wrapper.
-        helpers = runpy.run_path(str(CHECKER))
-        exe, version, report["payload_files"] = helpers["installed_cli"](args.wheel, args.sha256)
+        installed_cli, run = load_cli_probe()
+        exe, version, report["payload_files"] = installed_cli(args.wheel, args.sha256)
         report["version"] = version
         import nexus_simple
 
@@ -248,7 +257,7 @@ def main(argv=None):
         )
         with tempfile.TemporaryDirectory(prefix="titan-compact-parity-") as work:
             root = Path(work)
-            cli = report["cli"] = checked(cli_case, helpers["run"], exe, version, root / "CLI")
+            cli = report["cli"] = checked(cli_case, run, exe, version, root / "CLI")
             api = report["live_session"] = checked(session_case, nexus_simple.NexusMemory, root / "API")
         report["result"] = "PASS" if cli["result"] == api["result"] == "PASS" else "FAIL"
     except (ValueError, KeyError, ImportError, OSError, zipfile.BadZipFile) as exc:

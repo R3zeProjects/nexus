@@ -96,6 +96,27 @@ def test_deletions_symlinks_and_new_scripts_are_not_controls(pins):
     assert report["blocked"] == ["README.md", "nexus_simple/runtime.py", "scripts/unlisted.py"]
 
 
+def test_shared_helper_allowlist_is_exact_and_regular(pins):
+    parent = gate.snapshot(pins["Titan"])
+    tree = gate.snapshot("HEAD")
+    path = "scripts/_titan_cli_probe.py"
+    tree[path] = ("100644", tree["README.md"][1])
+    report = {}
+    assert gate.check_delta(parent, tree, report) == "0.8.41"
+    assert report["blocked"] == []
+    for mode in ("100755", "120000"):
+        wrong = dict(tree)
+        wrong[path] = (mode, tree[path][1])
+        with pytest.raises(ValueError, match="unexpected_changes"):
+            gate.check_delta(parent, wrong, report)
+        assert report["blocked"] == [path]
+
+    tree["scripts/_titan_cli_probe_copy.py"] = tree[path]
+    with pytest.raises(ValueError, match="unexpected_changes"):
+        gate.check_delta(parent, tree, report)
+    assert report["blocked"] == ["scripts/_titan_cli_probe_copy.py"]
+
+
 def test_dirty_tree_wrong_pin_and_mismatched_metadata(pins):
     (gate.ROOT / "pyproject.toml").write_bytes(b'version = "0.8.42"\n')
     with pytest.raises(ValueError, match="dirty_tree"):

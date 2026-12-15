@@ -144,7 +144,7 @@ def test_missing_identity_is_not_a_product_pass(capsys):
     def missing(*args):
         raise ValueError("wheel_hash_mismatch")
 
-    with patch.object(gate.runpy, "run_path", return_value={"installed_cli": missing}):
+    with patch.object(gate, "load_cli_probe", return_value=(missing, None)):
         rc = gate.main(["--wheel", "fake.whl", "--sha256", "0" * 64])
     assert rc == 3
     report = json.loads(capsys.readouterr().out)
