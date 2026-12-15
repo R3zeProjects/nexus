@@ -309,6 +309,8 @@ def _cmd_native_joined(args: argparse.Namespace) -> int:
         opts["window_bytes"] = args.joined_window_mib << 20
     if args.joined_timeout_ms is not None:
         opts["timeout_ms"] = args.joined_timeout_ms
+    if args.joined_projection_workers is not None:
+        opts["projection_workers"] = args.joined_projection_workers
     result = JoinedNative(
         lock=Path(args.joined_lock).expanduser(),
         lock_sha256=args.joined_lock_sha256,
@@ -327,7 +329,7 @@ def _native_join_requested(args: argparse.Namespace) -> bool:
         getattr(args, name) is not None
         for name in (
             "joined_lock", "joined_lock_sha256", "joined_model_sha256", "joined_system",
-            "joined_timeout_ms", "joined_window_mib",
+            "joined_timeout_ms", "joined_window_mib", "joined_projection_workers",
         )
     )
 
@@ -438,6 +440,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_nchat.add_argument("--joined-system", help="Optional one-turn S26 system text")
     p_nchat.add_argument("--joined-timeout-ms", type=int, help="S26 model check and generation deadline")
     p_nchat.add_argument("--joined-window-mib", type=int, help="S26 weight window, MiB (1..64; default 1)")
+    p_nchat.add_argument(
+        "--joined-projection-workers", type=int, choices=(1, 2),
+        help="S26 gate/up projection workers (default 1; 2 requires the 0.8.57 kit and two eligible CPUs)",
+    )
     p_nchat.add_argument("--joined-json", action="store_true", help="Include S26 token IDs and verified provenance")
 
     p_join = sub.add_parser("joined", help="Opt in to a pinned standalone CPU worker from a Titan engine kit")
