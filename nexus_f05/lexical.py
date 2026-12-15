@@ -10,6 +10,7 @@ import unicodedata
 _RULES = "09e557837bdde749d1118bd3c5a4231e3df7daccb36183ec6c339890d78c553c"
 _MAX = (1 << 63)-1
 _WORDS = re.compile(r"[^\W_]+")
+_BREAKS = re.compile(r"[.!?](\s+)|\n+")
 
 
 class LexicalLimit(ValueError):
@@ -71,22 +72,12 @@ def sentence_ranges(text, *, available_sentences=_MAX):
                 raise LexicalLimit("sentence allowance exhausted")
             spans.append((a,b))
 
-    start = pos = 0
-    size = len(text)
-    while pos < size:
-        after_stop = pos > 0 and text[pos-1] in ".!?" and text[pos].isspace()
-        if not after_stop and text[pos] != "\n":
-            pos += 1
-            continue
-        emit(start,pos)
-        if after_stop:
-            while pos < size and text[pos].isspace():
-                pos += 1
-        else:
-            while pos < size and text[pos] == "\n":
-                pos += 1
-        start = pos
-    emit(start,size)
+    start = 0
+    for gap in _BREAKS.finditer(text):
+        # If punctuation matched, keep it in the span; skip only the whitespace.
+        emit(start, gap.start(1) if gap.lastindex else gap.start())
+        start = gap.end()
+    emit(start, len(text))
     return tuple(spans)
 
 
