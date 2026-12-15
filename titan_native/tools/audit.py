@@ -226,6 +226,9 @@ def tree(root):
         "include/titan/ple_project.hpp",
         "src/ple_project.cpp",
         "tests/ple/project.cpp",
+        "include/titan/ple_gate.hpp",
+        "src/ple_gate.cpp",
+        "tests/ple/gate.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -542,6 +545,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_index",
                 "ple_read",
                 "ple_project",
+                "ple_gate",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -692,6 +696,7 @@ def executions(root, xml):
     names |= {f"PLE.A0{n}" for n in range(1, 4)}
     names |= {f"PLE.B0{n}" for n in range(1, 5)}
     names |= {f"PLE.C0{n}" for n in range(1, 5)}
+    names |= {f"PLE.D0{n}" for n in range(1, 4)}
     names |= {
         "PLE.process." + name
         for name in ("behavior", "header", "reject", "read", "errors", "project", "limits", "arithmetic")

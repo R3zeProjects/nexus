@@ -132,6 +132,8 @@ def negative(source, build, work, env):
         "catalog",
         "ple",
         "ple_read",
+        "ple_project",
+        "ple_gate",
         "weights",
         "numeric",
         "q8",
