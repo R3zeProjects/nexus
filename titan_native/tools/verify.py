@@ -48,6 +48,7 @@ PUBLIC += [
         "step_errors",
     )
 ]
+PUBLIC += [("qwen4_hc", item) for item in ("behavior", "rejects")]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
