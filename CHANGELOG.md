@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.44] - 2026-12-15 (engine candidate, unreleased)
+
+- Optimize ordered Llama CPU matrix-vector products for F32 and Q2_K through Q6_K
+  while preserving column order, input checks and window limits.
+  See [E-PERF-KDOT](docs/benchmarks/2026-12-15-engine-kdot.ru.md) for measured
+  gains versus the prior engine and worse p95 on some workloads. Still slower
+  than v0.7.4 on the matched resident tests. No Qwen or public API changes.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)
