@@ -1,5 +1,5 @@
 #include "qcpu_detail.hpp"
-#include "titan/qwen2.hpp"
+#include "titan/qwen2_chat.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +13,12 @@ using R=schema::Role;
 using S=detail::Site;
 using Vector=num::Vector;
 using Values=std::span<const float>;
+namespace bpe=titan::qwen2::v1;
+
+struct Stops final {
+    std::optional<Word> eos{},endoftext{};
+    [[nodiscard]] bool matches(Word id) const noexcept { return eos==id || endoftext==id; }
+};
 
 void ensure(bool ok,E e=E::internal_error) {
     if (!ok) throw Failure{e};
@@ -193,7 +199,7 @@ void feed_forward(const Context& c,Location at,Vector& x) {
     add(x,c.linear(R::down,l,gate));
     c.trace(at,S::block_output,x);
 }
-Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word steps,std::optional<Word> eos) {
+Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word steps,Stops ends) {
     Reply r{{},{},{},budget};
     r.ids.reserve(steps);
     KV cache(c.model.shape(),budget.kv_bytes,r.stats);
@@ -215,9 +221,9 @@ Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word step
         const auto best=std::max_element(r.logits.begin(),r.logits.end());
         r.ids.push_back(static_cast<Word>(best-r.logits.begin()));
         ++r.stats.outputs;
-        if (eos && r.ids.back()==*eos) break;
+        if (ends.matches(r.ids.back())) break;
     }
-    const auto stopped=eos && !r.ids.empty() && r.ids.back()==*eos;
+    const auto stopped=!r.ids.empty() && ends.matches(r.ids.back());
     ensure((stopped || r.stats.outputs==steps) &&
            r.stats.kv_rows==(r.stats.prefill+r.stats.decode)*c.model.shape().axes.layers);
     return r;
@@ -225,7 +231,8 @@ Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word step
 } // namespace
 
 Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token stop,
-                       detail::Observer* observer,std::optional<Word> eos) noexcept {
+                       detail::Observer* observer,std::optional<Word> eos,
+                       std::optional<Word> endoftext) noexcept {
     try {
         poll(stop);
         ensure(!ids.empty() && ids.size()<=schema::max_positions,E::invalid_prompt);
@@ -242,7 +249,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
         poll(stop);
         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
         const Context c{s,*plan->model,math,stop,observer};
-        auto r=execute(c,ids,plan->budget,o.steps,eos);
+        auto r=execute(c,ids,plan->budget,o.steps,{eos,endoftext});
         if (auto verify=s.verify(stop);!verify) {
             poll(stop);
             throw Failure{E::layout,{schema::Error::storage,verify.error()}};
@@ -256,9 +263,21 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
 Result run(const wt::Store& store,Prompt ids,Options o,std::stop_token stop) noexcept {
     return detail::observe(store,ids,o,stop,nullptr);
 }
+namespace {
+TextResult render(const wt::Store& store,const bpe::Vocabulary& vocab,Prompt ids,Options o,Stops ends,
+                  std::stop_token stop) noexcept {
+    auto reply=detail::observe(store,ids,o,stop,nullptr,ends.eos,ends.endoftext);
+    if (!reply) return std::unexpected(reason(reply.error()));
+    const bool stopped=ends.matches(reply->ids.back());
+    const auto visible=Prompt{reply->ids}.first(reply->ids.size()-(stopped ? 1U : 0U));
+    auto bytes=vocab.render(visible,false,stop);
+    if (!bytes) return std::unexpected(bpe::reason(bytes.error()));
+    if (auto verify=store.verify(stop);!verify) return std::unexpected(wt::reason(verify.error()));
+    return TextReply{std::move(*reply),std::move(*bytes),stopped};
+}
+} // namespace
 TextResult run_text(const wt::Store& store,View text,Options o,Stop policy,
                     std::stop_token stop) noexcept {
-    namespace bpe=titan::qwen2::v1;
     if (stop.stop_requested()) return std::unexpected(View{"cancelled"});
     if (policy!=Stop::length && policy!=Stop::eos) return std::unexpected(View{"invalid_policy"});
     if (text.empty()) return std::unexpected(View{"invalid_prompt"});
@@ -269,15 +288,23 @@ TextResult run_text(const wt::Store& store,View text,Options o,Stop policy,
     if (!vocab) return std::unexpected(bpe::reason(vocab.error()));
     const auto ids=(*vocab)->encode(text,{bpe::Special::literal},stop);
     if (!ids) return std::unexpected(bpe::reason(ids.error()));
-    const auto eos=policy==Stop::eos ? std::optional<Word>{(*vocab)->eos()} : std::nullopt;
-    auto reply=detail::observe(store,*ids,o,stop,nullptr,eos);
-    if (!reply) return std::unexpected(reason(reply.error()));
-    const bool stopped=eos && reply->ids.back()==*eos;
-    const auto visible=Prompt{reply->ids}.first(reply->ids.size()-(stopped ? 1U : 0U));
-    auto bytes=(*vocab)->render(visible,false,stop);
-    if (!bytes) return std::unexpected(bpe::reason(bytes.error()));
-    if (auto verify=store.verify(stop);!verify) return std::unexpected(wt::reason(verify.error()));
-    return TextReply{std::move(*reply),std::move(*bytes),stopped};
+    const auto ends=policy==Stop::eos ? Stops{(*vocab)->eos()} : Stops{};
+    return render(store,**vocab,*ids,o,ends,stop);
+}
+TextResult run_chat(const wt::Store& store,View prompt,std::optional<View> system,Options o,
+                    Stop policy,std::stop_token stop) noexcept {
+    if (stop.stop_requested()) return std::unexpected(View{"cancelled"});
+    if (policy!=Stop::length && policy!=Stop::eos) return std::unexpected(View{"invalid_policy"});
+    if (prompt.size()>bpe::max_input || (system && system->size()>bpe::max_input-prompt.size()))
+        return std::unexpected(View{"input_limit"});
+    const auto* catalog=store.catalog();
+    if (!catalog) return std::unexpected(wt::reason({wt::Error::store_closed}));
+    const auto vocab=bpe::load(*catalog,stop);
+    if (!vocab) return std::unexpected(bpe::reason(vocab.error()));
+    const auto ids=bpe::encode_chat(*catalog,**vocab,prompt,system,stop);
+    if (!ids) return std::unexpected(ids.error());
+    const auto ends=policy==Stop::eos ? Stops{(*vocab)->eos(),(*vocab)->bos()} : Stops{};
+    return render(store,**vocab,*ids,o,ends,stop);
 }
 View reason(Failure f) noexcept {
     switch (f.code) {

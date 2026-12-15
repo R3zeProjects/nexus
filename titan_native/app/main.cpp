@@ -126,6 +126,7 @@ int dispatch(int argc, char** argv) {
         } else if (argc!=3) return invalid(out);
         return titan::service::v1::serve(*std::cin.rdbuf(),out,argv[2],profile);
     }
+    if (operation=="--qwen2-chat") return titan::qcpu::v1::once_chat(stdin,out,argc,argv);
     if (operation=="--qwen2-decode-text") return titan::qcpu::v1::once_text(stdin,out,argc,argv);
     if (operation=="--qwen2-decode-ids") return titan::qcpu::v1::once(out,argc,argv);
     if (operation=="--qwen2-layout") return titan::dense::v1::layout(out,argc,argv);

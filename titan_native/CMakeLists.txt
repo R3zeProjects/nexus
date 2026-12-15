@@ -298,6 +298,12 @@ if(BUILD_TESTING)
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S25.process.${part} PROPERTIES LABELS S25 TIMEOUT 90)
     endforeach()
+    foreach(part IN ITEMS behavior stopping rejects)
+        add_test(NAME S26.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu_chat/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S26.process.${part} PROPERTIES LABELS S26 TIMEOUT 90)
+    endforeach()
     add_executable(test_tokenizer tests/tokenizer/unit.cpp)
     target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)
     next_target(test_tokenizer)

@@ -22,5 +22,5 @@ public:
     virtual void distribution(Word layer,Word position,Word head,std::span<const double>)=0;
 };
 [[nodiscard]] Result observe(const wt::Store&,Prompt,Options,std::stop_token,Observer*,
-                             std::optional<Word> eos={}) noexcept;
+                             std::optional<Word> eos={},std::optional<Word> endoftext={}) noexcept;
 } // namespace titan::qcpu::v1::detail

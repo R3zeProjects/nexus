@@ -14,13 +14,17 @@
 namespace titan::qcpu::v1 {
 namespace {
 namespace wire=nexus::next::v1::wire;
+enum class Input : std::uint8_t { ids,text,chat };
 struct Request final {
     std::vector<Word> ids;
     Options options{};
     Count window=wt::default_bytes;
     bool logits=false;
-    bool text=false,strict=false;
+    Input input=Input::ids;
+    bool strict=false;
     Stop stop=Stop::length;
+    std::optional<Count> system_bytes;
+    [[nodiscard]] bool readable() const noexcept { return input!=Input::ids; }
 };
 template<class Number>
 bool decimal(View text,Number& n) noexcept {
@@ -41,10 +45,12 @@ bool append_ids(View text,std::vector<Word>& out) {
         text.remove_prefix(comma+1);
     }
 }
-std::optional<Request> parse(int argc,char** argv,bool text=false) {
-    if (argc<(text ? 5 : 7) || argc>(text ? 15 : 14) || View(argv[2]).empty()) return std::nullopt;
+std::optional<Request> parse(int argc,char** argv,Input input=Input::ids) {
+    const bool text=input!=Input::ids,chat=input==Input::chat;
+    if (argc<(text ? 5 : 7) || argc>(chat ? 17 : text ? 15 : 14) || View(argv[2]).empty()) return std::nullopt;
     Request r;
-    r.text=text;
+    r.input=input;
+    if (chat) r.stop=Stop::eos;
     std::optional<Count> work,window,weight;
     bool steps=false,stop=false,output=false;
     for (int i=3;i<argc;++i) {
@@ -63,6 +69,10 @@ std::optional<Request> parse(int argc,char** argv,bool text=false) {
             if (value!="bytes" && value!="text") return std::nullopt;
             r.strict=value=="text";
             output=true;
+        } else if (chat && key=="--system-bytes" && !r.system_bytes) {
+            Count n{};
+            if (!decimal(value,n) || n>titan::qwen2::v1::max_input) return std::nullopt;
+            r.system_bytes=n;
         } else if (!text && key=="--ids") {
             if (!append_ids(value,r.ids)) return std::nullopt;
         } else if (key=="--steps") {
@@ -111,7 +121,7 @@ bool append_logits(std::string& frame,const num::Vector& logits) {
 std::optional<std::string> result(const Request& req,const Reply& r,wt::Stats stats,
                                   bool stopped=false,View bytes={}) {
     std::string frame{R"({"event":"result","protocol":"titan-qwen2-)"};
-    frame.append(req.text ? "text/1" : "ids/1")
+    frame.append(req.input==Input::chat ? "chat/1" : req.readable() ? "text/1" : "ids/1")
          .append(R"(","profile":"qwen2-dense-cpu/1","backend":"cpu","generation":true,"finish_reason":")")
          .append(stopped ? "eos" : "length").push_back('"');
     number(frame,"prefill",r.stats.prefill);
@@ -134,10 +144,10 @@ std::optional<std::string> result(const Request& req,const Reply& r,wt::Stats st
     }
     frame.push_back(']');
     if (req.logits && !append_logits(frame,r.logits)) return std::nullopt;
-    if (req.text && req.strict) {
+    if (req.readable() && req.strict) {
         frame.append(",\"text\":");
         titan::plain_json::quoted(frame,bytes);
-    } else if (req.text) {
+    } else if (req.readable()) {
         constexpr View hex="0123456789abcdef";
         frame.append(",\"bytes_hex\":\"");
         for (char c:bytes) {
@@ -171,9 +181,10 @@ int once(std::streambuf& out,int argc,char** argv) {
     wire::publish(out,*frame);
     return 0;
 }
-int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+namespace {
+int once_readable(std::FILE* in,std::streambuf& out,int argc,char** argv,Input input) {
     if (!in) throw wire::Closed::input;
-    const auto request=parse(argc,argv,true);
+    const auto request=parse(argc,argv,input);
     if (!request) {
         wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
         return 2;
@@ -190,11 +201,20 @@ int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
             if (prompt.size()==titan::qwen2::v1::max_input) return reject(out,"input_limit");
             prompt.push_back(std::bit_cast<char>(static_cast<unsigned char>(c)));
         }
-        if (prompt.empty()) return reject(out,"invalid_prompt");
-        if (!titan::tokenizer::v1::utf8_valid(prompt)) return reject(out,"invalid_utf8");
+        const View raw(prompt);
+        const auto n=static_cast<std::size_t>(request->system_bytes.value_or(0));
+        if (n>raw.size()) return reject(out,"invalid_system");
+        const auto system=request->system_bytes ? std::optional<View>{raw.substr(0,n)} : std::nullopt;
+        const auto user=raw.substr(n);
+        const bool chat=input==Input::chat;
+        if (user.empty() || (chat && user.find('\0')!=View::npos)) return reject(out,"invalid_prompt");
+        if (system && system->find('\0')!=View::npos) return reject(out,"invalid_system");
+        if (!titan::tokenizer::v1::utf8_valid(user) || (system && !titan::tokenizer::v1::utf8_valid(*system)))
+            return reject(out,"invalid_utf8");
         auto store=wt::Store::open(argv[2],{request->window,1});
         if (!store) return reject(out,wt::reason(store.error()));
-        const auto reply=run_text(*store,prompt,request->options,request->stop);
+        const auto reply=chat ? run_chat(*store,user,system,request->options,request->stop) :
+                                run_text(*store,user,request->options,request->stop);
         if (!reply) return reject(out,reply.error());
         const auto stats=store->stats();
         if (stats.live || stats.slots || !stats.peak || stats.peak>request->window)
@@ -210,5 +230,12 @@ int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
     }
     wire::publish(out,frame);
     return 0;
+}
+} // namespace
+int once_text(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+    return once_readable(in,out,argc,argv,Input::text);
+}
+int once_chat(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+    return once_readable(in,out,argc,argv,Input::chat);
 }
 } // namespace titan::qcpu::v1

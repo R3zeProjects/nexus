@@ -2,6 +2,7 @@
 #include "titan/dense.hpp"
 #include "titan/numeric.hpp"
 
+#include <optional>
 #include <string>
 
 namespace titan::qcpu::v1 {
@@ -48,4 +49,7 @@ struct TextReply final {
 using TextResult=std::expected<TextReply,View>;
 [[nodiscard]] TextResult run_text(const wt::Store&,View,Options={},Stop=Stop::length,
                                   std::stop_token = {}) noexcept;
+/// Single explicit ChatML turn. EOS policy recognizes the validated im_end and endoftext IDs.
+[[nodiscard]] TextResult run_chat(const wt::Store&,View,std::optional<View> system={},Options={},
+                                  Stop=Stop::eos,std::stop_token = {}) noexcept;
 } // namespace titan::qcpu::v1

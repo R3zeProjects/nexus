@@ -1,4 +1,4 @@
-"""S0–S25 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S26 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -260,11 +260,13 @@ def tree(root):
         "src/qcpu.cpp",
         "tests/qcpu/raw.cpp",
         "include/titan/qwen2.hpp",
+        "include/titan/qwen2_chat.hpp",
         "include/titan/qwen2_service.hpp",
         "app/qwen2_service.cpp",
         "src/qwen2_lex.cpp",
         "src/qwen2_index.cpp",
         "src/qwen2_bpe.cpp",
+        "src/qwen2_chat.cpp",
         "src/qwen2_detail.hpp",
         "src/qwen2_categories.hpp",
         "src/qwen2_index.hpp",
@@ -272,6 +274,7 @@ def tree(root):
         "tests/qwen2/lex.cpp",
         "tests/qwen2/index.cpp",
         "tests/qwen2/bpe.cpp",
+        "tests/qwen2/chat.cpp",
         "include/titan/weights.hpp",
         "include/titan/weights_service.hpp",
         "app/weights_service.cpp",
@@ -545,6 +548,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "qwen2_lex",
                 "qwen2_index",
                 "qwen2_bpe",
+                "qwen2_chat",
                 "dense_schema",
                 "dense_budget",
                 "dense_scan",
@@ -687,6 +691,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::qcpu::v1::once(",
         "titan::qcpu::v1::run_text(",
         "titan::qcpu::v1::once_text(",
+        "titan::qcpu::v1::run_chat(",
+        "titan::qcpu::v1::once_chat(",
+        "titan::qwen2::v1::encode_chat(",
         "titan::qwen2::v1::once(",
         "titan::qwen2::v1::load(",
         "titan::qwen2::v1::boundaries(",
@@ -779,6 +786,8 @@ def executions(root, xml):
     names |= {f"S24.A0{n}" for n in range(1, 8)}
     names |= {"S24.process." + name for name in ("id", "raw", "reject", "isolate")}
     names |= {"S25.process." + name for name in ("behavior", "stopping", "rejects")}
+    names |= {f"S26.A0{n}" for n in range(1, 4)}
+    names |= {"S26.process." + name for name in ("behavior", "stopping", "rejects")}
     names |= {f"S23.B0{n}" for n in range(1, 5)}
     names |= {"S23.process." + name for name in ("plan", "scan", "rejection", "isolation")}
     names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}
