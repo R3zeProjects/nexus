@@ -1,5 +1,5 @@
 #include "titan/ple_service.hpp"
-#include "titan/ple_project.hpp"
+#include "titan/ple_gate.hpp"
 #include "nexus_next/model_source.hpp"
 #include "nexus_next/wire.hpp"
 
@@ -65,14 +65,20 @@ struct ReadRequest final {
     std::optional<Arithmetic> arithmetic;
     bool bits{};
 };
-std::optional<ReadRequest> parse_read(int argc,char** argv,bool projection) noexcept {
-    if (argc<5 || argc>(projection?14:10) || View(argv[2]).empty()) return {};
+enum class Mode { read,project,gate };
+std::optional<ReadRequest> parse_read(int argc,char** argv,Mode mode) noexcept {
+    const bool projection=mode!=Mode::read;
+    if (argc<5 || argc>(mode==Mode::gate?15:projection?14:10) || View(argv[2]).empty()) return {};
     ReadRequest r;
-    bool token=false;
+    bool token=false,hidden=false;
     for (int i=3;i<argc;++i) {
         const View key(argv[i]);
         if (key=="--bits" && !r.bits) {
             r.bits=true;
+            continue;
+        }
+        if (mode==Mode::gate && key=="--hidden-f32le" && !hidden) {
+            hidden=true;
             continue;
         }
         if (++i==argc) return {};
@@ -92,9 +98,9 @@ std::optional<ReadRequest> parse_read(int argc,char** argv,bool projection) noex
             if (!decimal(value,r.window) || !r.window || r.window>weights::v1::max_bytes) return {};
         } else return {};
     }
-    if (!token) return {};
+    if (!token || (mode==Mode::gate && !hidden)) return {};
     if (!r.window) r.window=projection?weights::v1::default_bytes:96;
-    if (!r.weight) r.weight=projection_bytes;
+    if (!r.weight) r.weight=mode==Mode::gate?gate_bytes:projection_bytes;
     return r;
 }
 
@@ -183,9 +189,22 @@ void words(std::string& frame,View key,std::span<const float> values) {
     frame.push_back(']');
 }
 
-template<bool ProjectionMode>
-int evaluate_once(std::streambuf& out,int argc,char** argv) {
-    const auto r=parse_read(argc,argv,ProjectionMode);
+GateResult from_hidden(std::FILE* in,const weights::v1::Store& store,const ReadRequest& r,
+                       std::span<const Id> previous) noexcept {
+    std::array<float,8192> hidden;
+    static_assert(sizeof(float)==4);
+    if (!in || std::fread(hidden.data(),1,32768,in)!=32768 ||
+        std::fgetc(in)!=EOF || std::ferror(in)) return std::unexpected("invalid_ple_hidden");
+    if constexpr (std::endian::native==std::endian::big)
+        for (auto& f:hidden) f=std::bit_cast<float>(std::byteswap(std::bit_cast<Id>(f)));
+    return gate(store,r.token,hidden,previous,r.arithmetic.value_or(Arithmetic::ordered64),r.weight);
+}
+
+template<Mode mode>
+int evaluate_once(std::streambuf& out,int argc,char** argv,std::FILE* in=nullptr) {
+    constexpr bool projection=mode!=Mode::read;
+    constexpr Count expected=mode==Mode::gate?gate_bytes:projection?projection_bytes:16*96;
+    const auto r=parse_read(argc,argv,mode);
     if (!r) {
         nx::wire::publish(out,R"({"event":"fatal","reason":"invalid_arguments"})");
         return 2;
@@ -196,18 +215,24 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
         if (!store) return reject(out,wt::reason(store.error()));
         const auto previous=std::span(r->previous).first(r->history);
         const auto result=[&] {
-            if constexpr (ProjectionMode)
+            if constexpr (mode==Mode::gate) return from_hidden(in,*store,*r,previous);
+            else if constexpr (projection)
                 return project(r->arithmetic.value_or(Arithmetic::ordered64),*store,r->token,previous,r->weight);
             else return read(*store,r->token,previous);
         }();
         if (!result) return reject(out,result.error());
         const auto stats=store->stats();
         if (stats.live || stats.slots || !stats.peak || stats.peak>r->window ||
-            result->payload_bytes!=(ProjectionMode?projection_bytes:16*96)) return reject(out,"internal_error");
+            result->payload_bytes!=expected) return reject(out,"internal_error");
         std::string frame;
-        if constexpr (ProjectionMode) {
-            frame=R"({"event":"result","protocol":"titan-qwen4-ple-project/1","generation":false,)";
-            frame.append(R"("backend":"cpu","type":"q5_k","streams":4,"key_width":8192,"value_width":2048)");
+        if constexpr (projection) {
+            if constexpr (mode==Mode::gate) {
+                frame=R"({"event":"result","protocol":"titan-qwen4-ple-gate/1","generation":false,)";
+                frame.append(R"("backend":"cpu","hidden":"f32le","streams":4,"width":2048)");
+            } else {
+                frame=R"({"event":"result","protocol":"titan-qwen4-ple-project/1","generation":false,)";
+                frame.append(R"("backend":"cpu","type":"q5_k","streams":4,"key_width":8192,"value_width":2048)");
+            }
             if (result->arithmetic!=r->arithmetic.value_or(Arithmetic::ordered64))
                 return reject(out,"internal_error");
             frame.append(result->arithmetic==Arithmetic::scalar074
@@ -218,7 +243,7 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
             frame.append(R"("backend":"cpu","type":"q5_1","heads":16,"width":128)");
         }
         number(frame,"window_bytes",r->window);
-        if constexpr (!ProjectionMode) number(frame,"windows",result->windows);
+        if constexpr (!projection) number(frame,"windows",result->windows);
         number(frame,"payload_bytes",result->payload_bytes);
         number(frame,"peak_payload_bytes",stats.peak);
         number(frame,"live_payload_bytes",stats.live);
@@ -229,7 +254,11 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
         }
         frame.push_back(']');
         if (r->bits) {
-            if constexpr (ProjectionMode) {
+            if constexpr (mode==Mode::gate) {
+                words(frame,"gates_u32",result->gates);
+                words(frame,"gated_u32",result->gated);
+                words(frame,"normalized_u32",result->normalized);
+            } else if constexpr (projection) {
                 words(frame,"key_u32",result->key);
                 words(frame,"value_u32",result->value);
             } else words(frame,"values_u32",result->values);
@@ -246,9 +275,12 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
 } // namespace
 
 int read_once(std::streambuf& out,int argc,char** argv) {
-    return evaluate_once<false>(out,argc,argv);
+    return evaluate_once<Mode::read>(out,argc,argv);
 }
 int project_once(std::streambuf& out,int argc,char** argv) {
-    return evaluate_once<true>(out,argc,argv);
+    return evaluate_once<Mode::project>(out,argc,argv);
+}
+int gate_once(std::FILE* in,std::streambuf& out,int argc,char** argv) {
+    return evaluate_once<Mode::gate>(out,argc,argv,in);
 }
 } // namespace titan::ple::v1

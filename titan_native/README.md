@@ -218,6 +218,16 @@ printf '%s' '151645' | "$BIN" --qwen2-render "$QWEN" --show-special
 со скалярным ядром 0.7.4 укажите `--arithmetic scalar074`.
 [Профиль, квоты и отличие от 0.7.4](docs/Qwen4Exp-ple-project.ru.md).
 
+## Вычислить коэффициенты PLE Qwen4Exp перед свёрткой
+
+```sh
+"$BIN" --qwen4-ple-gate "$MODEL" --id 1 --history 248045,0 --hidden-f32le < hidden.f32le
+```
+
+Нужен готовый hidden той же позиции: ровно 4 × 2048 float32 little-endian
+и EOF. Для вывода значений добавьте `--bits`. Команда не выполняет
+свёртку и не генерирует текст. [Формат, лимиты и сверка 0.7.4](docs/Qwen4Exp-ple-gate.ru.md).
+
 ## Проверить свой файл
 
 Укажите путь к существующему одиночному файлу. Режим команд `--control-v1`
