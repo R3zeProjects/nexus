@@ -3,11 +3,11 @@
 
 namespace ple_fixture {
 using namespace sample;
-inline Writer header(V change={},U base=0,bool project=false) {
+inline Writer header(V change={},U base=0,bool project=false,bool gate=false) {
     Writer w;
     const bool extra=project && (change=="scale" || change=="bias");
     w.put(W{0x46554747});w.put(W{3});
-    w.put(project?(extra?U{4}:U{3}):U{1});w.put(project?U{16}:U{14});
+    w.put(gate?U{6}:project?(extra?U{4}:U{3}):U{1});w.put(gate?U{17}:project?U{16}:U{14});
     auto text=[&](V k,V x){w.text(k);w.put(W{8});w.text(x);};
     auto number=[&](V k,W x){w.text(k);w.put(W{4});w.put(x);};
     auto array=[&](V k,W type,U n){w.text(k);w.put(W{9});w.put(type);w.put(n);};
@@ -34,6 +34,10 @@ inline Writer header(V change={},U base=0,bool project=false) {
         number("qwen4exp.embedding_length",change=="width"?1024U:2048U);
         number("qwen4exp.hyper_connection.count",change=="hc"?3U:4U);
     }
+    if (gate) {
+        w.text("qwen4exp.attention.layer_norm_rms_epsilon");w.put(W{6});
+        w.put(change=="epsilon"?1.0e-4F:1.0e-6F);
+    }
     w.text(change=="table"?"other":"per_layer_token_embd.weight");
     w.put(W{2});w.put(U{128});w.put(base+176);w.put(W{7});w.put(U{0});
     if (project) {
@@ -43,6 +47,16 @@ inline Writer header(V change={},U base=0,bool project=false) {
         w.put(change=="type"?W{12}:W{13});w.put(start);
         w.text(change=="value"?"other":"blk.1.ple_value.weight");
         w.put(W{2});w.put(U{2048});w.put(U{2048});w.put(W{13});w.put(start+(change=="shape"?8191U:8192U)*(change=="type"?1152U:1408U));
+        if (gate) {
+            U at=start+10240*1408;
+            for (V name:{"blk.1.ple_norm_key.weight","blk.1.ple_norm_query.weight","blk.1.ple_norm_conv.weight"}) {
+                const bool last=name=="blk.1.ple_norm_conv.weight";
+                w.text(last && change=="norm"?"other":name);
+                w.put(W{1});w.put(last && change=="size"?U{8191}:U{8192});
+                w.put(last && change=="f16"?W{1}:W{0});w.put(at);
+                at+=8192*4;
+            }
+        }
         if (extra) {
             w.text(change=="scale"?"per_layer_token_embd.scale":"blk.1.ple_value.bias");
             w.put(W{1});w.put(U{1});w.put(W{0});w.put(start+10240*1408);
