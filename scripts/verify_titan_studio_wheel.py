@@ -24,7 +24,7 @@ from importlib import metadata
 from pathlib import Path
 
 LAUNCHER_BLOB = "1ef947749d2d73ce69f19c7042c7d99dfa2672b3"
-VERSIONS = ("0.7.4", "0.8.51")
+VERSIONS = ("0.7.4", "0.8.51", "0.8.53")
 EXTRAS = {"numpy": "2.5.5", "Pillow": "13.0.0", "scipy": "1.18.1"}
 ROUTES = ("/api/health", "/", "/api/system", "/api/models")
 LOCAL = "127.0.0.1"

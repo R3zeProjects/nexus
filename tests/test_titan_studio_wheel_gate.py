@@ -150,3 +150,7 @@ def test_network_policy_does_not_depend_on_a_remote_address(monkeypatch):
     assert rules["sendto"] == (4,1,0)  # accept server replies only with NULL destination pointer
     assert rules["sendmsg"] is None and rules["sendmmsg"] is None
     assert rules["socket"] == (0,1,gate.socket.AF_INET)
+
+
+def test_exact_pinned_053_studio_version_is_explicitly_supported():
+    assert gate.VERSIONS == ("0.7.4", "0.8.51", "0.8.53")
