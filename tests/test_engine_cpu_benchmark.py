@@ -102,6 +102,7 @@ class TestCPUEntryPoint(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-IB", SCRIPT, "--build", os.environ["NEXUS_PERF_BUILD"], "--pairs", "2", *args],
             capture_output=True,
+            check=False,
             text=True,
             timeout=120,
         )
