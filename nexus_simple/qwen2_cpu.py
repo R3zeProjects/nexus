@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
+import platform
 import re
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass, field
 
+from . import _standalone_io as io
 from . import _standalone_wire as wire
 
-__all__ = ["Qwen2Generation"]
+__all__ = ["Qwen2CPU", "Qwen2Generation"]
 
 _MAX_OUTPUT = 1 << 20
 # Worst case: one JSON \u0000 per byte plus 256 token IDs and bounded counters.
@@ -133,3 +139,151 @@ def _result(
         window,
         row["peak_payload_bytes"],
     )
+
+
+def _exchange(child: subprocess.Popen, identity: tuple, prompt: bytes, deadline: int) -> tuple[bytes, int]:
+    """The worker reads until EOF. Never accept a result if the prompt write was incomplete."""
+    try:
+        try:
+            actual = io._identity(os.stat(f"/proc/{child.pid}/exe"))
+        except OSError:
+            # An old CLI can reject the command and exit before we inspect its image.
+            actual = None
+        if actual is not None and actual != identity:
+            raise wire.TitanProcessError("worker_identity")
+        pipes = io.Pipes(child.stdout.fileno(), child.stdin.fileno())
+        sent = False
+        if actual is not None:
+            try:
+                pipes.send(prompt, deadline)
+                sent = True
+            except wire.TitanProcessError as exc:
+                if exc.code != "worker_write":
+                    raise
+        child.stdin.close()
+        line = pipes.receive(deadline, limit=_MAX_FRAME)
+        pipes.expect_eof(deadline)
+        code = child.wait(timeout=io._left(deadline) / 1000)
+        if not sent and code != 2:
+            raise wire.TitanProcessError("worker_identity" if actual is None else "worker_write")
+        return line, code
+    except subprocess.TimeoutExpired:
+        raise wire.TitanProcessError("transport_timeout") from None
+    finally:
+        io.reap(child, False)
+
+
+def _once(
+    spec: Qwen2CPU, prompt: bytes, steps: int, stop: str, output: str, deadline: int
+) -> tuple[bytes, int, str]:
+    if sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"):
+        raise wire.TitanProcessError("unsupported_platform")
+    worker = io._regular(spec.worker, "worker_unavailable")
+    model = io._regular(spec.model, "model_unavailable")
+    if not os.access(worker, os.X_OK):
+        raise wire.TitanProcessError("worker_unavailable")
+    args = [
+        str(worker),
+        "--qwen2-decode-text",
+        str(model),
+        "--steps",
+        str(steps),
+        "--stop",
+        stop,
+        "--output",
+        output,
+        "--window-bytes",
+        str(spec.window_bytes),
+        "--work-bytes",
+        str(spec.work_bytes),
+        "--weight-bytes",
+        str(spec.weight_bytes),
+    ]
+    try:
+        with worker.open("rb") as image, tempfile.TemporaryDirectory(prefix="nexus-qwen2-") as directory:
+            fd = image.fileno()
+            identity = io._identity(os.fstat(fd))
+            signature = io._hash(image, spec.sha256, deadline)
+            if io._identity(os.fstat(fd)) != identity:
+                raise wire.TitanProcessError("worker_changed")
+            io._left(deadline)
+            child = subprocess.Popen(
+                args,
+                executable=f"/proc/self/fd/{fd}",
+                pass_fds=(fd,),
+                cwd=directory,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+                env={"PATH": "", "LC_ALL": "C"},
+            )
+            line, code = _exchange(child, identity, prompt, deadline)
+    except (OSError, subprocess.SubprocessError):
+        raise wire.TitanProcessError("worker_launch") from None
+    return line, code, signature
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Qwen2CPU:
+    """Explicit Linux x86-64 CPU worker. Every generate call is a new bounded process.
+
+    Supply absolute worker/model paths and optionally a trusted lowercase worker SHA-256.
+    The timeout includes hashing and IPC, not just model execution. No chat, session state,
+    worker discovery, automatic retry or fallback.
+    """
+
+    worker: io.PathArg = field(repr=False)
+    model: io.PathArg = field(repr=False)
+    sha256: str | None = None
+    timeout_ms: int = 120000
+    window_bytes: int = 1 << 20
+    work_bytes: int = 128 << 20
+    weight_bytes: int = 1 << 40
+
+    def __post_init__(self) -> None:
+        if self.sha256 is not None and (
+            type(self.sha256) is not str or not re.fullmatch("[0-9a-f]{64}", self.sha256)
+        ):
+            raise ValueError("expected lowercase SHA-256")
+        for key, maximum in (
+            ("timeout_ms", wire.MAX_TIME),
+            ("window_bytes", 64 << 20),
+            ("work_bytes", 1 << 30),
+            ("weight_bytes", 1 << 40),
+        ):
+            if not wire.bounded(getattr(self, key), maximum):
+                raise ValueError(f"invalid {key}")
+
+    def generate(
+        self, prompt: str, *, max_tokens: int = 16, stop: str = "eos", output: str = "text"
+    ) -> Qwen2Generation:
+        """Pass literal UTF-8. Choose stop='length' for exact steps or output='bytes' for raw bytes."""
+        deadline = io.after(self.timeout_ms)
+        if type(prompt) is not str or not 1 <= len(prompt) <= 65536:
+            raise ValueError("invalid prompt")
+        try:
+            data = prompt.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("invalid prompt") from None
+        if len(data) > 65536:
+            raise ValueError("invalid prompt")
+        if not wire.bounded(max_tokens, 256):
+            raise ValueError("invalid max_tokens")
+        if type(stop) is not str or stop not in ("length", "eos"):
+            raise ValueError("invalid stop")
+        if type(output) is not str or output not in ("bytes", "text"):
+            raise ValueError("invalid output")
+        line, code, signature = _once(self, data, max_tokens, stop, output, deadline)
+        result = _result(
+            line,
+            code,
+            signature,
+            steps=max_tokens,
+            stop=stop,
+            output=output,
+            window=self.window_bytes,
+            work=self.work_bytes,
+        )
+        io._left(deadline)
+        return result
