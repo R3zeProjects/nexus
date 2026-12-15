@@ -21,6 +21,7 @@ CONTROL = {
     "CHANGELOG.md",
     "CHANGELOG-RU.md",
     "TASK_PLAN.md",
+    "docs/TITAN-A-ACCEPTANCE-MAP.ru.md",
     "docs/TITAN-A-MEMORY-PARITY.ru.md",
     "scripts/verify_titan_memory_cli.py",
     "tests/test_titan_memory_parity.py",
