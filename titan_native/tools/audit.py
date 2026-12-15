@@ -249,6 +249,11 @@ def tree(root):
         "include/titan/qwen4_hc_prenorm_service.hpp",
         "app/qwen4_hc_prenorm_service.cpp",
         "tests/qwen4_hc/prenorm.cpp",
+        "include/titan/qwen4_hc_combine.hpp",
+        "src/qwen4_hc_combine.cpp",
+        "include/titan/qwen4_hc_combine_service.hpp",
+        "app/qwen4_hc_combine_service.cpp",
+        "tests/qwen4_hc/combine.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -470,8 +475,8 @@ def compile_evidence(root, build, tests, authorized=None):
             and "-fno-fast-math" in args,
             "wrong toolchain or checks",
         )
-        if key == "src/ple_conv.cpp":
-            require("-ffp-contract=off" in args, "PLE direct f32 cannot fuse the taps")
+        if key in ("src/ple_conv.cpp", "src/qwen4_hc_combine.cpp"):
+            require("-ffp-contract=off" in args, "Direct f32 ops cannot fuse mul+add")
         include = [
             x
             for x in args
@@ -593,6 +598,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_step",
                 "qwen4_hc_init",
                 "qwen4_hc_prenorm",
+                "qwen4_hc_combine",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -632,6 +638,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::qwen4::hc::v1::once(",
         "titan::qwen4::hc::v1::attn_prenorm(",
         "titan::qwen4::hc::v1::prenorm_once(",
+        "titan::qwen4::hc::v1::combine(",
+        "titan::qwen4::hc::v1::combine_once(",
         "titan::ple::v1::once(",
         "titan::ple::v1::read_once(",
         "titan::ple::v1::read(",
@@ -772,6 +780,8 @@ def executions(root, xml):
     names |= {"QWEN4_HC.process.behavior", "QWEN4_HC.process.rejects"}
     names |= {f"QWEN4_HC.B0{n}" for n in range(1, 5)}
     names |= {"QWEN4_HC.prenorm.process.behavior", "QWEN4_HC.prenorm.process.rejects"}
+    names |= {f"QWEN4_HC.C0{n}" for n in range(1, 3)}
+    names |= {"QWEN4_HC.combine.process.behavior", "QWEN4_HC.combine.process.rejects"}
     names |= {
         "PLE.process." + name
         for name in (

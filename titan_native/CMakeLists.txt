@@ -64,8 +64,8 @@ next_target(titan_weights)
 
 add_library(titan_numeric STATIC src/numeric.cpp src/q8.cpp src/q4.cpp src/q4_1.cpp src/q5.cpp src/q5_1.cpp src/q2_k.cpp src/q3_k.cpp src/q4_k.cpp src/q5_k.cpp src/q6_k.cpp)
 target_sources(titan_numeric PRIVATE src/ple_read.cpp src/ple_project.cpp src/ple_gate.cpp src/ple_conv.cpp src/ple_residual.cpp src/ple_step.cpp)
-target_sources(titan_numeric PRIVATE src/qwen4_hc_init.cpp src/qwen4_hc_prenorm.cpp)
-set_source_files_properties(src/ple_conv.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+target_sources(titan_numeric PRIVATE src/qwen4_hc_init.cpp src/qwen4_hc_prenorm.cpp src/qwen4_hc_combine.cpp)
+set_source_files_properties(src/ple_conv.cpp src/qwen4_hc_combine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(titan_numeric PUBLIC titan_weights)
 next_target(titan_numeric)
 
@@ -93,7 +93,7 @@ next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp app/ple_service.cpp
             app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
-            app/dense_service.cpp app/qcpu_service.cpp app/qwen4_service.cpp app/qwen4_hc_init_service.cpp app/qwen4_hc_prenorm_service.cpp)
+            app/dense_service.cpp app/qcpu_service.cpp app/qwen4_service.cpp app/qwen4_hc_init_service.cpp app/qwen4_hc_prenorm_service.cpp app/qwen4_hc_combine_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
@@ -200,6 +200,19 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4_hc/prenorm_process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(QWEN4_HC.prenorm.process.${part} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
+    endforeach()
+    add_executable(test_qwen4_hc_combine tests/qwen4_hc/combine.cpp)
+    target_link_libraries(test_qwen4_hc_combine PRIVATE titan_numeric)
+    next_target(test_qwen4_hc_combine)
+    foreach(id RANGE 1 2)
+        add_test(NAME QWEN4_HC.C0${id} COMMAND test_qwen4_hc_combine ${id})
+        set_tests_properties(QWEN4_HC.C0${id} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
+    endforeach()
+    foreach(part IN ITEMS behavior rejects)
+        add_test(NAME QWEN4_HC.combine.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4_hc/combine_process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(QWEN4_HC.combine.process.${part} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
     endforeach()
     add_executable(test_catalog tests/catalog/unit.cpp)
     target_link_libraries(test_catalog PRIVATE titan_catalog Threads::Threads)
