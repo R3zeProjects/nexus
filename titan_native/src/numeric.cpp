@@ -69,7 +69,7 @@ struct Request final {
 struct Plan final {
     Word code;
     Count size,chunk,cols,rows;
-    bool ordered_f32;
+    bool ordered_f32,ordered_k;
 };
 
 Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) noexcept {
@@ -98,16 +98,16 @@ Result<Plan> plan_for(const wt::Store& store,const Request& req,Options opts) no
     for (float val:req.input) {
         if (!finite_bits(std::bit_cast<Word>(val))) return reject(E::nonfinite_input);
     }
-    const bool direct=req.multiply && tensor->code==0 && opts.reduce==ordered &&
-                      catalog->profile().architecture=="llama";
-    return Plan{tensor->code,size,chunk,k,m,direct};
+    const Word code=tensor->code;
+    const bool direct=req.multiply && opts.reduce==ordered && catalog->profile().architecture=="llama";
+    return Plan{code,size,chunk,k,m,direct && code==0,direct && code>=10 && code<=14};
 }
 
 Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,std::stop_token stop) noexcept {
     if (stop.stop_requested()) return reject(E::cancelled);
     const auto spec=plan_for(store,req,opts);
     if (!spec) return std::unexpected(spec.error());
-    const auto [code,size,chunk,cols,rows,direct]=*spec;
+    const auto [code,size,chunk,cols,rows,direct,kdot]=*spec;
     const auto* quant=packed::find(code);
     const Count units=quant ? cols/quant->columns() : cols;
     const Count length=req.multiply ? rows*units : units;
@@ -171,8 +171,20 @@ Result<Vector> evaluate(const wt::Store& store,const Request& req,Options opts,s
                     for (Count part=0;part<quant->segments;++part) {
                         const auto block=quant->unpack(unit,part,opts,stop);
                         if (!block) return std::unexpected(block.error());
-                        for (float value:*block)
-                            if (const auto r=consume(value); !r) return std::unexpected(r.error());
+                        if (kdot) {
+                            // K rows contain whole 32-value segments. The existing unpacker
+                            // checks the scales first; finite FP16 scales and bounded codes
+                            // yield finite F32 values. Keep a single ordered F64 accumulator.
+                            const auto* x=req.input.data()+column;
+                            for (Count j=0;j<block->size();++j) sum=ordered(sum,(*block)[j],x[j]);
+                            column+=block->size();
+                            if (column==cols) {
+                                if (const auto r=finish_row(); !r) return std::unexpected(r.error());
+                            }
+                        } else {
+                            for (float value:*block)
+                                if (const auto r=consume(value); !r) return std::unexpected(r.error());
+                        }
                     }
                 } else {
                     const auto value=scalar(code,payload.data()+i*size);
