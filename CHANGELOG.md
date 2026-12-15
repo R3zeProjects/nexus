@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.53] - 2026-12-15 (Titan working candidate)
+
+- Added a Linux x86-64 opt-in [Titan + engine kit](docs/TITAN-JOIN.ru.md)
+  with one source-pinned Titan wheel, a separately installed engine worker,
+  and a SHA-256 lock. The new `nexus joined` CLI and `JoinedEngine` API verify
+  the chosen binary and allow an explicit return to a previous kit.
+- Added clean installation checks for direct/staged, invalid locks or
+  workers, no hidden fallback, and rollback. Existing routes and default
+  engine selection are unchanged; S25 and Studio are outside this candidate.
+
 ## [0.8.51] - 2026-12-15 (Titan working candidate)
 
 - Added Linux regression gates for the [UTF-8 memory CLI](docs/TITAN-A-MEMORY-PARITY.ru.md)
