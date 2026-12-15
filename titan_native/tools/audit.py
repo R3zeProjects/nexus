@@ -219,6 +219,8 @@ def tree(root):
         "include/titan/ple.hpp",
         "src/ple.cpp",
         "tests/ple/index.cpp",
+        "include/titan/ple_service.hpp",
+        "app/ple_service.cpp",
         "include/titan/dense.hpp",
         "include/titan/dense_service.hpp",
         "app/dense_service.cpp",
@@ -566,6 +568,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "session::ByLength::find",
         "control::v1::serve",
         "titan::catalog::v1::serve(",
+        "titan::ple::v1::once(",
+        "titan::ple::v1::Index::bind(",
+        "titan::ple::v1::Index::rows(",
         "titan::catalog::v1::scan(",
         "titan::catalog::v1::inspect(",
         "titan::catalog::v1::File::read(",
@@ -672,6 +677,7 @@ def executions(root, xml):
     names |= {"S0.C0" + str(n) for n in range(1, 7)}
     names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
     names |= {f"PLE.A0{n}" for n in range(1, 4)}
+    names |= {"PLE.process." + name for name in ("behavior", "header", "reject")}
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
     names |= {f"S2.W{n:02}" for n in range(1, 14)}

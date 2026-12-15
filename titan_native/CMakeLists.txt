@@ -88,7 +88,7 @@ add_library(titan_resident STATIC src/session_frame.cpp app/resident_service.cpp
 target_link_libraries(titan_resident PUBLIC next_wire next_session next_admission titan_completion titan_watch)
 next_target(titan_resident)
 
-add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
+add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp app/ple_service.cpp
             app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
             app/dense_service.cpp app/qcpu_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -123,6 +123,12 @@ if(BUILD_TESTING)
     foreach(id RANGE 1 3)
         add_test(NAME PLE.A0${id} COMMAND test_ple_index ${id})
         set_tests_properties(PLE.A0${id} PROPERTIES LABELS PLE TIMEOUT 20)
+    endforeach()
+    foreach(part IN ITEMS behavior header reject)
+        add_test(NAME PLE.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ple/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(PLE.process.${part} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
     add_executable(test_catalog tests/catalog/unit.cpp)
     target_link_libraries(test_catalog PRIVATE titan_catalog Threads::Threads)
