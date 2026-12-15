@@ -244,6 +244,11 @@ def tree(root):
         "include/titan/qwen4_hc_init_service.hpp",
         "app/qwen4_hc_init_service.cpp",
         "tests/qwen4_hc/init.cpp",
+        "include/titan/qwen4_hc_prenorm.hpp",
+        "src/qwen4_hc_prenorm.cpp",
+        "include/titan/qwen4_hc_prenorm_service.hpp",
+        "app/qwen4_hc_prenorm_service.cpp",
+        "tests/qwen4_hc/prenorm.cpp",
         "include/titan/ple_service.hpp",
         "app/ple_service.cpp",
         "include/titan/dense.hpp",
@@ -587,6 +592,7 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "ple_residual",
                 "ple_step",
                 "qwen4_hc_init",
+                "qwen4_hc_prenorm",
                 "prefix_owner",
                 "prefix_rows",
                 "prepared",
@@ -624,6 +630,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::catalog::v1::serve(",
         "titan::qwen4::hc::v1::initialize(",
         "titan::qwen4::hc::v1::once(",
+        "titan::qwen4::hc::v1::attn_prenorm(",
+        "titan::qwen4::hc::v1::prenorm_once(",
         "titan::ple::v1::once(",
         "titan::ple::v1::read_once(",
         "titan::ple::v1::read(",
@@ -762,6 +770,8 @@ def executions(root, xml):
     names |= {f"PLE.G0{n}" for n in range(1, 4)}
     names |= {f"QWEN4_HC.A0{n}" for n in range(1, 5)}
     names |= {"QWEN4_HC.process.behavior", "QWEN4_HC.process.rejects"}
+    names |= {f"QWEN4_HC.B0{n}" for n in range(1, 5)}
+    names |= {"QWEN4_HC.prenorm.process.behavior", "QWEN4_HC.prenorm.process.rejects"}
     names |= {
         "PLE.process." + name
         for name in (

@@ -6,6 +6,7 @@
 #include "titan/catalog_service.hpp"
 #include "titan/ple_service.hpp"
 #include "titan/qwen4_hc_init_service.hpp"
+#include "titan/qwen4_hc_prenorm_service.hpp"
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
 #include "titan/decoder_service.hpp"
@@ -168,6 +169,7 @@ int dispatch(int argc, char** argv) {
         return titan::decoder::v1::once(out,argv[2],argv[4],argv[6]);
     }
     if (operation=="--qwen4-hc-init") return titan::qwen4::hc::v1::once(out,argc,argv);
+    if (operation=="--qwen4-hc-attn-prenorm") return titan::qwen4::hc::v1::prenorm_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-step") return titan::ple::v1::step_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-conv") return titan::ple::v1::conv_once(stdin,out,argc,argv);
     if (operation=="--qwen4-ple-gate") return titan::ple::v1::gate_once(stdin,out,argc,argv);

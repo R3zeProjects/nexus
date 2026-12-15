@@ -157,6 +157,7 @@ def negative(source, build, work, env):
         "ple_residual",
         "ple_step",
         "qwen4_hc_init",
+        "qwen4_hc_prenorm",
         "weights",
         "numeric",
         "q8",
