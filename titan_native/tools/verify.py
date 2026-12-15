@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S24 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S25 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -66,6 +66,7 @@ PUBLIC += [
     for item in ("behavior", "rejection", "active")
 ]
 PUBLIC += [("qcpu", item) for item in ("id", "raw", "reject", "isolate")]
+PUBLIC += [("qcpu_text", item) for item in ("behavior", "stopping", "rejects")]
 PUBLIC += [("dense", item) for item in ("plan", "scan", "rejection", "isolation")]
 PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
@@ -471,7 +472,7 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "QWEN2_RAW_IDS_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
+        "scope": "QWEN2_IDS_AND_LITERAL_TEXT_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
@@ -519,7 +520,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S24 QWEN2_RAW_IDS_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
+        "S25 QWEN2_IDS_AND_LITERAL_TEXT_CPU_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 
