@@ -286,6 +286,35 @@ def _cmd_native_chat(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_joined(args: argparse.Namespace) -> int:
+    from .joined_engine import JoinedEngine
+
+    selection = JoinedEngine(lock=Path(args.lock).expanduser(), lock_sha256=args.lock_sha256)
+    with selection.open(
+        model=Path(args.model).expanduser().absolute(),
+        profile=args.profile,
+        startup_timeout_ms=args.startup_timeout_ms,
+        transport_timeout_ms=args.transport_timeout_ms,
+    ) as session:
+        answer = session.generate(args.prompt, max_tokens=args.max_tokens, timeout_ms=args.timeout_ms)
+        result = {
+            "output": answer.output,
+            "token_ids": answer.token_ids,
+            "finish_reason": answer.finish_reason,
+            "profile": session.ready.profile,
+            "protocol": session.ready.protocol,
+            "titan_commit": selection.titan_commit,
+            "engine_commit": selection.engine_commit,
+            "worker": str(selection.worker),
+            "worker_sha256": session.worker_sha256,
+        }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(answer.output)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nexus",
@@ -356,6 +385,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_nchat.add_argument("--max-tokens", type=int, default=256, help="Maximum tokens to generate")
 
+    p_join = sub.add_parser("joined", help="Opt in to a pinned standalone CPU worker from a Titan engine kit")
+    p_join.add_argument("--lock", required=True, help="Local join-lock.json from the kit")
+    p_join.add_argument("--lock-sha256", required=True, help="Trusted SHA-256 of that lock")
+    p_join.add_argument("--model", required=True, help="Path to a local GGUF model")
+    p_join.add_argument("prompt", help="Prompt text")
+    p_join.add_argument("--profile", default="direct", choices=("direct", "staged"))
+    p_join.add_argument("--max-tokens", type=int, default=32)
+    p_join.add_argument("--timeout-ms", type=int, default=120000, help="Worker generation deadline")
+    p_join.add_argument("--startup-timeout-ms", type=int, default=120000, help="Time to start and verify")
+    p_join.add_argument("--transport-timeout-ms", type=int, default=30000, help="Extra IPC timeout")
+    p_join.add_argument("--json", action="store_true", help="Include token IDs and verified worker metadata")
+
     sub.add_parser("chat", add_help=False, help="Memory-augmented chat via nexus-simple CLI")
     sub.add_parser("ask", add_help=False, help="Memory-augmented single-turn ask via nexus-simple CLI")
     sub.add_parser("memory", add_help=False, help="Forward all arguments to nexus-simple CLI")
@@ -404,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_image(args)
         if args.command == "native":
             return _cmd_native_chat(args)
+        if args.command == "joined":
+            return _cmd_joined(args)
     except (OSError, RuntimeError, ValueError, ImportError) as exc:
         print(f"nexus {args.command}: {exc}", file=sys.stderr)
         return 1
