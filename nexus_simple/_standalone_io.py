@@ -94,7 +94,7 @@ class Pipes:
         except OSError:
             raise TitanProcessError("worker_write") from None
 
-    def receive(self, deadline: int) -> bytes:
+    def receive(self, deadline: int, *, limit: int = MAX_LINE) -> bytes:
         pending = self._pending
         start = 0
         try:
@@ -105,11 +105,11 @@ class Pipes:
                     frame = bytes(pending[: end + 1])
                     del pending[: end + 1]
                     return frame
-                if len(pending) > MAX_LINE:
+                if len(pending) > limit:
                     raise TitanProtocolError("frame_too_large")
                 _wait(self._source, select.POLLIN, deadline)
                 try:
-                    data = os.read(self._source, min(65536, MAX_LINE + 1 - len(pending)))
+                    data = os.read(self._source, min(65536, limit + 1 - len(pending)))
                 except BlockingIOError:
                     continue
                 if not data:
@@ -118,6 +118,21 @@ class Pipes:
                 pending.extend(data)
         except OSError:
             raise TitanProcessError("worker_read") from None
+
+    def expect_eof(self, deadline: int) -> None:
+        """A one-shot worker must close stdout after its single frame."""
+        if self._pending:
+            raise TitanProtocolError("unsolicited_output")
+        while True:
+            _wait(self._source, select.POLLIN, deadline)
+            try:
+                if os.read(self._source, 1):
+                    raise TitanProtocolError("unsolicited_output")
+                return
+            except BlockingIOError:
+                continue
+            except OSError:
+                raise TitanProcessError("worker_read") from None
 
     def boundary(self) -> None:
         if self._pending:
