@@ -47,6 +47,9 @@ CONTROL = {
     "docs/TITAN-A-STUDIO-WHEEL-GATE.ru.md",
     "scripts/verify_titan_studio_wheel.py",
     "tests/test_titan_studio_wheel_gate.py",
+    "docs/TITAN-A-PERF-ACCEPT-10.ru.md",
+    "scripts/verify_titan_perf_acceptance.py",
+    "tests/test_titan_perf_acceptance.py",
 }
 VERSIONS = {"pyproject.toml": b"version", "nexus_simple/__init__.py": b"__version__"}
 PACKAGES = {"nexus_simple", "nexus_f04", "nexus_f05", "nexus_image", "nexus_studio"}
