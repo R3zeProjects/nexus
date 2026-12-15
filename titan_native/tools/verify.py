@@ -1,4 +1,4 @@
-"""Reproduce the native gates through S21 in isolation. No old checkout is required."""
+"""Reproduce the native gates through S22 in isolation. No old checkout is required."""
 
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ PUBLIC += [
     for kind in ("q4", "q41", "q5", "q51", "q4k", "q6k", "q5k", "q3k", "q2k")
     for item in ("behavior", "rejection", "active")
 ]
+PUBLIC += [("qwen2", item) for item in ("behavior", "rejection", "isolation")]
 PUBLIC += [("quant", item) for item in ("behavior", "rejection", "active")]
 
 
@@ -140,6 +141,9 @@ def negative(source, build, work, env):
         "text",
         "tokenizer",
         "tokenizer_index",
+        "qwen2_lex",
+        "qwen2_index",
+        "qwen2_bpe",
         "completion",
         "prepared",
         "session_frame",
@@ -230,7 +234,13 @@ def minimal(source, out, jobs, env):
     origin.mkdir()
     for folder in ("include", "src", "app"):
         shutil.copytree(source / folder, origin / folder)
-    for name in ("CMakeLists.txt", "modules.cmake", "LICENSE", "COMMERCIAL-LICENSE.md"):
+    for name in (
+        "CMakeLists.txt",
+        "modules.cmake",
+        "LICENSE",
+        "COMMERCIAL-LICENSE.md",
+        "UNICODE-LICENSE.txt",
+    ):
         shutil.copyfile(source / name, origin / name)
     forbidden = (".py", ".o", ".a", ".so", ".obj", ".lib", ".dll", ".exe")
     require(
@@ -264,12 +274,13 @@ def minimal(source, out, jobs, env):
         "bin/nexus-titan",
         "share/licenses/nexus-titan/LICENSE",
         "share/licenses/nexus-titan/COMMERCIAL-LICENSE.md",
+        "share/licenses/nexus-titan/UNICODE-LICENSE.txt",
     }
     require(
         {x.relative_to(prefix).as_posix() for x in prefix.rglob("*") if x.is_file()} == expected,
         "unexpected install inventory",
     )
-    for license_name in ("LICENSE", "COMMERCIAL-LICENSE.md"):
+    for license_name in ("LICENSE", "COMMERCIAL-LICENSE.md", "UNICODE-LICENSE.txt"):
         require(
             digest(prefix / "share/licenses/nexus-titan" / license_name) == digest(source / license_name),
             "license missing or altered",
@@ -384,6 +395,7 @@ def installed(moved, out):
         "decoy_path_cases": len(PUBLIC),
         "decoys_launched": 0,
         "missing_image_rejected": True,
+        "qwen2": "SYNTHETIC_BPE_ONLY",
         "model_inference": "SYNTHETIC_DENSE_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_NAMED_CHAT",
     }
 
@@ -427,7 +439,7 @@ def main():
     )
     require("Ran 6 tests" in (out / "audit.log").read_text(), "control tests absent")
     result = {
-        "scope": "INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
+        "scope": "QWEN2_BPE_ONLY_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES",
         "origin_sha256": ORIGIN,
         "inference": "SYNTHETIC_DENSE_CPU_ANSWERS",
         "q4_1": "MATRICES_ONLY_FLOAT_ACTIVATIONS",
@@ -475,7 +487,7 @@ def main():
     tree(evidence_root)
     (out / "report.json").write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="ascii")
     print(
-        "S21 INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
+        "S22 QWEN2_BPE_ONLY_AND_INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES: synthetic fixture. All requested local gates passed."
     )
 
 

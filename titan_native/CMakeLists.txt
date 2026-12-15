@@ -70,7 +70,8 @@ add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp src/pref
 target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
-add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp)
+add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp
+            src/qwen2_lex.cpp src/qwen2_index.cpp src/qwen2_bpe.cpp)
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
@@ -87,7 +88,7 @@ target_link_libraries(titan_resident PUBLIC next_wire next_session next_admissio
 next_target(titan_resident)
 
 add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp
-            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp)
+            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
@@ -96,7 +97,7 @@ target_link_libraries(nexus-titan PRIVATE titan_control titan_resident)
 next_target(nexus-titan)
 if(NOT TITAN_SANITIZE)
     install(TARGETS nexus-titan RUNTIME DESTINATION bin)
-    install(FILES LICENSE COMMERCIAL-LICENSE.md DESTINATION share/licenses/nexus-titan)
+    install(FILES LICENSE COMMERCIAL-LICENSE.md UNICODE-LICENSE.txt DESTINATION share/licenses/nexus-titan)
 endif()
 
 if(BUILD_TESTING)
@@ -174,6 +175,23 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/decoder/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S3.process.${part} PROPERTIES LABELS S3 TIMEOUT 90)
+    endforeach()
+    foreach(unit IN ITEMS lex index bpe)
+        add_executable(test_qwen2_${unit} tests/qwen2/${unit}.cpp)
+        target_link_libraries(test_qwen2_${unit} PRIVATE titan_tokenizer Threads::Threads)
+        next_target(test_qwen2_${unit})
+    endforeach()
+    foreach(id RANGE 1 6)
+        add_test(NAME S22.A0${id} COMMAND test_qwen2_lex ${id})
+        add_test(NAME S22.B0${id} COMMAND test_qwen2_index ${id})
+        add_test(NAME S22.C0${id} COMMAND test_qwen2_bpe ${id})
+        set_tests_properties(S22.A0${id} S22.B0${id} S22.C0${id} PROPERTIES LABELS S22 TIMEOUT 90)
+    endforeach()
+    foreach(part IN ITEMS behavior rejection isolation)
+        add_test(NAME S22.process.${part}
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen2/process.py"
+                    "$<TARGET_FILE:nexus-titan>" "${part}")
+        set_tests_properties(S22.process.${part} PROPERTIES LABELS S22 TIMEOUT 90)
     endforeach()
     add_executable(test_tokenizer tests/tokenizer/unit.cpp)
     target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)

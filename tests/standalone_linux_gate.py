@@ -643,3 +643,15 @@ def test_q2k_two_trailing_halves(installed, tmp_path, at, truncate):
     with TitanSession(worker=worker, sha256=pin, model=path) as client:
         assert client.generate("X", max_tokens=1).generator_calls == 1
     assert client.pid is None
+
+
+@pytest.mark.parametrize("scope", ["behavior", "rejection", "isolation"])
+def test_qwen2_installed_tokenizer_only(installed, scope):
+    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qwen2/process.py"
+    test = subprocess.run(
+        [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
+        timeout=90,
+        capture_output=True,
+        check=True,
+    )
+    assert not test.stderr and test.stdout == f"S22 {scope} PASS\n".encode()

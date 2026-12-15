@@ -1,4 +1,5 @@
 #include "titan/control.hpp"
+#include "titan/qwen2_service.hpp"
 #include "titan/catalog_service.hpp"
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
@@ -37,7 +38,7 @@ int dispatch(int argc, char** argv) {
     if (argc < 2) return invalid(out);
     const View operation{argv[1]};
     if (argc == 2 && operation == "--version") {
-        api::wire::publish(out, "nexus-titan S21-dev");
+        api::wire::publish(out, "nexus-titan S22-dev");
         return 0;
     }
     if (argc == 2 && operation == "--capabilities") {
@@ -121,6 +122,20 @@ int dispatch(int argc, char** argv) {
             else if (mode!="direct") return invalid(out);
         } else if (argc!=3) return invalid(out);
         return titan::service::v1::serve(*std::cin.rdbuf(),out,argv[2],profile);
+    }
+    if (operation=="--qwen2-encode" || operation=="--qwen2-render") {
+        namespace q=titan::qwen2::v1;
+        q::Mode mode;
+        mode.render=operation=="--qwen2-render";
+        if (mode.render && argc==4 && View{argv[3]}=="--show-special") {
+            mode.show=true;
+        } else if (!mode.render && argc==5 && View{argv[3]}=="--special") {
+            const View policy{argv[4]};
+            if (policy=="all") mode.special=q::Special::all;
+            else if (policy=="literal") mode.special=q::Special::literal;
+            else if (policy!="user") return invalid(out);
+        } else if (argc!=3) return invalid(out);
+        return q::once(stdin,out,argv[2],mode);
     }
     if (operation == "--complete") {
         if (argc!=5 || View{argv[3]}!="--steps") return invalid(out);

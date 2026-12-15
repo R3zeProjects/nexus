@@ -1,6 +1,17 @@
-# Nexus AI · Titan (`0.8.33`)
+# Nexus AI · Titan (`0.8.34`)
 
-> **Working branch, not a full release.** S21 adds Q2_K matrix weights
+> **Working branch, not a full release.** S22 adds **QWEN2_BPE_ONLY**
+> to the independent Linux x86-64 worker. Use `--qwen2-encode FILE` or
+> `--qwen2-render FILE` with stdin, not the generation commands.
+> Explicit GGUF qwen2/gpt2/pre=qwen2 profile. No implicit NFC, BOS/EOS
+> insertion, weight reads or fallback. This is not Qwen inference.
+> The existing CPU generator still needs the dense llama/SPM profile.
+> Rollback: use S21 and its supported commands. No shared state.
+> [S22 contract](titan_native/docs/S22-contract.ru.md) · [Examples](titan_native/README.md).
+>
+> **Earlier checkpoints (limitations below refer to those versions):**
+>
+> S21 adds Q2_K matrix weights
 > to the independent Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_Q2_K_MATRICES**:
 > dense llama/SPM, K-block rows divisible by 256, float activations/KV.
 > Tested on six 768-wide FFN down projections of TinyStories 15M: Q2_K
@@ -10,8 +21,6 @@
 > This does not certify general presets, model quality, GPU, or a speedup.
 > No hidden fallback. For rollback use S20 with supported weights.
 > [S21 contract](titan_native/docs/S21-contract.ru.md) · [Client checks](docs/TITAN-STANDALONE-CLIENT.ru.md).
->
-> **Earlier checkpoints (limitations below refer to those versions):**
 >
 > S20 adds Q3_K matrix weights
 > to the independent Linux x86-64 CPU decoder. **INSTALLED_CPU_Q4_0_Q4_1_Q5_0_Q5_1_Q8_0_Q4_K_Q6_K_Q5_K_Q3_K_MATRICES**:
@@ -245,7 +254,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/Titan-0.8.33-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/Titan-0.8.34-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)

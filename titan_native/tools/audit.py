@@ -1,4 +1,4 @@
-"""S0–S21 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S22 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -216,6 +216,19 @@ def tree(root):
         "src/catalog_layout.cpp",
         "app/catalog_service.cpp",
         "tests/catalog/unit.cpp",
+        "include/titan/qwen2.hpp",
+        "include/titan/qwen2_service.hpp",
+        "app/qwen2_service.cpp",
+        "src/qwen2_lex.cpp",
+        "src/qwen2_index.cpp",
+        "src/qwen2_bpe.cpp",
+        "src/qwen2_detail.hpp",
+        "src/qwen2_categories.hpp",
+        "src/qwen2_index.hpp",
+        "tests/qwen2/fixture.hpp",
+        "tests/qwen2/lex.cpp",
+        "tests/qwen2/index.cpp",
+        "tests/qwen2/bpe.cpp",
         "include/titan/weights.hpp",
         "include/titan/weights_service.hpp",
         "app/weights_service.cpp",
@@ -356,6 +369,7 @@ def compile_evidence(root, build, tests, authorized=None):
             "modules.cmake",
             "LICENSE",
             "COMMERCIAL-LICENSE.md",
+            "UNICODE-LICENSE.txt",
         }
         present = {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()}
         require(
@@ -483,6 +497,9 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
                 "q3k_matrix",
                 "q2k_matrix",
                 "q6k_matrix",
+                "qwen2_lex",
+                "qwen2_index",
+                "qwen2_bpe",
                 "quant_block",
                 "quant_matrix",
                 "quant_decoder",
@@ -591,6 +608,11 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::live::v1::Channel::marker(",
         "nexus::next::v1::guard::Gate::poll(",
         "nexus::next::v1::timeout_ms(",
+        "titan::qwen2::v1::once(",
+        "titan::qwen2::v1::load(",
+        "titan::qwen2::v1::boundaries(",
+        "titan::qwen2::v1::Vocabulary::encode(",
+        "titan::qwen2::v1::Vocabulary::render[abi:cxx11](",
         "titan::tokenizer::v1::load(",
         "titan::tokenizer::v1::Vocabulary::encode(",
         "titan::tokenizer::v1::Vocabulary::prompt(",
@@ -647,6 +669,8 @@ def executions(root, xml):
         names |= {f"{stage}.{group}0{n}" for group in ("A", "B") for n in range(1, 7)}
         names |= {f"{stage}.C0{n}" for n in range(1, 5)}
         names |= {stage + ".process." + name for name in ("behavior", "rejection", "active")}
+    names |= {f"S22.{group}0{n}" for group in ("A", "B", "C") for n in range(1, 7)}
+    names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}
     suite = ET.parse(xml).getroot()
     cases = suite.findall("testcase")
     require(
