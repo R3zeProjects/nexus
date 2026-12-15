@@ -12,7 +12,9 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 import json
 import math
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 from typing import Any, Sequence
 
@@ -281,6 +283,118 @@ def _resolve_edit_mask(
     return _resolve_edit_mask(h, w, bbox=(0.25, 0.25, 0.75, 0.75))
 
 
+def _detail_rgb(source):
+    """Decode aligned inputs to finite RGB with an explicit range for each dtype."""
+    if isinstance(source, (str, Path)):
+        try:
+            return load_rgb_image(Path(source).expanduser())
+        except _PILImage.DecompressionBombError as exc:
+            raise ValueError(f"image is too large: {exc}") from exc
+    if isinstance(source, TensorCanvas):
+        source = source._arr
+    if isinstance(source, _PILImage.Image):
+        source = _np.asarray(source.convert("RGB"))
+    raw = _np.asarray(source)
+    if raw.ndim != 3 or not raw.size or raw.shape[2] not in (3, 4):
+        raise ValueError("expected a nonempty H×W×3 (RGB) or H×W×4 (RGBA) image")
+    kind = raw.dtype.kind
+    if kind not in "uif":
+        raise ValueError("expected an RGB integer or floating point array")
+    upper = 1 if kind == "f" else 255
+    rgb = raw[..., :3]
+    if not _np.isfinite(rgb).all() or rgb.min() < 0 or rgb.max() > upper:
+        raise ValueError(f"RGB samples must be finite and in [0,{upper}]")
+    return rgb.astype(_np.float32) / upper
+
+
+def _detail_alpha(source, size):
+    """In this opt-in mode byte value 1 always means 1/255, never 100%."""
+    if isinstance(source, (str, Path)):
+        try:
+            with _PILImage.open(Path(source).expanduser()) as image:
+                return _detail_alpha(image, size)
+        except _PILImage.DecompressionBombError as exc:
+            raise ValueError(f"mask is too large: {exc}") from exc
+    if isinstance(source, _PILImage.Image):
+        source = _np.asarray(source.convert("L"))
+    raw = _np.asarray(source)
+    kind = raw.dtype.kind
+    if kind in "ui":
+        if not raw.size or raw.min() < 0 or raw.max() > 255:
+            raise ValueError("integer mask samples must be in [0,255]")
+        raw = raw.astype(_np.float32) / 255.0
+    elif kind not in "bf" or (raw.size and (raw.min() < 0 or raw.max() > 1)):
+        raise ValueError("float mask samples must be in [0,1]")
+    return mask_plane(raw, size)
+
+
+def _write_detail_png(rgb, output_path, inputs, overwrite: bool) -> str:
+    out = Path(output_path).expanduser()
+    if out.suffix.casefold() != ".png":
+        raise ValueError("use a lossless .png output")
+    input_files = tuple(Path(p).expanduser() for p in inputs if isinstance(p, (str, Path)))
+
+    def check_destination() -> None:
+        if out.is_symlink():
+            raise ValueError("output must not be a symlink or an input file")
+        if out.exists():
+            if not out.is_file() or any(out.samefile(path) for path in input_files):
+                raise ValueError("output must be a regular file, not an input file")
+            if not overwrite:
+                raise FileExistsError(f"{out} exists; choose a different output or explicitly overwrite")
+
+    check_destination()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent, prefix=".nexus-detail-") as directory:
+        staged = Path(directory) / "detail.png"
+        _save_rgb_png(rgb, staged)
+        if overwrite:
+            check_destination()
+            os.replace(staged, out)
+        else:
+            # Atomically create the output without replacing a concurrent writer's file.
+            os.link(staged, out)
+    return str(out)
+
+
+def _replace_detail(source, replacement, mask, bbox, output_path, overwrite: bool):
+    """Composite an aligned replacement without inference, grading or a second feather."""
+    if (mask is None) == (bbox is None):
+        raise ValueError("choose exactly one mask or bbox for local replacement")
+    base = _detail_rgb(source)
+    h, w = base.shape[:2]
+    alpha = _detail_alpha(mask, (w, h)) if mask is not None else box_alpha(h, w, bbox)
+    active = alpha > 0
+    count = int(_np.count_nonzero(active))
+    if not count:
+        raise ValueError("empty edit mask")
+    out = composite(base, _detail_rgb(replacement), alpha)
+
+    # Count actual differences in the same precision as _save_rgb_png, not support area.
+    before = (base[active] * 255.0 + 0.5).astype(_np.uint8)
+    after = (out[active] * 255.0 + 0.5).astype(_np.uint8)
+    changed = int(_np.count_nonzero(_np.any(before != after, axis=1)))
+    if not changed:
+        raise ValueError("replacement did not change any selected RGB pixel")
+    saved = (
+        _write_detail_png(out, output_path, (source, replacement, mask), overwrite)
+        if output_path is not None else ""
+    )
+    return {
+        "kind": "edit_region",
+        "width": w,
+        "height": h,
+        "edited_pixels": count,
+        "changed_pixels": changed,
+        "locked_pixels": h * w - count,
+        "locked_preservation_ratio": round((h * w - count) / (h * w), 4),
+        "style": None,
+        "micro_experts": [],
+        "image_path": saved,
+        "rgb": out if output_path is None else None,
+    }
+
+
 def edit_image_region(
     base_image: str | Path | TensorCanvas | Any,
     *,
@@ -295,8 +409,19 @@ def edit_image_region(
     memory: Any | None = None,
     expert_registry: MicroExpertRegistry | None = None,
     seed: int = 42,
+    replacement: Any | None = None,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Modify ONLY the masked/specified region of an existing image without re-rendering untouched pixels."""
+    """Edit a selected region, or composite an aligned replacement without inference."""
+    if replacement is not None:
+        if (
+            prompt or region or patch_layers or patch_prefabs or style
+            or memory is not None or expert_registry is not None
+        ):
+            raise ValueError("an aligned replacement cannot be combined with generated edits")
+        return _replace_detail(base_image, replacement, mask, bbox, output_path, overwrite)
+    if overwrite:
+        raise ValueError("overwrite applies only to explicit replacement")
     base_rgb = load_rgb_image(base_image)
     h, w = base_rgb.shape[:2]
     pseudo_depth, normals, det_regions = estimate_pseudo_depth_and_regions(base_rgb)
