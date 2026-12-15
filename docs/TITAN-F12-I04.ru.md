@@ -35,3 +35,25 @@ RGB сохраняется в исходной геометрии. Файлы ч
 перезаписи. При ошибке исходные файлы и прежний выход сохраняются.
 
 Тест API: `python -m pytest -q tests_image/test_titan_f12_detail.py`.
+
+## Командная строка
+
+```console
+nexus replace before.png after.png --mask mask.png -o detail.png --json
+nexus replace before.png after.png --region 0.1,0.2,0.6,0.7 -o region.png
+```
+
+Команда `nexus replace --help` доступна даже без необязательных
+зависимостей. Для замены нужны NumPy и Pillow; в минимальном окружении
+их можно добавить через `python -m pip install "numpy>=1.24" "Pillow>=10.0"`.
+Штатная `nexus edit` для правки по текстовому запросу не меняется.
+
+Должен быть ровно один способ выделения: `--mask` или `--region`.
+Координаты области нормализованы 0…1, оси идут слева направо и сверху
+вниз. Если не передать `--out`, выход `nexus_replaced.png`.
+`--overwrite` разрешает заменить прежний результат, но никогда вход.
+Код 2 означает ошибку аргументов, код 1 — правка или сохранение не
+удались. При успехе с `--json` выводятся в том числе `image_path`,
+`changed_pixels`, `edited_pixels` и `locked_pixels`.
+
+Тест CLI: `python -m pytest -q tests/test_titan_detail_cli.py tests/test_nexus_cli.py`.
