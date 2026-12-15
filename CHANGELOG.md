@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.43] - engine-a candidate (unreleased)
+
+- Add one-position PLE gating and grouped RMSNorm before convolution.
+  Use `--qwen4-ple-gate` with `--hidden-f32le` and exactly 32,768 bytes on stdin.
+  Synthetic checks use scalar 0.7.4 operations, not a full model benchmark.
+- Keep existing wire protocols and the independent worker build identifier.
+  Verify the worker SHA-256 and install this wheel separately from Titan.
+
 ## [0.8.42] - engine candidate (unreleased)
 
 - Opt-in `Qwen2CPU` and S25 text CLI for the supported dense CPU profile.

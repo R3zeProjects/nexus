@@ -1,4 +1,4 @@
-# Nexus AI · engine (`0.8.42`)
+# Nexus AI · engine (`0.8.43`)
 
 > **Engine candidate, not a release.** `nexus --version` reports the Python
 > package version. Use a separate environment from Titan: both distributions
@@ -11,7 +11,9 @@
 > Qwen4Exp supports [PLE row indexing](titan_native/docs/Qwen4Exp-ple-index.ru.md)
 > and [selected Q5_1 reads](titan_native/docs/Qwen4Exp-ple-read.ru.md), plus
 > [raw Q5_K projections](titan_native/docs/Qwen4Exp-ple-project.ru.md)
-> with an explicit choice of arithmetic. This is not Qwen4Exp inference.
+> with an explicit choice of arithmetic. The new
+> [gate and grouped RMSNorm](titan_native/docs/Qwen4Exp-ple-gate.ru.md)
+> require the hidden state of one position. This is not Qwen4Exp inference.
 > No speed or model quality claim.
 >
 > **Earlier checkpoints (limitations below refer to those versions):**
@@ -284,7 +286,7 @@
 
 **Run 35B MoE LLMs in `<5 GB RAM`, 6B Diffusion in `<5 GB VRAM`, and an entire local multimodal studio on Linux & Windows consumer hardware — zero cloud keys, zero Docker, automatic CPU ISA selection (`AVX-512` / `AVX2` / `AVX` / `SSE4.2`).**
 
-[![Version](https://img.shields.io/badge/engine-0.8.42-blue.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/engine-0.8.43-blue.svg)](pyproject.toml)
 [![OS](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-2ea44f.svg)](docs/USAGE-GUIDE.md)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-PolyForm--NC%20%7C%20Commercial-orange.svg)](COMMERCIAL-LICENSE.md)
