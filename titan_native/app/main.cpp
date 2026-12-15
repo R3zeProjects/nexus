@@ -3,6 +3,7 @@
 #include "titan/dense_service.hpp"
 #include "titan/qcpu_service.hpp"
 #include "titan/catalog_service.hpp"
+#include "titan/ple_service.hpp"
 #include "titan/weights.hpp"
 #include "titan/weights_service.hpp"
 #include "titan/decoder_service.hpp"
@@ -149,6 +150,12 @@ int dispatch(int argc, char** argv) {
         if (argc!=7 || View{argv[3]}!="--ids" || View{argv[5]}!="--steps") return invalid(out);
         return titan::decoder::v1::once(out,argv[2],argv[4],argv[6]);
     }
+    if (operation=="--qwen4-ple-step") return titan::ple::v1::step_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-conv") return titan::ple::v1::conv_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-gate") return titan::ple::v1::gate_once(stdin,out,argc,argv);
+    if (operation=="--qwen4-ple-project") return titan::ple::v1::project_once(out,argc,argv);
+    if (operation=="--qwen4-ple-read") return titan::ple::v1::read_once(out,argc,argv);
+    if (operation=="--qwen4-ple-index") return titan::ple::v1::once(out,argc,argv);
     if (operation == "--scan-weights") {
         namespace weights = titan::weights::v1;
         if (argc == 3) return weights::once(out,argv[2],weights::default_bytes);

@@ -29,6 +29,25 @@ from audit import (
 
 FLAGS = ["-G", "Unix Makefiles"]
 PUBLIC = [("control", item) for item in ("arguments", "frames", "capacity", "live", "pipe")]
+PUBLIC += [
+    ("ple", item)
+    for item in (
+        "behavior",
+        "header",
+        "reject",
+        "read",
+        "errors",
+        "project",
+        "limits",
+        "arithmetic",
+        "gate",
+        "gate_errors",
+        "conv",
+        "conv_errors",
+        "step",
+        "step_errors",
+    )
+]
 PUBLIC += [("catalog", item) for item in ("cli", "live", "requests", "closed")]
 PUBLIC += [("weights", item) for item in ("content", "arguments", "errors", "pipe")]
 PUBLIC += [("decoder", item) for item in ("content", "arguments", "errors", "pipe")]
@@ -126,6 +145,13 @@ def negative(source, build, work, env):
     for stem in (
         "wire",
         "catalog",
+        "ple",
+        "ple_read",
+        "ple_project",
+        "ple_gate",
+        "ple_conv",
+        "ple_residual",
+        "ple_step",
         "weights",
         "numeric",
         "q8",
