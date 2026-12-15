@@ -122,3 +122,40 @@ class IndexTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             stable.search(None)
         self.assertEqual(BM25Index(self.analyzer).search("nothing"), [])
+
+    def test_b07_delete_whole_source_and_fill_top_k(self):
+        index = BM25Index(self.analyzer)
+        legacy = EvidenceIndex()
+        for idx in (index, legacy):
+            idx.add("t3", "Signal green green.\nSignal green.")
+            idx.add("t2", "Signal amber.")
+            idx.add("t1", "Signal amber.")
+            self.assertEqual(idx.delete_sources(["t3", "t3", "missing"]), 1)
+            self.assertEqual(idx.delete_sources(["t3"]), 0)
+        self.assertEqual([h.source for h in index.docs], ["t2", "t1"])
+        self.assertEqual(index.search("green"), [])
+        self.assertEqual([h.source for h in index.search("signal", 1)], ["t2"])
+        self.assertEqual(
+            list(map(astuple, index.search("signal"))), list(map(astuple, legacy.search("signal")))
+        )
+        with self.assertRaises(ValueError):
+            index.add("t3", "premature reuse")
+        index.add("new", "Signal blue.")
+        self.assertEqual([h.source for h in index.search("signal", 100)], ["t2", "t1", "new"])
+
+    def test_b08_delete_is_all_or_nothing(self):
+        index = BM25Index(self.analyzer)
+        index.add("old", "Photon amber.")
+        original = index.search("photon")
+
+        def broken():
+            yield "old"
+            raise OSError("read failed")
+
+        for bad in ("old", ["old", None], ["old", ""], broken()):
+            with self.assertRaises((ValueError, TypeError, OSError)):
+                index.delete_sources(bad)
+            self.assertEqual(index.search("photon"), original)
+        self.assertEqual(index.delete_sources(iter(["old"])), 1)
+        self.assertEqual(index.search("photon"), [])
+        self.assertEqual(index.docs, ())

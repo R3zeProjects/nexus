@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from array import array
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from heapq import nsmallest
 from threading import Lock
@@ -46,6 +47,7 @@ class BM25Index:
         self._lock = Lock()
         self._sources: dict[str, tuple[range, int]] = {}
         self._docs: list[BM25Hit] = []
+        self._deleted: set[str] = set()
         self._used = self._total = 0
         # Keep room for expansion during Unicode normalisation.
         narrow = max(max_bytes * 32, max_sentences) < 2**32 and array("I").itemsize == 4
@@ -68,7 +70,7 @@ class BM25Index:
     def docs(self) -> tuple[BM25Hit, ...]:
         """Immutable snapshot in insertion order, for the host's forget operation."""
         with self._lock:
-            return tuple(self._docs)
+            return tuple(hit for hit in self._docs if hit.source not in self._deleted)
 
     def add(self, source: str, text: str) -> int:
         """Index all sentences atomically, retaining exact source offsets."""
@@ -147,6 +149,24 @@ class BM25Index:
             idf = math.log(1 + (n - df + 0.5) / (df + 0.5))
             pairs = iter(posting)
             for i, tf in zip(pairs, pairs):
+                if self._deleted and self._docs[i].source in self._deleted:
+                    continue
                 norm = 1.2 * (0.25 + 0.75 * self._lengths[i] / avg)
                 scores[i] = scores.get(i, 0.0) + idf * tf * 2.2 / (tf + norm)
         return nsmallest(top_k, scores.items(), key=lambda pair: (-pair[1], pair[0]))
+
+    def delete_sources(self, sources: Iterable[str]) -> int:
+        """Hide whole sources. Keep their IDs, budget and corpus statistics until compact()."""
+        if isinstance(sources, (str, bytes, bytearray)):
+            raise TypeError("expected an iterable of source IDs")
+        selected = set()
+        for source in sources:
+            _text(source)
+            if not source:
+                raise ValueError("empty source ID")
+            selected.add(source)
+        with self._lock:
+            selected.intersection_update(self._sources)
+            selected.difference_update(self._deleted)
+            self._deleted = self._deleted | selected
+            return len(selected)
