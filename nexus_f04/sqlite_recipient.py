@@ -17,7 +17,27 @@ from .bounds import DEFAULT, _check
 from .delivery import Delivery, DeliveryAck, DeliveryMismatch, _connect_existing, _new_sqlite_file
 from .transfer import Outcome
 
-__all__ = ["SQLiteRecipient"]
+__all__ = ["SQLiteRecipient", "RevocationAck"]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RevocationAck:
+    """Recipient confirmation of logical deletion. Never claims physical disk erasure."""
+
+    delivery_id: str
+    recipient: str
+    revocation_id: str
+    logical_removed: bool
+    physical_erasure_proven: bool = False
+
+    def __post_init__(self):
+        _label("delivery_id", self.delivery_id, 128)
+        _label("recipient", self.recipient, 128)
+        _label("revocation_id", self.revocation_id, 128)
+        if type(self.logical_removed) is not bool:
+            raise TypeError("expected bool logical_removed")
+        if self.physical_erasure_proven is not False:
+            raise ValueError("logical SQLite deletion never proves physical erasure")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -57,6 +77,10 @@ class SQLiteRecipient:
                 "CREATE TABLE received (delivery_id TEXT PRIMARY KEY NOT NULL, "
                 "fingerprint TEXT NOT NULL, ordinal INTEGER NOT NULL, position INTEGER NOT NULL, "
                 "body BLOB NOT NULL, receipt TEXT NOT NULL UNIQUE, seal TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE revocations (delivery_id TEXT PRIMARY KEY NOT NULL, "
+                "revocation_id TEXT NOT NULL, seal TEXT NOT NULL)"
             )
         return cls.open(sink.path, sink.recipient, inbox_id=sink.inbox_id)
 
@@ -107,6 +131,15 @@ class SQLiteRecipient:
         outcome = Outcome(Link(fingerprint, ordinal), body.decode("utf-8"), "written", receipt)
         return DeliveryAck(delivery_id, self.recipient, outcome)
 
+    def _revocation_seal(self, delivery_id: str, revocation_id: str) -> str:
+        return guard("f04-sqlite-revoke-v1", self.inbox_id, self.recipient, delivery_id, revocation_id)
+
+    def _has_revocations_table(self, db) -> bool:
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='revocations'"
+        ).fetchone()
+        return row is not None
+
     def receive(self, delivery: Delivery) -> DeliveryAck:
         """Persist the exact item once per inbox/key, then return the read-back receipt."""
         expected = self._expected(delivery)
@@ -114,6 +147,12 @@ class SQLiteRecipient:
         with _connect_existing(self.path, write=True) as db, db:
             db.execute("BEGIN IMMEDIATE")
             self._binding(db)
+            if self._has_revocations_table(db):
+                rev = db.execute(
+                    "SELECT revocation_id FROM revocations WHERE delivery_id=?", (key,)
+                ).fetchone()
+                if rev is not None:
+                    raise PermissionError("delivery revoked at recipient")
             previous = self._observed(db, key, expected)
             if previous is None:
                 receipt = token_hex(16)
@@ -133,3 +172,54 @@ class SQLiteRecipient:
         if result is None or result.outcome.receipt_id != receipt:
             raise DeliveryMismatch("recipient receipt unavailable after commit; delivery is uncertain")
         return result
+
+    def revoke(self, delivery_id: str, *, revocation_id: str) -> RevocationAck:
+        """Logically delete one received delivery and block future replays of its key.
+
+        Does NOT prove physical erasure of disk blocks, SQLite freelist pages, or backups.
+        """
+        _label("delivery_id", delivery_id, 128)
+        _label("revocation_id", revocation_id, 128)
+        seal = self._revocation_seal(delivery_id, revocation_id)
+        removed = False
+        with _connect_existing(self.path, write=True) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._binding(db)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS revocations (delivery_id TEXT PRIMARY KEY NOT NULL, "
+                "revocation_id TEXT NOT NULL, seal TEXT NOT NULL)"
+            )
+            existing = db.execute(
+                "SELECT revocation_id, seal FROM revocations WHERE delivery_id=?",
+                (delivery_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing != (revocation_id, seal):
+                    raise DeliveryMismatch("conflicting revocation record")
+            else:
+                cur = db.execute("DELETE FROM received WHERE delivery_id=?", (delivery_id,))
+                removed = cur.rowcount > 0
+                db.execute(
+                    "INSERT INTO revocations VALUES (?, ?, ?)",
+                    (delivery_id, revocation_id, seal),
+                )
+
+        with _connect_existing(self.path, write=False) as db, db:
+            db.execute("BEGIN")
+            self._binding(db)
+            still_present = db.execute(
+                "SELECT 1 FROM received WHERE delivery_id=?", (delivery_id,)
+            ).fetchone()
+            recorded = db.execute(
+                "SELECT revocation_id, seal FROM revocations WHERE delivery_id=?",
+                (delivery_id,),
+            ).fetchone()
+        if still_present is not None or recorded != (revocation_id, seal):
+            raise DeliveryMismatch("revocation verification failed after commit")
+        return RevocationAck(
+            delivery_id=delivery_id,
+            recipient=self.recipient,
+            revocation_id=revocation_id,
+            logical_removed=removed,
+            physical_erasure_proven=False,
+        )

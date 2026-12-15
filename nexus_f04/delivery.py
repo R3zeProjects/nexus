@@ -295,6 +295,60 @@ class DeliveryJournal:
         self._record(observed, check_archive, check_recipient, revision=revision)
         return observed
 
+    def dispatch_all(
+        self,
+        targets: dict[str, LocalRecipient],
+        *,
+        check_archive: Callable,
+        check_recipient: Callable,
+    ) -> tuple[DeliveryAck, ...]:
+        """Deliver all pending tasks across every configured recipient in order.
+
+        Each recipient receives its own delivery and durable receipt independently.
+        If a recipient fails or authority changes mid-run, prior committed receipts
+        remain durable and a subsequent call resumes strictly from pending items.
+        """
+        if type(targets) is not dict:
+            raise TypeError("expected a recipient-to-LocalRecipient mapping")
+        if set(targets.keys()) != set(self.recipients):
+            raise DeliveryMismatch("targets must match the exact journal recipient roster")
+        for name, target in targets.items():
+            if type(target) is not LocalRecipient or target.recipient != name:
+                raise DeliveryMismatch("mismatched LocalRecipient in targets")
+
+        confirmed: list[DeliveryAck] = []
+        for recipient in self.recipients:
+            target = targets[recipient]
+            while True:
+                ack = self.dispatch_one(
+                    recipient,
+                    target=target,
+                    check_archive=check_archive,
+                    check_recipient=check_recipient,
+                )
+                if ack is None:
+                    break
+                confirmed.append(ack)
+        return tuple(confirmed)
+
+    def acknowledged(self, *, check_archive: Callable, check_recipient: Callable) -> tuple[DeliveryAck, ...]:
+        """Return all committed acknowledgements with verified payloads and receipts."""
+        revision, deliveries = self._authorized("acknowledged", check_archive, check_recipient)
+        by_id = {d.delivery_id: d for d in deliveries}
+        with _connect_existing(self.path, write=False) as db, db:
+            db.execute("BEGIN")
+            rows = self._read(db, deliveries)
+        result = tuple(
+            DeliveryAck(
+                key,
+                rec,
+                Outcome(by_id[key].task.link, by_id[key].task.payload, status, receipt),
+            )
+            for key, (rec, receipt, status) in rows.items()
+        )
+        self._same(revision)
+        return result
+
     def acknowledge(self, ack: DeliveryAck, *, check_archive, check_recipient) -> bool:
         """Record one independently observed outcome; False is an identical replay."""
         return self._record(ack, check_archive, check_recipient)
