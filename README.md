@@ -16,6 +16,10 @@
 > one source-pinned Titan wheel, a separately installed Linux CPU worker, and
 > a checked lock. Use `nexus joined` or `JoinedEngine`; default routes are unchanged.
 >
+> [Explicit S26 route for `nexus native`](docs/TITAN-NATIVE-S26.ru.md): opt in
+> to one pinned local Qwen2.5 CPU turn. Existing native defaults, chat and ask
+> are unchanged. The previous native worker can still be selected explicitly.
+>
 > **Earlier checkpoints (limitations below refer to those versions):**
 >
 > F04 S08-P3 adds an opt-in bridge
