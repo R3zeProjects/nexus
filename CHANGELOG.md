@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.60] - 2026-12-15 (engine local candidate, unreleased)
+
+- Integrated `E-QWEN4-HC-INIT` (`nexus-titan --qwen4-hc-init`): bounded Q5_K
+  `token_embd.weight` row read into 4×2048 HC initial streams.
+- Implemented `E-QWEN4-HC-ATTN-PRENORM` (`nexus-titan --qwen4-hc-attn-prenorm`):
+  layer 0 per-stream RMSNorm (`eps=1e-6`) + `blk.0.hc_attn_norm.weight` F32 `[8192]`
+  multiplication, verified 8192/8192 bitwise against Hero `v0.7.4` ggml CPU
+  across 3 window sizes (`4096`, `8192`, `1 MiB`).
+- Implemented `E-QWEN4-HC-COMBINE` (`nexus-titan --qwen4-hc-combine`):
+  HC residual scatter-combine `residual + block_out * (2 * sigmoid(inject))`,
+  verified 8192/8192 bitwise against Hero `v0.7.4` ggml CPU.
+- Full Linux GCC 14 CTest suite passes 825/825. Default routing and S25/S26 unchanged.
+
 ## [0.8.57] - 2026-12-15 (engine candidate, unreleased)
 
 - Add explicit [two-CPU gate/up scheduling](titan_native/docs/S26-gateup.ru.md)
