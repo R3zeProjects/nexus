@@ -36,7 +36,7 @@ def _find_engine_binary() -> Path | None:
         repo_root / "build-flow" / "bin",
     ]
     if os.name == "nt":
-        dirs.extend([Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
+        dirs.extend([Path(r"C:\hero-win-vulkan\bin"), Path(r"C:\titan-win-vulkan\bin"), Path(r"C:\titan-win-avx2\bin")])
     for d in dirs:
         candidates.append(d / exe_name)
     for cand in candidates:
