@@ -1,5 +1,7 @@
 # Nexus AI · Titan (`0.8.59`)
 
+> **Archived candidate, not an official release.** See [remaining work, source locations and benchmark plan](TITNA2-UNSUCCESS.ru.md). The regular Titan and engine branches are unchanged.
+
 > **Working branch, not a full release.** This combined Titan candidate includes
 > [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md),
 > [opt-in BM25 retrieval](docs/TITAN-F05-BM25.ru.md), and
