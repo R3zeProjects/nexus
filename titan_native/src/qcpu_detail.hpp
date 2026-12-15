@@ -1,6 +1,8 @@
 #pragma once
 #include "titan/qcpu.hpp"
 
+#include <optional>
+
 namespace titan::qcpu::v1::detail {
 enum class Site : std::uint8_t {
     hidden,normalized,q_pre,k_before_rotation,v,q,k,attention,attention_residual,
@@ -19,5 +21,6 @@ public:
     virtual void state(State)=0;
     virtual void distribution(Word layer,Word position,Word head,std::span<const double>)=0;
 };
-[[nodiscard]] Result observe(const wt::Store&,Prompt,Options,std::stop_token,Observer*) noexcept;
+[[nodiscard]] Result observe(const wt::Store&,Prompt,Options,std::stop_token,Observer*,
+                             std::optional<Word> eos={}) noexcept;
 } // namespace titan::qcpu::v1::detail

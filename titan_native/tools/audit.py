@@ -1,4 +1,4 @@
-"""S0–S24 source, build and installed-image evidence. This is not an inference test."""
+"""S0–S25 source, build and installed-image evidence. This is not an inference test."""
 
 from __future__ import annotations
 
@@ -637,6 +637,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "titan::qcpu::v1::run(",
         "titan::qcpu::v1::detail::observe(",
         "titan::qcpu::v1::once(",
+        "titan::qcpu::v1::run_text(",
+        "titan::qcpu::v1::once_text(",
         "titan::qwen2::v1::once(",
         "titan::qwen2::v1::load(",
         "titan::qwen2::v1::boundaries(",
@@ -702,6 +704,7 @@ def executions(root, xml):
     names |= {f"S23.{group}0{n}" for group in ("A", "C") for n in range(1, 7)}
     names |= {f"S24.A0{n}" for n in range(1, 8)}
     names |= {"S24.process." + name for name in ("id", "raw", "reject", "isolate")}
+    names |= {"S25.process." + name for name in ("behavior", "stopping", "rejects")}
     names |= {f"S23.B0{n}" for n in range(1, 5)}
     names |= {"S23.process." + name for name in ("plan", "scan", "rejection", "isolation")}
     names |= {"S22.process." + name for name in ("behavior", "rejection", "isolation")}

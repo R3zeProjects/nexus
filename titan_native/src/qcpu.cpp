@@ -1,4 +1,5 @@
 #include "qcpu_detail.hpp"
+#include "titan/qwen2.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -192,7 +193,7 @@ void feed_forward(const Context& c,Location at,Vector& x) {
     add(x,c.linear(R::down,l,gate));
     c.trace(at,S::block_output,x);
 }
-Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word steps) {
+Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word steps,std::optional<Word> eos) {
     Reply r{{},{},{},budget};
     r.ids.reserve(steps);
     KV cache(c.model.shape(),budget.kv_bytes,r.stats);
@@ -214,14 +215,17 @@ Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word step
         const auto best=std::max_element(r.logits.begin(),r.logits.end());
         r.ids.push_back(static_cast<Word>(best-r.logits.begin()));
         ++r.stats.outputs;
+        if (eos && r.ids.back()==*eos) break;
     }
-    ensure(r.stats.outputs==steps && r.stats.kv_rows==Count{count}*c.model.shape().axes.layers);
+    const auto stopped=eos && !r.ids.empty() && r.ids.back()==*eos;
+    ensure((stopped || r.stats.outputs==steps) &&
+           r.stats.kv_rows==(r.stats.prefill+r.stats.decode)*c.model.shape().axes.layers);
     return r;
 }
 } // namespace
 
 Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token stop,
-                       detail::Observer* observer) noexcept {
+                       detail::Observer* observer,std::optional<Word> eos) noexcept {
     try {
         poll(stop);
         ensure(!ids.empty() && ids.size()<=schema::max_positions,E::invalid_prompt);
@@ -238,7 +242,7 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
         poll(stop);
         const num::Options math{num::max_values,o.method==Method::ordered?num::ordered:num::fused};
         const Context c{s,*plan->model,math,stop,observer};
-        auto r=execute(c,ids,plan->budget,o.steps);
+        auto r=execute(c,ids,plan->budget,o.steps,eos);
         if (auto verify=s.verify(stop);!verify) {
             poll(stop);
             throw Failure{E::layout,{schema::Error::storage,verify.error()}};
@@ -251,6 +255,29 @@ Result detail::observe(const wt::Store& s,Prompt ids,Options o,std::stop_token s
 }
 Result run(const wt::Store& store,Prompt ids,Options o,std::stop_token stop) noexcept {
     return detail::observe(store,ids,o,stop,nullptr);
+}
+TextResult run_text(const wt::Store& store,View text,Options o,Stop policy,
+                    std::stop_token stop) noexcept {
+    namespace bpe=titan::qwen2::v1;
+    if (stop.stop_requested()) return std::unexpected(View{"cancelled"});
+    if (policy!=Stop::length && policy!=Stop::eos) return std::unexpected(View{"invalid_policy"});
+    if (text.empty()) return std::unexpected(View{"invalid_prompt"});
+    if (text.size()>bpe::max_input) return std::unexpected(View{"input_limit"});
+    const auto* catalog=store.catalog();
+    if (!catalog) return std::unexpected(wt::reason({wt::Error::store_closed}));
+    const auto vocab=bpe::load(*catalog,stop);
+    if (!vocab) return std::unexpected(bpe::reason(vocab.error()));
+    const auto ids=(*vocab)->encode(text,{bpe::Special::literal},stop);
+    if (!ids) return std::unexpected(bpe::reason(ids.error()));
+    const auto eos=policy==Stop::eos ? std::optional<Word>{(*vocab)->eos()} : std::nullopt;
+    auto reply=detail::observe(store,*ids,o,stop,nullptr,eos);
+    if (!reply) return std::unexpected(reason(reply.error()));
+    const bool stopped=eos && reply->ids.back()==*eos;
+    const auto visible=Prompt{reply->ids}.first(reply->ids.size()-(stopped ? 1U : 0U));
+    auto bytes=(*vocab)->render(visible,false,stop);
+    if (!bytes) return std::unexpected(bpe::reason(bytes.error()));
+    if (auto verify=store.verify(stop);!verify) return std::unexpected(wt::reason(verify.error()));
+    return TextReply{std::move(*reply),std::move(*bytes),stopped};
 }
 View reason(Failure f) noexcept {
     switch (f.code) {

@@ -2,6 +2,8 @@
 #include "titan/dense.hpp"
 #include "titan/numeric.hpp"
 
+#include <string>
+
 namespace titan::qcpu::v1 {
 namespace schema=titan::dense::v1;
 namespace num=titan::numeric::v1;
@@ -35,4 +37,15 @@ struct Reply final {
 using Result=std::expected<Reply,Failure>;
 /// Causal dense Qwen2 on CPU. Fixed-count raw predictions, no EOS policy, template or fallback.
 [[nodiscard]] Result run(const wt::Store&,Prompt,Options={},std::stop_token = {}) noexcept;
+enum class Stop : std::uint8_t { length,eos };
+struct TextReply final {
+    Reply raw;
+    std::string bytes;
+    bool stopped{};
+};
+/// Literal UTF-8 prompt, one vocabulary from the same open Store as the weights.
+/// Result bytes can end mid-codepoint. Callers must validate before emitting JSON text.
+using TextResult=std::expected<TextReply,View>;
+[[nodiscard]] TextResult run_text(const wt::Store&,View,Options={},Stop=Stop::length,
+                                  std::stop_token = {}) noexcept;
 } // namespace titan::qcpu::v1
