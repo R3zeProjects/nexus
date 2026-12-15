@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.40] - 2026-12-15 (Titan working candidate)
+
+- Added opt-in [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md)
+  for ordered P2 and P3 records under one policy revision. This read-only
+  check returns archive counts, not a delivery acknowledgment. The default
+  memory path is unchanged.
+
 ## [0.7.4] - 2026-12-14
 
 ### Fixed & Hardened (v0.7.3 4-Part Patchset)
