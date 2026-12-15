@@ -62,10 +62,11 @@ struct ReadRequest final {
     std::array<Id,2> previous{};
     std::size_t history{};
     Count window{},weight{};
+    std::optional<Arithmetic> arithmetic;
     bool bits{};
 };
 std::optional<ReadRequest> parse_read(int argc,char** argv,bool projection) noexcept {
-    if (argc<5 || argc>(projection?12:10) || View(argv[2]).empty()) return {};
+    if (argc<5 || argc>(projection?14:10) || View(argv[2]).empty()) return {};
     ReadRequest r;
     bool token=false;
     for (int i=3;i<argc;++i) {
@@ -81,6 +82,10 @@ std::optional<ReadRequest> parse_read(int argc,char** argv,bool projection) noex
             token=true;
         } else if (key=="--history") {
             if (!ids(value,r.previous,r.history)) return {};
+        } else if (projection && key=="--arithmetic" && !r.arithmetic) {
+            if (value=="ordered64") r.arithmetic=Arithmetic::ordered64;
+            else if (value=="scalar074") r.arithmetic=Arithmetic::scalar074;
+            else return {};
         } else if (projection && key=="--weight-bytes" && !r.weight) {
             if (!decimal(value,r.weight) || !r.weight) return {};
         } else if (key=="--window-bytes" && !r.window) {
@@ -191,7 +196,8 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
         if (!store) return reject(out,wt::reason(store.error()));
         const auto previous=std::span(r->previous).first(r->history);
         const auto result=[&] {
-            if constexpr (ProjectionMode) return project(*store,r->token,previous,r->weight);
+            if constexpr (ProjectionMode)
+                return project(r->arithmetic.value_or(Arithmetic::ordered64),*store,r->token,previous,r->weight);
             else return read(*store,r->token,previous);
         }();
         if (!result) return reject(out,result.error());
@@ -202,6 +208,10 @@ int evaluate_once(std::streambuf& out,int argc,char** argv) {
         if constexpr (ProjectionMode) {
             frame=R"({"event":"result","protocol":"titan-qwen4-ple-project/1","generation":false,)";
             frame.append(R"("backend":"cpu","type":"q5_k","streams":4,"key_width":8192,"value_width":2048)");
+            if (result->arithmetic!=r->arithmetic.value_or(Arithmetic::ordered64))
+                return reject(out,"internal_error");
+            frame.append(result->arithmetic==Arithmetic::scalar074
+                ? R"(,"arithmetic":"scalar074")":R"(,"arithmetic":"ordered64")");
             number(frame,"weight_bytes",r->weight);
         } else {
             frame=R"({"event":"result","protocol":"titan-qwen4-ple-read/1","generation":false,)";

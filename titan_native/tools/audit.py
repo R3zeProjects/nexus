@@ -694,7 +694,7 @@ def executions(root, xml):
     names |= {f"PLE.C0{n}" for n in range(1, 5)}
     names |= {
         "PLE.process." + name
-        for name in ("behavior", "header", "reject", "read", "errors", "project", "limits")
+        for name in ("behavior", "header", "reject", "read", "errors", "project", "limits", "arithmetic")
     }
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}

@@ -116,6 +116,7 @@ def main():
     prefix, table, decoded, matrices, patterns, order = contract["projection_data"]()
     fixture = prefix + table + matrices
     expected, candidate = hashlib.sha256(), hashlib.sha256()
+    scalar = hashlib.sha256()
     exact = 0
     peak_abs = peak_normalized = 0.0
     windows = (1407, 1 << 20)
@@ -136,10 +137,17 @@ def main():
             required(actual == legacy, f"0.7.4 vs FP32-product formula at case {i}")
             target = contract["projection_oracle"](tokens, decoded, patterns, order)
             for window in windows:
-                data = contract["project_frame"](worker, model, tokens, window, bits=True)
+                data = contract["project_frame"](
+                    worker, model, tokens, window, bits=True, arithmetic="ordered64"
+                )
+                compat = contract["project_frame"](
+                    worker, model, tokens, window, bits=True, arithmetic="scalar074"
+                )
+                required(compat == actual, f"scalar074 vs 0.7.4 at case {i}, window {window}")
                 required(data == target, f"candidate vs FP64-product formula at case {i}, window {window}")
             expected.update(actual)
             candidate.update(data)
+            scalar.update(compat)
             for j, (a, b, scale) in enumerate(
                 zip(struct.unpack("<10240f", actual), struct.unpack("<10240f", data), bounds, strict=True)
             ):
@@ -148,6 +156,7 @@ def main():
                 required(delta <= 4 * (2**-24) * scale, f"diagnostic error limit at case {i}, row {j}")
                 peak_abs = max(peak_abs, delta)
                 peak_normalized = max(peak_normalized, delta / scale if scale else 0.0)
+        required(0 < exact < len(CASES) * 10240, "fixture must distinguish arithmetic modes")
         required(model.read_bytes() == fixture, "fixture changed")
     required(digest(worker.read_bytes()) == args.sha256, "worker changed")
     print(
@@ -171,14 +180,16 @@ def main():
                 "window_bytes": windows,
                 "payload_bytes_per_case": len(matrices) + 1536,
                 "key_and_value_words_per_window": len(CASES) * 10240,
-                "exact_words_vs_074_per_window": exact,
-                "max_abs_delta": peak_abs,
-                "max_delta_over_sum_abs_products": peak_normalized,
+                "ordered64_exact_words_vs_074_per_window": exact,
+                "scalar074_exact_words_vs_074_per_window": len(CASES) * 10240,
+                "scalar074_f32le_sha256": scalar.hexdigest(),
+                "ordered64_max_abs_delta": peak_abs,
+                "ordered64_max_delta_over_sum_abs_products": peak_normalized,
                 "diagnostic_limit": 4 * (2**-24),
                 "reference_f32le_sha256": expected.hexdigest(),
-                "candidate_f32le_sha256": candidate.hexdigest(),
-                "candidate_vs_ordered_fp64_product_formula": True,
-                "reference_vs_fp32_product_formula": True,
+                "ordered64_f32le_sha256": candidate.hexdigest(),
+                "ordered64_vs_fp64_product_formula": True,
+                "scalar074_and_reference_vs_fp32_product_formula": True,
                 "generation": "NOT RUN",
                 "performance": "NOT RUN",
             },
