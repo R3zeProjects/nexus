@@ -574,6 +574,8 @@ def evidence(root, build, tests=True, sanitize=False, authorized=None):
         "control::v1::serve",
         "titan::catalog::v1::serve(",
         "titan::ple::v1::once(",
+        "titan::ple::v1::read_once(",
+        "titan::ple::v1::read(",
         "titan::ple::v1::Index::bind(",
         "titan::ple::v1::Index::rows(",
         "titan::catalog::v1::scan(",
@@ -683,7 +685,7 @@ def executions(root, xml):
     names |= {"S0.process." + name for name in ("arguments", "frames", "capacity", "live", "pipe")}
     names |= {f"PLE.A0{n}" for n in range(1, 4)}
     names |= {f"PLE.B0{n}" for n in range(1, 5)}
-    names |= {"PLE.process." + name for name in ("behavior", "header", "reject")}
+    names |= {"PLE.process." + name for name in ("behavior", "header", "reject", "read", "errors")}
     names |= {f"S1.G{n:02}" for n in range(1, 16)}
     names |= {"S1.process." + name for name in ("cli", "live", "requests", "closed")}
     names |= {f"S2.W{n:02}" for n in range(1, 14)}
