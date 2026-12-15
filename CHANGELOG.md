@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.55] - 2026-12-15 (Titan working candidate)
+
+- Added an explicit [S26 route for `nexus native`](docs/TITAN-NATIVE-S26.ru.md)
+  with the exact accepted engine 0.8.54 CPU chat client, a verified kit lock,
+  and a separately verified local Qwen2.5 GGUF. One turn, no automatic fallback.
+- Added clean-install CLI/API checks and explicit rollback to the old native
+  worker. The existing default, memory chat/ask, Studio and plain T-JOIN
+  behavior are unchanged.
+
 ## [0.8.53] - 2026-12-15 (Titan working candidate)
 
 - Added a Linux x86-64 opt-in [Titan + engine kit](docs/TITAN-JOIN.ru.md)
