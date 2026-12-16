@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.8.68] - 2026-12-16
+
+### Bottleneck Elimination (Speed, RAM & VRAM Across LLM, 4K Image, `titan_native`, `memory_core`)
+- **Zero-Prefill Bit-Exact `kv_continue_v1` (`nexus_llama/nexus/core/main.cpp`, `titan/host/main.cpp`, `_titan_exchange.py`, `_titan_application.py`):**
+  resumes length-truncated replies directly from live KV+SSM state by feeding only the 1 pending
+  token (`exact_token_match=True`, `evaluated_prompt_tokens=1`, continuation TTFT **`344.8 ms`**
+  vs `10–25 s` re-prefill, `30–70×` faster), plus Linux `madvise(MADV_DONTNEED)` support and
+  calibrated `~28%` chat RAM watermark (`3072..9216 MiB`, private RAM **`3.80 GiB`**).
+- **3-Phase Batch-2 4K `draw_4k()` (`nexus_image/z_image_backend.py`, `nexus_image/api.py`):**
+  replaces 48× VAE CPU↔GPU transfers, 24× DiT block reloads, and 48× tile PNG disk cycles with
+  `Batch VAE Encode (1×) → Persistent DiT batch=2 (1×) → Batch VAE Decode (1×)` and evicts
+  cached `Qwen3-4B` text encoder before Stage 2: cuts 4K Peak RAM by **`-38.9%`**
+  (`7.99 → 4.88 GiB`), lowers Peak VRAM to **`2.43 GiB` alloc / `2.88 GiB` reserved**
+  (Stage 2 **`2.245 GiB`**), cuts PCIe streamed blocks **`1152 → 756 (-34.4%)`**, improves seam
+  continuity (`1.137 → 1.099`), and cuts multi-prompt turnaround `23.1 → 9.21 s` (`2.5×`).
+- **`memory_core` Rarest-Term Inverted Index (`nexus_simple/memory_core/session.py`):**
+  revision-validated minimum-document-frequency index accelerates lexical lookups across 1,000
+  facts **`31.1×`** (`5.255 → 0.169 ms/query`).
+- **`titan_native` C++23 `RopeCache` & Reusable Attention Buffer (`titan_native/src/qcpu.cpp`):**
+  precomputes bit-exact IEEE-754 `binary64` RoPE `pow/cos/sin` once per token position instead of
+  `2×N_layers` times and reuses `KV::scores_` across layers (**825/825 CTest PASS**).
+
 ## [0.8.67] - 2026-12-16
 
 ### Championship Quality Booster & Low-RAM / High-Speed Refinements

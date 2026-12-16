@@ -197,6 +197,7 @@ class ExchangeV1:
         cache=True,
         reuse=True,
         reset=False,
+        continue_last=False,
         timeout=None,
         restore_only=False,
         on_token=None,
@@ -213,7 +214,7 @@ class ExchangeV1:
         ns = self.namespace if namespace is None else namespace
         if not isinstance(ns, str) or (system is not None and not isinstance(system, str)):
             raise ValueError("namespace and system must be text")
-        if any(type(flag) is not bool for flag in (chat, cache, reuse, reset, restore_only)):
+        if any(type(flag) is not bool for flag in (chat, cache, reuse, reset, continue_last, restore_only)):
             raise ValueError("boolean generation flag required")
         if on_token is not None and not callable(on_token):
             raise ValueError("on_token must be callable")
@@ -230,6 +231,8 @@ class ExchangeV1:
             "chat": chat,
             "stream": on_token is not None,
         }
+        if continue_last:
+            data["continue_last"] = True
         if prefill_ring is not None:
             policy.flow(prefill_ring, self.config.weight_only)
             if self.config.weight_only == "off":

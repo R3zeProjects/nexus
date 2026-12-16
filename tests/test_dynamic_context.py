@@ -62,4 +62,22 @@ def test_qwen4_preset_uses_dynamic_prefill_batch(tmp_path: Path) -> None:
 def test_dynamic_ram_cap_prevents_unbounded_chat_growth() -> None:
     assert plan_dynamic_ram_cap_mib(mode="ask", total_ram_mib=32768) == 2800
     assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=16384) <= 6144
-    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=32768) <= 6144
+    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=32768) <= 9216
+
+
+def test_memory_core_rarest_term_index_matches_and_invalidates() -> None:
+    from nexus_simple.memory_core.session import Session
+    from nexus_simple.memory_core.store import FactStore
+
+    store = FactStore(capacity=1024)
+    sess = Session(store, router=False)
+    try:
+        for i in range(64):
+            sess.commit(f"service_{i}", "owner", f"team_{i}")
+        r1 = sess.ask("who is owner of service_42?")
+        assert r1.status == "read" and r1.fact is not None and r1.fact.value == "team_42"
+        sess.commit("service_42", "owner", "team_updated", expected_revision=r1.fact.revision)
+        r2 = sess.ask("who is owner of service_42?")
+        assert r2.status == "read" and r2.fact is not None and r2.fact.value == "team_updated"
+    finally:
+        sess.close()

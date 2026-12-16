@@ -222,6 +222,7 @@ def _dit_first_block_cache(
     stream_blocks: bool = False,
     max_vram_gb: float | None = None,
     vae_offload: bool = False,
+    headroom_override_gb: float | None = None,
 ):
     """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Hybrid Resident/Double-Buffered Block Streamer (v0.5.7)."""
     import torch
@@ -269,7 +270,11 @@ def _dit_first_block_cache(
 
         # v0.6.3: Dynamic hybrid resident packing — when vae_offload=True, VAE is on CPU during DiT so 1.75 GB
         # activation + allocator headroom suffices (fits ~25/30 blocks inside < 3.65 GB VRAM!) while clamping to live free VRAM - 2.0 GB.
-        headroom_gb = 1.75 if vae_offload else 2.2
+        headroom_gb = (
+            float(headroom_override_gb)
+            if headroom_override_gb is not None
+            else (1.75 if vae_offload else 2.2)
+        )
         eff_vram_cap = float(max_vram_gb) if (max_vram_gb is not None and float(max_vram_gb) >= 2.2) else 0.0
         if eff_vram_cap > 0.0:
             try:
@@ -471,6 +476,30 @@ def _dit_first_block_cache(
         state["step_r0"] = None
         return h_end
 
+    def _reset_step_state() -> None:
+        state["step_idx"] = 0
+        state["consec_skips"] = 0
+        state["skip"] = False
+        state["prev_r0"] = None
+        state["cached_deep"] = None
+        state["prev_cached_deep"] = None
+        state["prev_prev_cached_deep"] = None
+        state["step_h0"] = None
+        state["step_r0"] = None
+        if do_stream:
+            for idx in list(gpu_slots.keys()):
+                _release_block(idx)
+            gpu_slots.clear()
+        try:
+            from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
+
+            clear_fp8_activation_cache()
+        except Exception:
+            pass
+        if do_stream:
+            _prefetch_block(0)
+
+    stats["reset_step"] = _reset_step_state  # type: ignore[assignment]
     mid_wrappers = [_make_mid_wrap(i) for i in range(1, num_layers - 1)] if do_stream else None
     if do_stream:
         _prefetch_block(0)
@@ -513,6 +542,7 @@ def _dit_first_block_cache(
                         pm.clear_runtime_cache()
             resident_indices.clear()
         transformer._modules["layers"] = orig_layers
+        stats.pop("reset_step", None)
         state.clear()
         try:
             from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
@@ -609,6 +639,18 @@ class HeavyZImageSession:
         self._pipes.clear()
         self.transformer = self.vae = self.scheduler = self.tokenizer = self._cached_te = None
         self.prompt_cache.close()
+
+    def release_text_encoder(self) -> None:
+        """Evict RAM-cached text encoder (e.g. before multi-tile 4K Stage 2) to reclaim ~2.1 GiB RAM."""
+        if self._cached_te is not None:
+            self._cached_te = None
+            gc.collect()
+            try:
+                from .heavy_bridge import _trim_process_ram
+
+                _trim_process_ram()
+            except Exception:
+                pass
 
     def _apply_budget(self, torch):
         if self._closed:
@@ -855,6 +897,8 @@ class HeavyZImageSession:
                     pass
             _orig_encode = self.vae.encode
             _orig_decode = self.vae.decode
+            self._vae_raw_encode = _orig_encode
+            self._vae_raw_decode = _orig_decode
 
             def _offloaded_encode(x: Any, *args: Any, **kwargs: Any):
                 self.vae.to("cuda", dtype=torch.bfloat16, non_blocking=True)
@@ -1564,8 +1608,340 @@ def generate_with_z_image_turbo(
         raise RuntimeError(f"Unexpected CUDA worker output: {proc.stdout}")
 
 
+@_exclusive
+def refine_tiles_inprocess(
+    prompt: str,
+    tiles: Sequence[Any],
+    *,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    tile_size: int = 768,
+    steps: int = 9,
+    guidance_scale: float = 0.0,
+    seed: int = 42,
+    strength: float = 0.30,
+    profile: str = "zero",
+    quant_bits: int | None = None,
+    quant_mode: str | None = None,
+    group_size: int | None = None,
+    io_chunk_bytes: int | None = None,
+    min_numel: int | None = None,
+    mse_scale_opt: bool | None = None,
+    vae_offload: bool | None = None,
+    vae_tiling: bool | None = None,
+    vae_slicing: bool | None = None,
+    allow_tf32: bool | None = None,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    use_slab_cache: bool = True,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Refine a sequence of 4K tiles in ONE persistent DiT block context with zero PNG disk I/O.
+
+    Avoids 24x resident DiT block GPU upload/teardown, evicts the 2.1 GiB Qwen3 text encoder
+    immediately after encoding the shared tile prompt, and keeps VRAM strictly <= profile cap.
+    """
+    import torch
+
+    t0 = time.perf_counter()
+    w16 = _round_dim16(int(tile_size))
+    h16 = _round_dim16(int(tile_size))
+    session = get_heavy_zimage_session(
+        model_dir,
+        profile=profile,
+        quant_bits=quant_bits,
+        quant_mode=quant_mode,
+        group_size=group_size,
+        io_chunk_bytes=io_chunk_bytes,
+        min_numel=min_numel,
+        mse_scale_opt=mse_scale_opt,
+        vae_offload=vae_offload,
+        vae_tiling=vae_tiling,
+        vae_slicing=vae_slicing,
+        allow_tf32=allow_tf32,
+        max_vram_gb=max_vram_gb,
+        max_ram_gb=max_ram_gb,
+        cache_dir=cache_dir,
+        use_slab_cache=use_slab_cache,
+    )
+    if session.allow_tf32:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = bool(
+            session.resource_profile.cudnn_benchmark
+            and getattr(session.resource_profile, "max_vram_gb", None) is None
+        )
+
+    torch.cuda.reset_peak_memory_stats()
+    embeds_batch, prompt_stats = session.encode_prompts([prompt])
+    # All tiles share the exact same prompt_embeds -> free ~2.1 GiB Qwen3-4B TE RAM before Stage 2!
+    session.release_text_encoder()
+    pe_gpu = [p.to("cuda", dtype=torch.bfloat16) for p in embeds_batch[0]]
+
+    session.ensure_loaded()
+    pipe = session.get_pipeline("img2img")
+    infer_ctx = torch.inference_mode() if session.resource_profile.inference_mode else torch.no_grad()
+    eff_steps = max(2, int(steps))
+    raw_encode = getattr(session, "_vae_raw_encode", session.vae.encode)
+    raw_decode = getattr(session, "_vae_raw_decode", session.vae.decode)
+    pil_tiles = [_ensure_rgb_pil(tile, (w16, h16)) for tile in tiles]
+
+    with infer_ctx:
+        # Phase 1: Batch VAE encode all tiles in ONE GPU residency (0 DiT blocks on GPU -> zero fragmentation!)
+        if session.vae_offload:
+            torch.cuda.empty_cache()
+            session.vae.to("cuda", dtype=torch.bfloat16, non_blocking=True)
+        pre_encoded: list[Any] = []
+        try:
+            for idx, init_im in enumerate(pil_tiles, start=1):
+                img_t = pipe.image_processor.preprocess(init_im, height=h16, width=w16).to(
+                    "cuda", dtype=torch.bfloat16, non_blocking=True
+                )
+                enc_out = raw_encode(img_t)
+                gen = torch.Generator("cuda").manual_seed(int(seed) + idx)
+                if hasattr(enc_out, "latent_dist"):
+                    lat_sample = enc_out.latent_dist.sample(generator=gen)
+                elif hasattr(enc_out, "latents"):
+                    lat_sample = enc_out.latents
+                else:
+                    lat_sample = enc_out[0]
+                pre_encoded.append(lat_sample.detach().cpu())
+                del img_t, enc_out, lat_sample
+        finally:
+            if session.vae_offload:
+                session.vae.to("cpu")
+                torch.cuda.empty_cache()
+
+        # Phase 2: Persistent DiT denoise all tiles in ONE _dit_first_block_cache (VAE stays 100% on CPU!)
+        # Batching 2 tiles per step halves PCIe block streaming (72 -> 36 passes for 24 tiles) while staying <= 3.0 GB VRAM!
+        class _PreEncodedLatent:
+            def __init__(self, lat: Any) -> None:
+                self.latents = lat
+
+        cur_pre_queue: list[Any] = []
+        saved_vae_encode = session.vae.encode
+
+        def _cached_encode(_x: Any, *args: Any, **kwargs: Any):
+            return _PreEncodedLatent(cur_pre_queue.pop(0).to("cuda", dtype=torch.bfloat16, non_blocking=True))
+
+        eff_cap = getattr(session.resource_profile, "max_vram_gb", None)
+        tile_batch = 2 if (len(pil_tiles) >= 2 and w16 <= 768 and h16 <= 768 and (eff_cap is None or float(eff_cap) >= 2.8)) else 1
+        # Batch-2 halves PCIe block transfers (72 -> 36 passes); reserve 2.15 GB headroom so batch-2 activations
+        # + PyTorch allocator segments stay comfortably <= 3.00 GB reserved VRAM with zero fragmentation OOM.
+        phase2_headroom = 2.15 if (session.vae_offload and tile_batch == 2) else (1.75 if session.vae_offload else None)
+
+        denoised_latents: list[Any] = []
+        session.vae.encode = _cached_encode  # type: ignore[method-assign]
+        try:
+            with _dit_first_block_cache(
+                session.transformer,
+                threshold=float(getattr(session.resource_profile, "step_cache_threshold", 0.0)),
+                total_steps=eff_steps,
+                stream_blocks=bool(getattr(session.resource_profile, "stream_blocks", False)),
+                max_vram_gb=eff_cap,
+                vae_offload=bool(session.vae_offload),
+                headroom_override_gb=phase2_headroom,
+            ) as step_cache_stats:
+                reset_step = step_cache_stats.get("reset_step")
+                i = 0
+                batch_idx = 0
+                while i < len(pil_tiles):
+                    b_sz = min(tile_batch, len(pil_tiles) - i)
+                    b_imgs = pil_tiles[i : i + b_sz]
+                    b_lats = pre_encoded[i : i + b_sz]
+                    if batch_idx > 0 and callable(reset_step):
+                        reset_step()
+                    cur_pre_queue.clear()
+                    cur_pre_queue.extend(b_lats)
+                    b_gens = [torch.Generator("cuda").manual_seed(int(seed) + i + 1 + k) for k in range(b_sz)]
+                    b_pe = [pe_gpu[0]] * b_sz
+                    try:
+                        out_lat = pipe(
+                            prompt=None,
+                            prompt_embeds=b_pe,
+                            image=b_imgs if b_sz > 1 else b_imgs[0],
+                            strength=float(strength),
+                            height=h16,
+                            width=w16,
+                            num_inference_steps=eff_steps,
+                            guidance_scale=float(guidance_scale),
+                            generator=b_gens if b_sz > 1 else b_gens[0],
+                            output_type="latent",
+                        ).images
+                        for k in range(b_sz):
+                            denoised_latents.append(out_lat[k : k + 1].detach().cpu())
+                        del out_lat
+                        i += b_sz
+                        batch_idx += 1
+                    except torch.cuda.OutOfMemoryError:
+                        if tile_batch > 1:
+                            tile_batch = 1
+                            cur_pre_queue.clear()
+                            torch.cuda.empty_cache()
+                            continue
+                        raise
+        finally:
+            session.vae.encode = saved_vae_encode  # type: ignore[method-assign]
+            cur_pre_queue.clear()
+            pre_encoded.clear()
+
+        del pe_gpu
+        torch.cuda.empty_cache()
+
+        # Phase 3: Batch VAE decode all denoised latents in ONE GPU residency (0 DiT blocks on GPU!)
+        if session.vae_offload:
+            session.vae.to("cuda", dtype=torch.bfloat16, non_blocking=True)
+        out_images: list[Any] = []
+        try:
+            scale_f = float(session.vae.config.scaling_factor)
+            shift_f = float(session.vae.config.shift_factor)
+            for lat_cpu in denoised_latents:
+                lat_gpu = lat_cpu.to("cuda", dtype=torch.bfloat16, non_blocking=True)
+                lat_gpu = (lat_gpu / scale_f) + shift_f
+                dec_img = raw_decode(lat_gpu, return_dict=False)[0]
+                pil_out = pipe.image_processor.postprocess(dec_img, output_type="pil")[0].convert("RGB")
+                out_images.append(pil_out)
+                del lat_gpu, dec_img
+        finally:
+            denoised_latents.clear()
+            if session.vae_offload:
+                session.vae.to("cpu")
+                torch.cuda.empty_cache()
+
+    meta = {
+        "tiles_refined": len(out_images),
+        "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "vram_peak_gb": round(float(torch.cuda.max_memory_allocated()) / 1e9, 3),
+        "prompt_stats": prompt_stats,
+        "step_cache": {k: v for k, v in step_cache_stats.items() if k != "reset_step"},
+    }
+    return out_images, meta
+
+
+def refine_tiles_with_z_image_turbo(
+    prompt: str,
+    tiles: Sequence[Any],
+    *,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    tile_size: int = 768,
+    steps: int = 9,
+    guidance_scale: float = 0.0,
+    seed: int = 42,
+    strength: float = 0.30,
+    profile: str = "zero",
+    quant_bits: int | None = None,
+    quant_mode: str | None = None,
+    group_size: int | None = None,
+    io_chunk_bytes: int | None = None,
+    min_numel: int | None = None,
+    mse_scale_opt: bool | None = None,
+    vae_offload: bool | None = None,
+    vae_tiling: bool | None = None,
+    vae_slicing: bool | None = None,
+    allow_tf32: bool | None = None,
+    max_vram_gb: float | None = None,
+    max_ram_gb: float | None = None,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    use_slab_cache: bool = True,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Refine 4K tiles via persistent in-process DiT session (or single CUDA worker subprocess)."""
+    if has_inprocess_diffusers_cuda():
+        return refine_tiles_inprocess(
+            prompt,
+            tiles,
+            model_dir=model_dir,
+            tile_size=tile_size,
+            steps=steps,
+            guidance_scale=guidance_scale,
+            seed=seed,
+            strength=strength,
+            profile=profile,
+            quant_bits=quant_bits,
+            quant_mode=quant_mode,
+            group_size=group_size,
+            io_chunk_bytes=io_chunk_bytes,
+            min_numel=min_numel,
+            mse_scale_opt=mse_scale_opt,
+            vae_offload=vae_offload,
+            vae_tiling=vae_tiling,
+            vae_slicing=vae_slicing,
+            allow_tf32=allow_tf32,
+            max_vram_gb=max_vram_gb,
+            max_ram_gb=max_ram_gb,
+            cache_dir=cache_dir,
+            use_slab_cache=use_slab_cache,
+        )
+
+    cuda_py = find_cuda_python()
+    if cuda_py is None:
+        raise RuntimeError(
+            "CUDA diffusers environment not found. Set NEXUS_IMAGE_CUDA_PYTHON or install torch+diffusers with CUDA."
+        )
+    with tempfile.TemporaryDirectory(prefix="nexus-4k-worker-") as td:
+        td_p = Path(td)
+        in_paths: list[str] = []
+        out_paths: list[str] = []
+        for idx, tile in enumerate(tiles, start=1):
+            ip = td_p / f"in_{idx:03d}.png"
+            op = td_p / f"out_{idx:03d}.png"
+            _ensure_rgb_pil(tile).save(str(ip))
+            in_paths.append(str(ip))
+            out_paths.append(str(op))
+        payload = {
+            "op": "refine_tiles",
+            "prompt": prompt,
+            "in_paths": in_paths,
+            "out_paths": out_paths,
+            "model_dir": str(model_dir),
+            "tile_size": int(tile_size),
+            "steps": int(steps),
+            "guidance_scale": float(guidance_scale),
+            "seed": int(seed),
+            "strength": float(strength),
+            "profile": profile,
+            "quant_bits": quant_bits,
+            "quant_mode": quant_mode,
+            "group_size": group_size,
+            "io_chunk_bytes": io_chunk_bytes,
+            "min_numel": min_numel,
+            "mse_scale_opt": mse_scale_opt,
+            "vae_offload": vae_offload,
+            "vae_tiling": vae_tiling,
+            "vae_slicing": vae_slicing,
+            "allow_tf32": allow_tf32,
+            "max_vram_gb": max_vram_gb,
+            "max_ram_gb": max_ram_gb,
+            "cache_dir": str(cache_dir),
+            "use_slab_cache": bool(use_slab_cache),
+        }
+        req_p = td_p / "req.json"
+        req_p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        cmd = [str(cuda_py), "-m", "nexus_image.z_image_backend", str(req_p)]
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=900)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"CUDA tile worker failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+        meta: dict[str, Any] = {}
+        for ln in reversed([x.strip() for x in proc.stdout.splitlines() if x.strip()]):
+            if ln.startswith("{") and ln.endswith("}"):
+                meta = json.loads(ln)
+                break
+        refined = [_ensure_rgb_pil(p) for p in out_paths]
+        return refined, meta
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 2:
         cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-        out = run_z_image_inprocess(**cfg)
-        print(json.dumps(out, ensure_ascii=False))
+        if cfg.pop("op", None) == "refine_tiles":
+            in_paths = cfg.pop("in_paths")
+            out_paths = cfg.pop("out_paths")
+            imgs, meta = refine_tiles_inprocess(tiles=in_paths, **cfg)
+            for im, op in zip(imgs, out_paths):
+                im.save(op)
+            print(json.dumps(meta, ensure_ascii=False))
+        else:
+            out = run_z_image_inprocess(**cfg)
+            print(json.dumps(out, ensure_ascii=False))

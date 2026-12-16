@@ -42,21 +42,41 @@ void add(Vector& dst,Values src) {
     ensure(dst.size()==src.size());
     for (Count j=0;j<dst.size();++j) dst[j]=finite(double(dst[j])+src[j]);
 }
-void rotate(Vector& x,const schema::Shape& shape,Word position) {
-    if (!position) return;
-    const auto depth=shape.heads.depth;
-    const auto half=depth/2;
-    // NeoX: split each head into two halves. Never rotate V.
-    for (Word i=0;i<half;++i) {
-        const auto phase=double(position)/std::pow(double(shape.base),double(i)/half);
-        const double c=std::cos(phase),s=std::sin(phase);
-        for (Count p=i;p<x.size();p+=depth) {
-            const double a=x[p],b=x[p+half];
-            x[p]=finite(a*c-b*s);
-            x[p+half]=finite(b*c+a*s);
+struct RopeCache final {
+    Word depth = 0, half = 0, cached_pos = 0;
+    bool has_pos = false;
+    std::vector<double> denom, cos_v, sin_v;
+
+    explicit RopeCache(const schema::Shape& shape)
+        : depth(shape.heads.depth), half(depth / 2), denom(half), cos_v(half), sin_v(half) {
+        for (Word i = 0; i < half; ++i) {
+            denom[i] = std::pow(double(shape.base), double(i) / half);
         }
     }
-}
+    void prepare(Word position) {
+        if (!position || (has_pos && cached_pos == position)) return;
+        for (Word i = 0; i < half; ++i) {
+            const auto phase = double(position) / denom[i];
+            cos_v[i] = std::cos(phase);
+            sin_v[i] = std::sin(phase);
+        }
+        cached_pos = position;
+        has_pos = true;
+    }
+    void rotate(Vector& x, Word position) {
+        if (!position) return;
+        prepare(position);
+        // NeoX: split each head into two halves. Never rotate V.
+        for (Word i = 0; i < half; ++i) {
+            const double c = cos_v[i], s = sin_v[i];
+            for (Count p = i; p < x.size(); p += depth) {
+                const double a = x[p], b = x[p + half];
+                x[p] = finite(a * c - b * s);
+                x[p + half] = finite(b * c + a * s);
+            }
+        }
+    }
+};
 
 struct Location final { Word layer,position; };
 struct Context final {
@@ -102,6 +122,7 @@ class KV final {
     const schema::Shape& shape_;
     Vector data_;
     Stats& stats_;
+    std::vector<double> scores_;
     Count start(Location at) const {
         return (Count{at.position}*shape_.axes.layers+at.layer)*2*shape_.heads.kv;
     }
@@ -129,7 +150,8 @@ public:
         const auto depth=h.depth;
         const double scale=std::sqrt(double(depth));
         Vector joined(q.size());
-        std::vector<double> scores(at.position+1);
+        scores_.resize(at.position+1);
+        auto& scores=scores_;
         for (Word head=0;head<h.count;++head) {
             poll(ctx.stop);
             const auto from=head*depth;
@@ -164,7 +186,7 @@ public:
     }
 };
 
-void attend(const Context& c,KV& cache,Location at,Vector& x) {
+void attend(const Context& c,KV& cache,RopeCache& rope,Location at,Vector& x) {
     const Word l=at.layer;
     c.trace(at,S::hidden,x);
     const auto h=c.norm(R::attn_norm,l,x);
@@ -175,8 +197,8 @@ void attend(const Context& c,KV& cache,Location at,Vector& x) {
     c.trace(at,S::q_pre,q);
     c.trace(at,S::k_before_rotation,k);
     c.trace(at,S::v,v);
-    rotate(q,c.model.shape(),at.position);
-    rotate(k,c.model.shape(),at.position);
+    rope.rotate(q,at.position);
+    rope.rotate(k,at.position);
     c.trace(at,S::q,q);
     c.trace(at,S::k,k);
     cache.put(at,k,v);
@@ -218,13 +240,14 @@ Reply execute(const Context& c,Prompt ids,const schema::Budget& budget,Word step
     Reply r{{},{},{},budget};
     r.ids.reserve(steps);
     KV cache(c.model.shape(),budget.kv_bytes,r.stats);
+    RopeCache rope(c.model.shape());
     const auto count=static_cast<Word>(ids.size())+steps-1;
     for (Word p=0;p<count;++p) {
         poll(c.stop);
         const auto id=p<ids.size() ? ids[p] : r.ids.back();
         auto x=c.row(R::embedding,schema::global,id);
         for (Word l=0;l<c.model.shape().axes.layers;++l) {
-            attend(c,cache,{l,p},x);
+            attend(c,cache,rope,{l,p},x);
             feed_forward(c,{l,p},x);
         }
         if (p<ids.size()) ++r.stats.prefill;

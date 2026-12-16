@@ -186,6 +186,7 @@ class ApplicationV1:
                 init_tokens = max(init_tokens, min(needed, max(max_tokens, 768)))
                 max_total = max(max_total, init_tokens)
 
+        can_kv_continue = bool(self.config.reuse and plan.continue_rounds > 0)
         res = self.generate(
             prompt,
             max_tokens=init_tokens,
@@ -193,7 +194,7 @@ class ApplicationV1:
             system=system,
             reasoning_effort=reasoning_effort if chat else None,
             cache=cache,
-            reuse=reuse,
+            reuse=True if can_kv_continue else reuse,
             reset=reset,
             on_token=on_token,
             namespace=namespace,
@@ -205,6 +206,7 @@ class ApplicationV1:
         rounds = 0
         repair_rounds = 0
         finish = res.get("finish_reason")
+        worker_kv_continue = bool(can_kv_continue and getattr(self, "ready", None) and self.ready.get("kv_continue_v1") is True)
 
         while (
             rounds < plan.continue_rounds
@@ -213,29 +215,48 @@ class ApplicationV1:
         ):
             rounds += 1
             remaining = max(32, min(max_total - total_gen, 256))
-            cont_prompt = (
-                f"{prompt}\n\n"
-                f"Here is your partial answer so far:\n{full_output}\n\n"
-                "Continue seamlessly from the exact point where you stopped to finish the answer. "
-                "Do not repeat earlier text."
-            )
-            nxt = self.generate(
-                cont_prompt,
-                max_tokens=remaining,
-                chat=chat,
-                system=system,
-                reasoning_effort=reasoning_effort if chat else None,
-                cache=False,
-                reuse=False,
-                reset=True,
-                on_token=on_token,
-                namespace=namespace,
-            )
+            if worker_kv_continue:
+                # Zero-prefill bit-exact KV/SSM continuation: feeds only the 1 pending token!
+                nxt = self.generate(
+                    prompt,
+                    max_tokens=remaining,
+                    chat=chat,
+                    system=system,
+                    reasoning_effort=reasoning_effort if chat else None,
+                    cache=False,
+                    reuse=True,
+                    reset=False,
+                    continue_last=True,
+                    on_token=on_token,
+                    namespace=namespace,
+                )
+            else:
+                cont_prompt = (
+                    f"{prompt}\n\n"
+                    f"Here is your partial answer so far:\n{full_output}\n\n"
+                    "Continue seamlessly from the exact point where you stopped to finish the answer. "
+                    "Do not repeat earlier text."
+                )
+                nxt = self.generate(
+                    cont_prompt,
+                    max_tokens=remaining,
+                    chat=chat,
+                    system=system,
+                    reasoning_effort=reasoning_effort if chat else None,
+                    cache=False,
+                    reuse=False,
+                    reset=True,
+                    on_token=on_token,
+                    namespace=namespace,
+                )
             chunk = str(nxt.get("output") or "")
             if not chunk.strip():
                 break
-            sep = "" if (not full_output or full_output.endswith((" ", "\n")) or chunk.startswith((" ", "\n", ".", ","))) else " "
-            full_output = full_output + sep + chunk
+            if worker_kv_continue:
+                full_output = full_output + chunk
+            else:
+                sep = "" if (not full_output or full_output.endswith((" ", "\n")) or chunk.startswith((" ", "\n", ".", ","))) else " "
+                full_output = full_output + sep + chunk
             total_gen += int(nxt.get("generated_tokens") or 0)
             total_decode_ms += float(nxt.get("decode_ms") or 0.0)
             total_elapsed_ms += float(nxt.get("elapsed_ms") or 0.0)

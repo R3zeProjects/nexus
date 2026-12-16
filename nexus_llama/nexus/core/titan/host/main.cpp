@@ -294,6 +294,7 @@ class Engine {
     Tokens& active=history.active();
     double model_load_ms = 0, context_init_ms = 0;
     bool can_trim = false;
+    std::optional<llama_token> pending_continuation;
     uint64_t calls = 0, hits = 0;
 
     Tokens tokenize(const JSON& request) {
@@ -304,10 +305,12 @@ class Engine {
         return ::nexus::next::bridge::StateIo{ctx.get(),memory,[this]{return host_room();}};
     }
     void reset_active() {
+        pending_continuation.reset();
         auto io=sequence_io();
         history.clear_active(io);
     }
     void reset_all() {
+        pending_continuation.reset();
         auto io=sequence_io();
         history.reset(io);
     }
@@ -367,6 +370,7 @@ class Engine {
         limits.check();
         auto io=sequence_io();
         if (history.enter(io,r.value("namespace",std::string{}),r.value("reset",false))) {
+            pending_continuation.reset();
 #ifndef NEXUS_REFERENCE
             flow_pool.drop();
 #endif
@@ -379,11 +383,22 @@ class Engine {
             llama_synchronize(ctx.get());
             workers.set_bands(false);
         }
-        const Tokens ids = tokenize(r);
-        ::nexus::next::bridge::check_window(ids.size(), limit, config.ctx);
+        const bool continue_last = r.value("continue_last", false);
         const bool reuse = config.reuse && r.value("reuse", true);
         const bool stream = r.value("stream", false);
-        const bool cache = history.can_cache(reuse,true) && r.value("cache",true);
+        const bool cache = !continue_last && history.can_cache(reuse,true) && r.value("cache",true);
+        Tokens ids;
+        if (continue_last) {
+            if (!reuse || !pending_continuation || active.empty()) {
+                throw std::invalid_argument("continuation_unavailable");
+            }
+            ids = active;
+            ids.push_back(*pending_continuation);
+            pending_continuation.reset();
+        } else {
+            ids = tokenize(r);
+        }
+        ::nexus::next::bridge::check_window(ids.size(), limit, config.ctx);
         if (cache) {
             if (const auto * a = history.answers().get(ids,limit)) {
                 ++hits;
@@ -397,7 +412,7 @@ class Engine {
         Image image;
         size_t workspace_peak = 0;
         const auto before = checkpoint_ms;
-        const auto route=history.resume(io,ids,{reuse,can_trim,r.value("restore_only",false)});
+        const auto route = continue_last ? std::string("kv_continue") : history.resume(io,ids,{reuse,can_trim,r.value("restore_only",false)});
         const auto reused=active.size();
         const ::nexus::next::v1::history::Cadence cuts{
             static_cast<size_t>(config.stride),history.enabled() && reuse,config.checkpoint_decode};
@@ -494,10 +509,16 @@ class Engine {
         const bool allow_draft=decoded.enabled;
         limits.check();
         const double elapsed = ms(start);
-        trim_ram_after_turn(config.ram_cap_mib);
         const std::string finish = eos ? "stop" : "length";
+        if (!eos && reuse && !out.empty()) pending_continuation = out.back();
+        else pending_continuation.reset();
+        trim_ram_after_turn(config.ram_cap_mib);
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+        if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
+#endif
         if (cache && !out.empty()) history.answers().store({ids,out,text,finish,limit});
         history.finish(reuse);
+        if (!reuse) pending_continuation.reset();
         JSON transport=nullptr;
         if (adaptive) transport={{"steps",feedback.steps},{"probes",feedback.probes},{"rounds",feedback.rounds},
              {"bands_steps",feedback.band_steps},{"dynamic_steps",feedback.steps-feedback.band_steps},
@@ -613,7 +634,7 @@ public:
                 {"experts_active_mid",config.experts_active_mid},{"moe_layer_stride",config.moe_layer_stride},{"hybrid_expert_window_mib",config.hybrid_expert_window_mib},
                 {"moe_promote_crf",config.moe_promote_crf},{"ram_cap_mib",config.ram_cap_mib},
                 {"gpu_all_buffer_bytes",gpu_all},{"gpu_logical_tensor_bytes",layers.empty() ? JSON(nullptr):JSON(gpu_logical)},
-                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"repack",config.repack}};
+                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},{"repack",config.repack}};
     }
 
     JSON observed_cache() const {
