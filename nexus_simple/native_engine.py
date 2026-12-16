@@ -140,6 +140,9 @@ class NativeConfig:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
         exp_active, exp_active_mid, default_vram = presets[preset]
         gpu_budget = default_vram if vram_mib is None else int(vram_mib)
+        from .dynamic_context import plan_qwen4_batch
+
+        dyn_batch, dyn_ubatch = plan_qwen4_batch(int(context))
         merged = {
             "weight_only": "off",
             "repack": False,
@@ -157,6 +160,8 @@ class NativeConfig:
             "experts_active": exp_active,
             "experts_active_mid": exp_active_mid,
             "context": int(context),
+            "batch": dyn_batch,
+            "ubatch": dyn_ubatch,
             "threads": int(threads),
             "threads_batch": int(threads),
         }

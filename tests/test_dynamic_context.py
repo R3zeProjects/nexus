@@ -1,0 +1,65 @@
+"""Tests for dynamic output context, adaptive prefill batching, and auto-continuation."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from nexus_simple.dynamic_context import (
+    classify_prompt_kind,
+    needs_continuation,
+    plan_dynamic_generation,
+    plan_dynamic_ram_cap_mib,
+    plan_memory_context_chars,
+    plan_qwen4_batch,
+)
+from nexus_simple.native_engine import NativeConfig
+
+
+def test_dynamic_generation_plan_adapts_by_task_and_context() -> None:
+    mcq = plan_dynamic_generation(
+        "What is O(1)?\nA) List\nB) Hash\nC) Tree\nD) Graph\nReply ANSWER: <letter>",
+        context=2048,
+    )
+    math = plan_dynamic_generation(
+        "Janet's ducks lay 16 eggs per day. How many dollars does she make? Solve step by step.",
+        context=2048,
+    )
+    code = plan_dynamic_generation(
+        "Write a Python function `def merge_intervals(intervals):` with full edge cases.",
+        context=2048,
+    )
+    assert mcq.task_kind == "mcq_short"
+    assert math.task_kind == "math_reasoning"
+    assert code.task_kind == "code_generation"
+    assert mcq.initial_tokens < math.initial_tokens <= code.max_total_tokens
+    assert code.recommended_batch == 512 and code.recommended_ubatch == 256
+
+
+def test_dynamic_memory_context_scales_with_window() -> None:
+    small = plan_memory_context_chars("short question", context=1024, output_reserve_tokens=256)
+    large = plan_memory_context_chars("short question", context=4096, output_reserve_tokens=256)
+    assert large > small >= 600
+
+
+def test_needs_continuation_detects_truncation() -> None:
+    assert needs_continuation("```python\ndef f(x):\n    return x", "length", "code_generation") is True
+    assert needs_continuation('{"city": "Kazan"', "length", "json_structured") is True
+    assert needs_continuation("Step 1: 48 * 3/8 = 18", "length", "math_reasoning") is True
+    assert needs_continuation("Step 1: 18.\nANSWER: 18", "stop", "math_reasoning") is False
+    assert needs_continuation("Final complete sentence.", "stop", "general") is False
+
+
+def test_qwen4_preset_uses_dynamic_prefill_batch(tmp_path: Path) -> None:
+    exe = tmp_path / "worker.exe"
+    model = tmp_path / "qwen4.gguf"
+    exe.write_bytes(b"")
+    model.write_bytes(b"")
+    cfg = NativeConfig.for_qwen4_budget(exe, model, preset="balanced", context=2048)
+    assert (cfg.batch, cfg.ubatch) == plan_qwen4_batch(2048) == (512, 256)
+    cfg_small = NativeConfig.for_qwen4_budget(exe, model, preset="balanced", context=256)
+    assert (cfg_small.batch, cfg_small.ubatch) == (256, 256)
+
+
+def test_dynamic_ram_cap_prevents_unbounded_chat_growth() -> None:
+    assert plan_dynamic_ram_cap_mib(mode="ask", total_ram_mib=32768) == 2800
+    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=16384) <= 6000
+    assert 8000 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=32768) <= 10240

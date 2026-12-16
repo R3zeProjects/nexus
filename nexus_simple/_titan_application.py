@@ -142,3 +142,95 @@ class ApplicationV1:
             raise self._error_type("memory_revision_unavailable")
         namespace = f"{self.namespace}:memory:{memory.ctrl.config.namespace}:{revision}"
         return self.generate(prompt, chat=True, system=system, max_tokens=max_tokens, namespace=namespace)
+
+    def generate_dynamic(
+        self,
+        prompt,
+        *,
+        chat=True,
+        system=None,
+        reasoning_effort="off",
+        min_tokens=48,
+        max_tokens=640,
+        cache=False,
+        reuse=False,
+        reset=True,
+        on_token=None,
+        namespace=None,
+    ):
+        """Adaptive output-context generation with seamless auto-continuation on truncation."""
+        from .dynamic_context import needs_continuation, plan_dynamic_generation
+
+        plan = plan_dynamic_generation(
+            prompt,
+            context=self.config.context,
+            min_tokens=min_tokens,
+            max_tokens=max_tokens,
+        )
+        res = self.generate(
+            prompt,
+            max_tokens=plan.initial_tokens,
+            chat=chat,
+            system=system,
+            reasoning_effort=reasoning_effort if chat else None,
+            cache=cache,
+            reuse=reuse,
+            reset=reset,
+            on_token=on_token,
+            namespace=namespace,
+        )
+        full_output = str(res.get("output") or "")
+        total_gen = int(res.get("generated_tokens") or 0)
+        total_decode_ms = float(res.get("decode_ms") or 0.0)
+        total_elapsed_ms = float(res.get("elapsed_ms") or 0.0)
+        rounds = 0
+        finish = res.get("finish_reason")
+
+        while (
+            rounds < plan.continue_rounds
+            and total_gen < plan.max_total_tokens
+            and needs_continuation(full_output, finish, plan.task_kind)
+        ):
+            rounds += 1
+            remaining = max(32, min(plan.max_total_tokens - total_gen, 256))
+            cont_prompt = (
+                f"{prompt}\n\n"
+                f"Here is your partial answer so far:\n{full_output}\n\n"
+                "Continue seamlessly from the exact point where you stopped to finish the answer. "
+                "Do not repeat earlier text."
+            )
+            nxt = self.generate(
+                cont_prompt,
+                max_tokens=remaining,
+                chat=chat,
+                system=system,
+                reasoning_effort=reasoning_effort if chat else None,
+                cache=False,
+                reuse=False,
+                reset=True,
+                on_token=on_token,
+                namespace=namespace,
+            )
+            chunk = str(nxt.get("output") or "")
+            if not chunk.strip():
+                break
+            sep = "" if (not full_output or full_output.endswith((" ", "\n")) or chunk.startswith((" ", "\n", ".", ","))) else " "
+            full_output = full_output + sep + chunk
+            total_gen += int(nxt.get("generated_tokens") or 0)
+            total_decode_ms += float(nxt.get("decode_ms") or 0.0)
+            total_elapsed_ms += float(nxt.get("elapsed_ms") or 0.0)
+            finish = nxt.get("finish_reason")
+            res = {**nxt}
+
+        res["output"] = full_output
+        res["generated_tokens"] = total_gen
+        res["decode_ms"] = total_decode_ms
+        res["elapsed_ms"] = total_elapsed_ms
+        res["finish_reason"] = finish
+        res["dynamic_plan"] = {
+            "task_kind": plan.task_kind,
+            "initial_tokens": plan.initial_tokens,
+            "max_total_tokens": plan.max_total_tokens,
+            "continuation_rounds": rounds,
+        }
+        return res

@@ -259,17 +259,22 @@ def make_config(args):
     worker = worker_path(args.build_dir, args.worker)
     qwen4_preset = getattr(args, "qwen4_preset", None)
     if qwen4_preset:
+        from nexus_simple.dynamic_context import plan_dynamic_ram_cap_mib
+
+        explicit_ram_cap = getattr(args, "ram_cap_mib", 0)
+        mode_name = "chat" if getattr(args, "cmd", "") == "chat" else "ask"
+        eff_ram_cap = int(explicit_ram_cap) if explicit_ram_cap else plan_dynamic_ram_cap_mib(mode=mode_name)
         return NativeConfig.for_qwen4_budget(
             worker,
             model,
             preset=qwen4_preset,
             vram_mib=gpu_mib if gpu_mib > 0 else None,
-            ram_cap_mib=int(getattr(args, "ram_cap_mib", 2800) or 2800),
+            ram_cap_mib=eff_ram_cap,
             context=ctx,
             threads=threads,
             device=device or "Vulkan0",
             request_timeout=args.timeout,
-            reuse=bool(args.reuse),
+            reuse=bool(args.reuse or getattr(args, "cmd", "") == "chat"),
         )
     if gpu_auto and gpu_mib == 0:
         device, gpu_mib = detect_gpu_budget(worker, explicit_device=device)
@@ -329,9 +334,21 @@ def run_prompt(session, args, prompt, flow, report=True, *, allow_reuse=False):
 
     use_reuse = bool(allow_reuse and session.config.reuse)
     req_flow = None if session.config.weight_only == "off" else flow
-    result = session.generate(prompt, chat=not args.raw, prefill_ring=req_flow, max_tokens=args.max_tokens,
-                              reasoning_effort=args.effort, cache=False, reset=not use_reuse, reuse=use_reuse,
-                              on_token=stream)
+    if getattr(args, "dynamic_output", False) and not args.raw and session.config.weight_only == "off":
+        result = session.generate_dynamic(
+            prompt,
+            chat=True,
+            reasoning_effort=args.effort or "off",
+            max_tokens=max(args.max_tokens, 512),
+            cache=False,
+            reuse=use_reuse,
+            reset=not use_reuse,
+            on_token=stream,
+        )
+    else:
+        result = session.generate(prompt, chat=not args.raw, prefill_ring=req_flow, max_tokens=args.max_tokens,
+                                  reasoning_effort=args.effort, cache=False, reset=not use_reuse, reuse=use_reuse,
+                                  on_token=stream)
     if report:
         print()
     elif "".join(chunks) != result["output"]:
@@ -479,6 +496,8 @@ def main():
             p.add_argument("--" + field, type=int, default=0, help="0 disables this guard")
         if name != "doctor":
             p.add_argument("--max-tokens", type=int, default=8 if name == "verify" else 64)
+            p.add_argument("--dynamic-output", action="store_true",
+                           help="Adapt output token budget to prompt complexity and auto-continue truncated replies")
             template = p.add_mutually_exclusive_group()
             template.add_argument("--raw", action="store_true", help="No chat template")
             template.add_argument("--effort", choices=("off", "low", "high", "xhigh"),

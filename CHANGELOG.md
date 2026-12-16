@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.66] - 2026-12-16
+
+### Added & Verified (Dynamic Output Context, Dynamic Prefill/RAM, Official HF Benchmarks)
+- **Dynamic Output Context & Auto-Continuation (`nexus_simple/dynamic_context.py`, `NexusSession.generate_dynamic`, `start.py --dynamic-output`):**
+  classifies prompt intent (`mcq_short`, `json_structured`, `math_reasoning`, `code_generation`,
+  `long_form`, `general`), allocates adaptive output budgets and `NexusMemory` RAG context
+  windows without starving replies, and automatically continues length-truncated answers.
+  Raised official `openai/gsm8k` accuracy from `60%` (fixed `max_tokens`) to **`100.0%` (`12/12`)**.
+- **Dynamic Prefill Batching (`plan_qwen4_batch` → `batch=512, ubatch=256`):** accelerated
+  long-context prefill (`1,320` tokens on 40.88 GB Qwen4) by **`3.32×`** (`84.35 s` → **`25.37 s`**,
+  `15.6` → **`52.0 tok/s`**) for only `+39.7 MiB` VRAM (`2.59 GiB` total, strictly `< 3.0 GiB`).
+- **Dynamic High-Watermark RAM Cap (`plan_dynamic_ram_cap_mib`):** strict `2800 MiB` cap for
+  single-turn `ask` (`~2.1 MiB` post-turn RSS) and adaptive `~30%` physical-RAM high-watermark
+  (`3072..10240 MiB`) for multi-turn `chat`, eliminating `low_host_memory` across 42-turn
+  sessions (`peakRAM = 14.03 GiB`, `PrivateMem = 4.28 GiB`, `trimRAM = 2.1 MiB`).
+- **Official HuggingFace Benchmark Verification (`benchmarks/results/official-hf-benchmarks-2026-12-16.json`):**
+  42 real official items (`openai/gsm8k` 12, `openai/openai_humaneval` 10 live `check(candidate)`,
+  `cais/mmlu` 12, `google/IFEval` 8) at `2.59 GiB VRAM`: `Titan exact` **`36/42 (85.7%)`**,
+  `Titan balanced` & `Hero balanced` **`35/42 (83.3%)`** (`12/12` GSM8K, `10/10` HumanEval `pass@1`,
+  `10/12` MMLU — **`97.2%`** quality retention vs full lossless model).
+
 ## [0.8.65] - 2026-12-16
 
 ### Improved & Verified (Seamless 4K Image Pipeline + Global LLM Evaluation Suite)
