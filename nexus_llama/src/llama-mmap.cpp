@@ -822,8 +822,24 @@ struct llama_mmap::impl {
         size = file->size();
 
         HANDLE hFile = (HANDLE) _get_osfhandle(file->file_id());
+        HANDLE hMapFile = hFile;
+        HANDLE hRandom = INVALID_HANDLE_VALUE;
+        if (prefetch == 0) {
+            // Demand-paged MoE/PLE reads are highly random: disable Windows sequential read-ahead bloat.
+            hRandom = ReOpenFile(
+                hFile,
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAG_RANDOM_ACCESS);
+            if (hRandom != INVALID_HANDLE_VALUE) {
+                hMapFile = hRandom;
+            }
+        }
 
-        hMapping = CreateFileMappingA(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+        hMapping = CreateFileMappingA(hMapFile, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (hRandom != INVALID_HANDLE_VALUE) {
+            CloseHandle(hRandom);
+        }
 
         if (hMapping == NULL) {
             DWORD error = GetLastError();

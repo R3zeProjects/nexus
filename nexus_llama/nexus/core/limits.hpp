@@ -269,11 +269,15 @@ inline bool exceeds_ram_cap(int ram_cap_mib) {
     return host_snapshot().rss > uint64_t(ram_cap_mib) * MiB;
 }
 
-inline void trim_ram_after_turn(int ram_cap_mib) {
-    if (!exceeds_ram_cap(ram_cap_mib)) return;
+inline void trim_ram_force() {
 #ifdef _WIN32
     SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
 #endif
+}
+
+inline void trim_ram_after_turn(int ram_cap_mib) {
+    if (!exceeds_ram_cap(ram_cap_mib)) return;
+    trim_ram_force();
 }
 
 struct Limits {

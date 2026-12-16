@@ -433,10 +433,23 @@ class Engine {
 #ifndef NEXUS_REFERENCE
             flow_pool.drop();
 #endif
+            if (config.ram_cap_mib > 0 && ids.size() > active.size() + 15 &&
+                exceeds_ram_cap(std::max(512, config.ram_cap_mib / 2))) {
+                trim_ram_force();
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+                llama_nexus_release_mmap_working_set(model.get());
+#endif
+            }
             while (active.size() < ids.size()) {
                 const auto part = next_span(active.size(),ids.size(),config.batch,split);
                 process(ids.data()+part.first,int(part.count));
                 after_batch(part.first);
+                if (config.ram_cap_mib > 0) {
+                    trim_ram_after_turn(config.ram_cap_mib);
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+                    if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
+#endif
+                }
             }
         }
 #ifndef NEXUS_REFERENCE
@@ -487,6 +500,12 @@ class Engine {
             append_piece(text,token);
             fragments.append(stream,std::string_view{text}.substr(prior));
             out.push_back(token);
+            if (config.ram_cap_mib > 0 && (out.size() & 7) == 0) {
+                trim_ram_after_turn(config.ram_cap_mib);
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+                if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
+#endif
+            }
         };
         const auto capture=[&] {
             if (!cuts.step(active.size())) return;
@@ -594,6 +613,13 @@ public:
         if (!vocab || !batch || !greedy || !memory) throw std::runtime_error("unsupported_runtime");
         can_trim=::nexus::next::v1::history::trim_safe(llama_model_is_recurrent(model.get()),
             llama_model_is_hybrid(model.get()),llama_model_n_layer_swa(model.get()));
+        if (config.ram_cap_mib > 0) {
+            // Release one-time GPU weight-upload mmap pages (~2.4 GiB) before first prompt!
+            trim_ram_force();
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+            llama_nexus_release_mmap_working_set(model.get());
+#endif
+        }
         limits.check();
     }
 

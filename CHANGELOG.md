@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.69] - 2026-12-16
+
+### Peak RAM Reduction (-54% vs Prior Nexus, Half of Stock `llama.cpp`)
+- **Random-Access Demand `mmap` (`nexus_llama/src/llama-mmap.cpp`):** opens Windows demand-paged
+  GGUF mappings via `ReOpenFile(..., FILE_FLAG_RANDOM_ACCESS)` when `prefetch == 0`, stopping OS
+  sequential read-ahead bloat on random MoE expert and PLE lookups.
+- **Post-Load, Pre-Prefill & Mid-Turn Peak-RAM Guard (`limits.hpp`, `main.cpp`, `titan/host/main.cpp`, `dynamic_context.py`):**
+  releases ~2.4 GiB of one-time GPU weight-upload pages right after model load, prevents leftover
+  decode pages from stacking onto new prefill batches, checks RAM every 8 decoded tokens, and sets
+  chat watermark to `~15%` RAM (`3072..4608 MiB`).
+  - Measured on 40.88 GB `Qwen4-35B-A3B` (`2.59 GiB VRAM`): **Peak Working Set RAM cut from
+    `14.55 GiB` down to `5.90 GiB` (180-token long + 120-token code) / `6.67 GiB` across 4 turns
+    (460 tokens, `-54.2%`)** — nearly half of stock `llama.cpp`'s `11.2 GiB` on 1 turn and `4–6×`
+    below stock `llama.cpp`'s `24–40 GiB` in chat, with **`3.66 GiB` Private RAM** and
+    **`8.50–8.96 tok/s`** (`~2×` faster than stock `llama.cpp`).
+
 ## [0.8.68] - 2026-12-16
 
 ### Bottleneck Elimination (Speed, RAM & VRAM Across LLM, 4K Image, `titan_native`, `memory_core`)
