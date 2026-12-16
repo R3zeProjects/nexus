@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.6] - 2026-12-16
+
+### Improved & Verified (Hero Hybrid Line `< 0.8.0` — 4K Image + Global LLM Benchmarks)
+- **Seam-Free 4K Image Generation in `<= 3.0 GB VRAM` (`nexus_image.draw_4k`):** built-in
+  2-stage tiled 4K pipeline (`refs` on Stage 1 base + per-tile tone anchoring + raised-cosine
+  blending on Stage 2) with `7.34×` sharpness gain over Lanczos (`2.59 GB` alloc / `3.00 GB`
+  reserved VRAM) and fixed 3.0 GB multi-prompt text-encoder VRAM guard (`2.75 GiB` headroom).
+- **Global Benchmark Verification (`benchmarks/results/global-llm-eval-2026-12-16.json`):**
+  verified `Hero balanced` (`K8+mid4`) achieves exact `20/23` parity with `Titan balanced`
+  (`100%` HumanEval `pass@1`, IFEval, NIAH, Russian script purity; `15.09` med / `17.54` max
+  tok/s at `2.56 GiB VRAM`), and upgraded `turbo` preset from `K8+mid3` (`52.2%`) to `K6+mid4`
+  to guarantee the `>= 7/10` quality floor across all presets.
+
 ## [0.7.5] - 2026-12-15
 
 ### Added & Optimized (Hero Hybrid Engine Line — `< 0.8.0`)

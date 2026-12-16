@@ -1,0 +1,35 @@
+{
+  "draw_4k_meta": {
+    "output_path": "C:\\Users\\r3ze\\.gemini\\antigravity\\brain\\a924a63f-81bc-438f-8592-bff3884879e5\\scratch\\img_4k_v2\\sea_4k_v2_3840x2160.png",
+    "size": [
+      3840,
+      2160
+    ],
+    "base_size": [
+      960,
+      544
+    ],
+    "tile_size": 768,
+    "tiles": 24,
+    "grid": [
+      6,
+      4
+    ],
+    "stage1_s": 24.09,
+    "stage2_s": 164.44,
+    "total_s": 188.53,
+    "profile": "nano"
+  },
+  "peak_vram_alloc_gb": 2.59,
+  "peak_vram_reserved_gb": 3.0,
+  "peak_ram_gb": 7.99,
+  "final_4k_mb": 6.84,
+  "laplacian_sharpness_4k": 21.3,
+  "laplacian_sharpness_lanczos_only": 2.9,
+  "sharpness_gain_x": 7.34,
+  "seam_ratio_v1": 1.113,
+  "seam_ratio_v2": 1.137,
+  "palette_corr_to_lighthouse": 0.412,
+  "multi_prompt_same_session_3gb_ok": true,
+  "multi_prompt_2_wall_s": 23.1
+}

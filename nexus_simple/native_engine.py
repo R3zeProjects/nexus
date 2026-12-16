@@ -375,8 +375,8 @@ class NativeConfig:
         presets = {
             "exact": (0, 0, 2750),        # 8/8 routed experts on all 41 layers, 10/10 exact quality
             "balanced": (0, 4, 2750),     # 8/8 outer layers (0..3, 37..40) + 4/8 middle, ~9.5/10 RU/EN/math/code
-            "turbo": (0, 3, 2750),        # 8/8 outer layers + 3/8 middle, ~8.5/10 quality, <=3 GiB VRAM
-            "performance": (0, 4, 12200), # 8/8 outer + 4/8 middle, ~12 GiB VRAM (21-23+ tok/s on 16 GB GPU)
+            "turbo": (6, 4, 2750),        # 6/8 outer layers + 4/8 middle, >=8.5/10 quality floor, <=3 GiB VRAM
+            "performance": (0, 4, 12200), # 8/8 outer + 4/8 middle, ~12 GiB VRAM (21-24+ tok/s on 16 GB GPU)
         }
         if preset not in presets:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")

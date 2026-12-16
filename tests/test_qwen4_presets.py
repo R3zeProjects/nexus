@@ -33,8 +33,8 @@ def test_qwen4_budget_presets_build_expected_cli(tmp_path: Path) -> None:
     assert bal.gpu_mib == 2750
 
     turbo = NativeConfig.for_qwen4_budget(exe, model, preset="turbo")
-    assert turbo.experts_active == 0
-    assert turbo.experts_active_mid == 3
+    assert turbo.experts_active == 6
+    assert turbo.experts_active_mid == 4
     assert turbo.gpu_mib == 2750
 
     perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance")
