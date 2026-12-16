@@ -482,6 +482,9 @@ extern "C" {
     GGML_API ggml_backend_buffer_t      ggml_backend_cpu_buffer_from_ptr(void * ptr, size_t size);
     GGML_API ggml_backend_buffer_type_t ggml_backend_cpu_buffer_type(void);
 
+    // Nexus: hard-bounded working-set guard checked between CPU graph splits and large tensor uploads (0 = disabled)
+    GGML_API void                       ggml_nexus_set_ram_cap_bytes(uint64_t bytes);
+
 #ifdef  __cplusplus
 }
 #endif
