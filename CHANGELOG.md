@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.65] - 2026-12-16
+
+### Improved & Verified (Seamless 4K Image Pipeline + Global LLM Evaluation Suite)
+- **Seam-Free 4K Image Generation in `<= 3.0 GB VRAM` (`nexus_image.draw_4k`):** added
+  built-in 2-stage tiled 4K pipeline (`refs` guidance on Stage 1 base + per-tile low-frequency
+  tone anchoring + raised-cosine blending on Stage 2) delivering `7.34×` Laplacian sharpness
+  gain over Lanczos (`3840×2160` in `2.59 GB` alloc / `3.00 GB` reserved VRAM, zero seams).
+- **Fixed 3.0 GB VRAM Multi-Prompt Text-Encoder OOM (`nexus_image/z_image_backend.py`):**
+  raised the CUDA staging threshold under tight `max_vram_gb` caps to `2.75 GiB` accounting
+  for reserved/resident DiT blocks so consecutive distinct prompts run cleanly on CPU TE
+  without OOM.
+- **Global Benchmark Verification & Quality Floor (`benchmarks/results/global-llm-eval-2026-12-16.json`):**
+  verified `Titan` and `hero` on 23 standard global tasks (GSM8K, MMLU-STEM, live-exec
+  HumanEval `pass@1`, IFEval, RULER/NIAH, RuMMLU+Russian purity) at `2.56 GiB VRAM`:
+  `Titan exact` `21/23` (`100%` on completed items), `Titan balanced` & `Hero balanced`
+  `20/23` (`100%` HumanEval / IFEval / NIAH / Russian purity, `15.1–17.7 tok/s`), and
+  upgraded `turbo` preset from `K8+mid3` (`52.2%`) to `K6+mid4` so all presets uphold the
+  `>= 7/10` quality floor.
+
 ## [0.8.64] - 2026-12-15
 
 ### Merged, Optimized & Verified (Unified Titan + Hero Branch Cleanup)

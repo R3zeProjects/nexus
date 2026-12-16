@@ -683,10 +683,14 @@ class HeavyZImageSession:
             te_dev = "cpu"
             if torch.cuda.is_available():
                 free_vram, _ = torch.cuda.mem_get_info()
-                # v0.5.3: Keep >= 2.0 GB VRAM free even while staging the 2.1 GB Qwen3-4B text encoder
+                # Keep >= 2.0 GB VRAM free even while staging the 2.1 GB Qwen3-4B text encoder.
+                # Under tight max_vram_gb caps (e.g. 3.0 GB), require >= 2.75 GiB free after
+                # accounting for reserved/resident DiT blocks so a 2nd prompt never OOMs.
                 cap = self.resource_profile.max_vram_gb
-                available = (float(cap) * (1 << 30) - torch.cuda.memory_allocated()) if cap is not None else free_vram
-                if free_vram >= int(4.2 * (1 << 30)) and available >= int(2.2 * (1 << 30)):
+                used_vram = max(torch.cuda.memory_allocated(), torch.cuda.memory_reserved())
+                available = (float(cap) * (1 << 30) - used_vram) if cap is not None else free_vram
+                required = int(2.75 * (1 << 30)) if cap is not None else int(2.2 * (1 << 30))
+                if free_vram >= int(4.2 * (1 << 30)) and available >= required:
                     te_dev = "cuda"
 
             # v0.5.7 (#4): Reuse RAM-resident quantized Qwen3-4B text encoder on cache misses (-3.5s/prompt!)

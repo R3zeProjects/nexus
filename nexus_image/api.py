@@ -84,6 +84,50 @@ def register_mode(
     return preset
 
 
+def _tile_positions(total: int, tile: int, min_overlap: int = 96) -> list[int]:
+    if total <= tile:
+        return [0]
+    stride = max(1, tile - min_overlap)
+    n_tiles = max(2, int((total - tile + stride - 1) // stride) + 1)
+    step = (total - tile) / float(n_tiles - 1)
+    pos = [int(round(i * step)) for i in range(n_tiles)]
+    pos[-1] = total - tile
+    return pos
+
+
+def _raised_cosine_tile_weight(h: int, w: int, feather: int = 96):
+    import numpy as np
+
+    wy = np.ones(h, dtype=np.float32)
+    wx = np.ones(w, dtype=np.float32)
+    fy = min(feather, h // 3)
+    fx = min(feather, w // 3)
+    if fy > 1:
+        ramp_y = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fy, dtype=np.float32)))
+        wy[:fy] = ramp_y
+        wy[-fy:] = ramp_y[::-1]
+    if fx > 1:
+        ramp_x = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fx, dtype=np.float32)))
+        wx[:fx] = ramp_x
+        wx[-fx:] = ramp_x[::-1]
+    return np.outer(wy, wx)[..., None]
+
+
+def _anchor_tile_tone(refined_f32, base_f32, strength: float = 0.65):
+    """Align per-tile mean/std gently to the upscaled Stage-1 base to prevent exposure seams."""
+    import numpy as np
+
+    if strength <= 0.0:
+        return refined_f32
+    ref_mean = refined_f32.mean(axis=(0, 1), keepdims=True)
+    ref_std = refined_f32.std(axis=(0, 1), keepdims=True) + 1e-4
+    base_mean = base_f32.mean(axis=(0, 1), keepdims=True)
+    base_std = base_f32.std(axis=(0, 1), keepdims=True) + 1e-4
+    scale = np.clip(base_std / ref_std, 0.78, 1.28)
+    matched = (refined_f32 - ref_mean) * scale + base_mean
+    return np.clip(refined_f32 * (1.0 - strength) + matched * strength, 0.0, 1.0)
+
+
 def _parse_size(size: int | tuple[int, int]) -> tuple[int, int]:
     if isinstance(size, (tuple, list)):
         return int(size[0]), int(size[1])
@@ -238,6 +282,135 @@ class NexusImage:
             use_slab_cache=self.use_slab_cache,
         )
 
+    def draw_4k(
+        self,
+        prompt: str,
+        output: str | Path,
+        *,
+        mode: str | None = None,
+        refs: str | Path | Sequence[str | Path | Any] | None = None,
+        tile_prompt: str | None = None,
+        target_size: tuple[int, int] = (3840, 2160),
+        base_size: tuple[int, int] | None = None,
+        tile_size: int = 768,
+        min_overlap: int = 112,
+        tile_strength: float = 0.30,
+        tone_anchor: float = 0.70,
+        steps: int | None = None,
+        seed: int = 42,
+        detail_enhance: float = 0.14,
+        grade: str | None = None,
+        optics: bool = False,
+        guidance_scale: float = 0.0,
+    ) -> dict[str, Any]:
+        """Seam-free 2-stage tiled 4K generation inside O(1) VRAM (works at <= 3.0 GB VRAM)."""
+        import tempfile
+        import time
+        import numpy as np
+        from PIL import Image
+        from .generative_diffusion import apply_detail_micro_enhance_np
+
+        target_w, target_h = int(target_size[0]), int(target_size[1])
+        if min(target_w, target_h) < 512:
+            raise ValueError("target_size must be at least 512px per side")
+        if base_size is None:
+            scale = min(1.0, (525000.0 / float(target_w * target_h)) ** 0.5)
+            bw = max(512, int(round((target_w * scale) / 32.0)) * 32)
+            bh = max(512, int(round((target_h * scale) / 32.0)) * 32)
+            base_size = (bw, bh)
+        else:
+            base_size = (int(base_size[0]), int(base_size[1]))
+
+        out_path = Path(output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        t_all = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="nexus-4k-") as td:
+            td_path = Path(td)
+            base_path = td_path / "base.png"
+            t_s1 = time.perf_counter()
+            s1_meta = self.draw(
+                prompt,
+                base_path,
+                mode=mode,
+                refs=refs,
+                size=base_size,
+                steps=steps,
+                seed=seed,
+                detail_enhance=0.0,
+                grade=None,
+                optics=False,
+                guidance_scale=guidance_scale,
+            )
+            stage1_s = time.perf_counter() - t_s1
+
+            t_s2 = time.perf_counter()
+            base_up = Image.open(base_path).convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
+            xs = _tile_positions(target_w, tile_size, min_overlap=min_overlap)
+            ys = _tile_positions(target_h, tile_size, min_overlap=min_overlap)
+            acc = np.zeros((target_h, target_w, 3), dtype=np.float32)
+            wacc = np.zeros((target_h, target_w, 1), dtype=np.float32)
+            feather = max(48, min_overlap)
+            weight = _raised_cosine_tile_weight(tile_size, tile_size, feather=feather)
+
+            refine_prompt = tile_prompt if tile_prompt is not None else prompt
+            tile_in = td_path / "tile_in.png"
+            tile_out = td_path / "tile_out.png"
+            tile_idx = 0
+            for y in ys:
+                for x in xs:
+                    tile_idx += 1
+                    crop_im = base_up.crop((x, y, x + tile_size, y + tile_size))
+                    crop_f32 = np.asarray(crop_im, dtype=np.float32) / 255.0
+                    crop_im.save(tile_in)
+                    self.draw(
+                        refine_prompt,
+                        tile_out,
+                        mode=mode,
+                        base_ref=tile_in,
+                        refs=None,
+                        strength=float(tile_strength),
+                        size=(tile_size, tile_size),
+                        steps=steps,
+                        seed=int(seed) + tile_idx,
+                        detail_enhance=0.0,
+                        grade=None,
+                        optics=False,
+                        guidance_scale=guidance_scale,
+                    )
+                    refined_f32 = np.asarray(Image.open(tile_out).convert("RGB"), dtype=np.float32) / 255.0
+                    refined_f32 = _anchor_tile_tone(refined_f32, crop_f32, strength=float(tone_anchor))
+                    acc[y : y + tile_size, x : x + tile_size] += refined_f32 * weight
+                    wacc[y : y + tile_size, x : x + tile_size] += weight
+
+            merged = np.clip(acc / np.maximum(wacc, 1e-6), 0.0, 1.0)
+            if detail_enhance > 0.0:
+                merged = apply_detail_micro_enhance_np(merged, strength=float(detail_enhance))
+            if grade:
+                from .style_engine import apply_style_grading_np
+
+                merged = apply_style_grading_np(merged, grade)
+            if optics:
+                from .photoreal import apply_photoreal_camera_optics
+
+                merged = apply_photoreal_camera_optics(merged)
+            final_im = Image.fromarray((np.clip(merged, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
+            final_im.save(out_path, optimize=True)
+            stage2_s = time.perf_counter() - t_s2
+
+        return {
+            "output_path": str(out_path),
+            "size": (target_w, target_h),
+            "base_size": base_size,
+            "tile_size": tile_size,
+            "tiles": len(xs) * len(ys),
+            "grid": (len(xs), len(ys)),
+            "stage1_s": round(stage1_s, 2),
+            "stage2_s": round(stage2_s, 2),
+            "total_s": round(time.perf_counter() - t_all, 2),
+            "profile": self.profile_name,
+            "stage1_meta": s1_meta,
+        }
+
     def edit(
         self,
         image: str | Path | Any,
@@ -350,6 +523,61 @@ def draw(
         refs=refs,
         strength=strength,
         size=size,
+        steps=steps,
+        seed=seed,
+        detail_enhance=detail_enhance,
+        grade=grade,
+        optics=optics,
+    )
+
+
+def draw_4k(
+    prompt: str,
+    output: str | Path,
+    *,
+    profile: str = "nano",
+    spec: str | None = None,
+    mode: str = "photo",
+    refs: str | Path | Sequence[str | Path | Any] | None = None,
+    tile_prompt: str | None = None,
+    target_size: tuple[int, int] = (3840, 2160),
+    base_size: tuple[int, int] | None = None,
+    tile_size: int = 768,
+    min_overlap: int = 112,
+    tile_strength: float = 0.30,
+    tone_anchor: float = 0.70,
+    steps: int | None = None,
+    seed: int = 42,
+    detail_enhance: float = 0.14,
+    grade: str | None = None,
+    optics: bool = False,
+    max_vram_gb: float | None = 3.0,
+    max_ram_gb: float | None = 3.0,
+    model_dir: str | Path = DEFAULT_Z_IMAGE_DIR,
+    cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """One-line seam-free 4K generation in <= 3 GB VRAM (2-stage base + tone-anchored tiled refinement)."""
+    return NexusImage(
+        profile,
+        spec=spec,
+        mode=mode,
+        max_vram_gb=max_vram_gb,
+        max_ram_gb=max_ram_gb,
+        model_dir=model_dir,
+        cache_dir=cache_dir,
+        **overrides,
+    ).draw_4k(
+        prompt,
+        output,
+        refs=refs,
+        tile_prompt=tile_prompt,
+        target_size=target_size,
+        base_size=base_size,
+        tile_size=tile_size,
+        min_overlap=min_overlap,
+        tile_strength=tile_strength,
+        tone_anchor=tone_anchor,
         steps=steps,
         seed=seed,
         detail_enhance=detail_enhance,

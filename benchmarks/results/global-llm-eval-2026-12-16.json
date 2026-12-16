@@ -1,0 +1,602 @@
+{
+  "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+  "elapsed_s": 1033.4,
+  "benchmarks": [
+    "GSM8K (5)",
+    "MMLU-STEM (6)",
+    "HumanEval pass@1 (4)",
+    "IFEval (4)",
+    "RULER/NIAH (1)",
+    "RuMMLU+Purity (3)"
+  ],
+  "results": [
+    {
+      "profile": "Titan 0.8.65 exact",
+      "executable": "C:\\titan-win-vulkan\\bin\\nexus-engine-titan.exe",
+      "experts_active_mid": 0,
+      "vram_gib": 2.56,
+      "median_tps": 11.17,
+      "max_tps": 12.19,
+      "scores": {
+        "gsm8k": "3/5 (60%)",
+        "mmlu_stem": "6/6 (100%)",
+        "humaneval_pass1": "4/4 (100%)",
+        "ifeval": "4/4 (100%)",
+        "niah_ruler": "1/1 (100%)",
+        "ru_mmlu_purity": "3/3 (100%)",
+        "overall": "21/23 (91.3%)"
+      },
+      "overall_pct": 91.3,
+      "details": {
+        "gsm8k": [
+          {
+            "id": "gsm1",
+            "ok": true,
+            "out": "Janet's ducks lay 16 eggs per day.\n\nShe uses 3 for breakfast and 4 for muffins, so she uses 3 + 4 = 7 eggs.\n\nShe sells the remainder: 16 - 7"
+          },
+          {
+            "id": "gsm2",
+            "ok": false,
+            "out": "Let's work through this step by step.\n\n**Step 1: Start with 48 apples.**\n\n**Step 2: Sells 3/8 of them in the morning.**\n3/8 of 48 = (3 × 48)"
+          },
+          {
+            "id": "gsm3",
+            "ok": false,
+            "out": "Starting with the original production rate:\n\n**Step 1: Calculate the new production rate after the upgrade.**\n- Original rate = 240 widgets "
+          },
+          {
+            "id": "gsm4",
+            "ok": true,
+            "out": "Two trains approach each other, so their speeds combine:\n\n- Combined speed = 60 + 70 = 130 km/h\n- Distance apart = 390 km\n- Time until they "
+          },
+          {
+            "id": "gsm5",
+            "ok": true,
+            "out": "Let me work through this step by step.\n\n**Monday:** Maria reads 40 pages.\n\n**Tuesday:** She reads twice as many as Monday = 2 × 40 = 80 page"
+          }
+        ],
+        "mmlu": [
+          {
+            "id": "mmlu_cs",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_phys",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "id": "mmlu_math",
+            "ok": true,
+            "out": "ANSWER: D"
+          },
+          {
+            "id": "mmlu_bio",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_sec",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "id": "mmlu_hist",
+            "ok": true,
+            "out": "ANSWER: B"
+          }
+        ],
+        "humaneval": [
+          {
+            "id": "he_merge",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_paren",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_kth",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_rle",
+            "ok": true,
+            "err": null
+          }
+        ],
+        "ifeval": [
+          {
+            "id": "if_json",
+            "ok": true,
+            "out": "```json\n{\n  \"model\": \"Qwen4\",\n  \"params_b\": 35,\n  \"open_weights\": true\n}\n```"
+          },
+          {
+            "id": "if_bullets",
+            "ok": true,
+            "out": "- Data privacy is enhanced since sensitive information never leaves your device or local network.\n- Reduced latency enab"
+          },
+          {
+            "id": "if_forbid",
+            "ok": true,
+            "out": "RAM temporarily stores data that the CPU needs quick access to while running programs."
+          },
+          {
+            "id": "if_upper",
+            "ok": true,
+            "out": "MARS EARTH VENUS JUPITER"
+          }
+        ],
+        "niah": {
+          "ok": true,
+          "out": "Based on Log 13, here are the extracted details:\n\n*   **Vault Passcode:** ORION-4829\n*   **Operator Name:** Dr. Viktor Sokolov\n*   **Quota:** 912 GiB"
+        },
+        "ru": [
+          {
+            "id": "ru_mcq1",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_mcq2",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_explain",
+            "ok": true,
+            "cjk": false,
+            "out": "Индексация в SQL-базах данных нужна для ускорения поиска и извлечения данных, позволяя системе находить нужные записи без полного перебора в"
+          }
+        ]
+      }
+    },
+    {
+      "profile": "Titan 0.8.65 balanced",
+      "executable": "C:\\titan-win-vulkan\\bin\\nexus-engine-titan.exe",
+      "experts_active_mid": 4,
+      "vram_gib": 2.56,
+      "median_tps": 15.1,
+      "max_tps": 17.66,
+      "scores": {
+        "gsm8k": "3/5 (60%)",
+        "mmlu_stem": "5/6 (83%)",
+        "humaneval_pass1": "4/4 (100%)",
+        "ifeval": "4/4 (100%)",
+        "niah_ruler": "1/1 (100%)",
+        "ru_mmlu_purity": "3/3 (100%)",
+        "overall": "20/23 (87.0%)"
+      },
+      "overall_pct": 87.0,
+      "details": {
+        "gsm8k": [
+          {
+            "id": "gsm1",
+            "ok": true,
+            "out": "Let me work through this step by step.\n\nJanet's ducks lay 16 eggs per day.\n\nShe uses some for herself:\n- 3 eggs for breakfast\n- 4 eggs for m"
+          },
+          {
+            "id": "gsm2",
+            "ok": true,
+            "out": "Starting with 48 apples:\n\n**Morning sales:** 3/8 of 48 = 18 apples sold → 48 − 18 = 30 apples remaining\n\n**Delivery:** Receives 15 more appl"
+          },
+          {
+            "id": "gsm3",
+            "ok": false,
+            "out": "## Solution\n\n**Step 1: Find the new production rate after the upgrade.**\n\nOriginal rate: 240 widgets/hour\nSpeed increase: 25%\n\nNew rate = 24"
+          },
+          {
+            "id": "gsm4",
+            "ok": true,
+            "out": "Two trains moving toward each other close the gap at their combined speed:\n\n**Relative speed** = 60 + 70 = 130 km/h\n\n**Time to meet** = Dist"
+          },
+          {
+            "id": "gsm5",
+            "ok": false,
+            "out": "Maria reads 40 pages on Monday.\n\nOn Tuesday, she reads twice as many as Monday: 40 × 2 = 80 pages.\n\nOn Wednesday, she reads half of Tuesday'"
+          }
+        ],
+        "mmlu": [
+          {
+            "id": "mmlu_cs",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_phys",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "id": "mmlu_math",
+            "ok": false,
+            "out": "det(2A) = 2³ · det(A) = 8 · 3 = 24"
+          },
+          {
+            "id": "mmlu_bio",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_sec",
+            "ok": true,
+            "out": "**ANSWER: C**"
+          },
+          {
+            "id": "mmlu_hist",
+            "ok": true,
+            "out": "ANSWER: B"
+          }
+        ],
+        "humaneval": [
+          {
+            "id": "he_merge",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_paren",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_kth",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_rle",
+            "ok": true,
+            "err": null
+          }
+        ],
+        "ifeval": [
+          {
+            "id": "if_json",
+            "ok": true,
+            "out": "```json\n{\n  \"model\": \"Qwen4\",\n  \"params_b\": 35,\n  \"open_weights\": true\n}\n```"
+          },
+          {
+            "id": "if_bullets",
+            "ok": true,
+            "out": "- Data privacy and security are enhanced as sensitive information never leaves the local device.\n- Reduced latency enabl"
+          },
+          {
+            "id": "if_forbid",
+            "ok": true,
+            "out": "RAM temporarily stores data that a computer needs while running programs, allowing it to access information quickly."
+          },
+          {
+            "id": "if_upper",
+            "ok": true,
+            "out": "MARS, JUPITER, SATURN, VENUS"
+          }
+        ],
+        "niah": {
+          "ok": true,
+          "out": "Based on the log provided, here are the extracted details found in **Log 13**:\n\n*   **Vault Passcode:** ORION-4829\n*   **Operator Name:** Dr. Viktor Sokolov\n*  "
+        },
+        "ru": [
+          {
+            "id": "ru_mcq1",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_mcq2",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_explain",
+            "ok": true,
+            "cjk": false,
+            "out": "Индексация в SQL-базах данных нужна для ускорения поиска и извлечения данных из таблиц, аналогично тому, как предметный указатель в книге по"
+          }
+        ]
+      }
+    },
+    {
+      "profile": "Hero 0.7.6 balanced",
+      "executable": "C:\\hero-win-vulkan\\bin\\nexus-engine.exe",
+      "experts_active_mid": 4,
+      "vram_gib": 2.56,
+      "median_tps": 15.09,
+      "max_tps": 17.54,
+      "scores": {
+        "gsm8k": "3/5 (60%)",
+        "mmlu_stem": "5/6 (83%)",
+        "humaneval_pass1": "4/4 (100%)",
+        "ifeval": "4/4 (100%)",
+        "niah_ruler": "1/1 (100%)",
+        "ru_mmlu_purity": "3/3 (100%)",
+        "overall": "20/23 (87.0%)"
+      },
+      "overall_pct": 87.0,
+      "details": {
+        "gsm8k": [
+          {
+            "id": "gsm1",
+            "ok": true,
+            "out": "Let me work through this step by step.\n\nJanet's ducks lay 16 eggs per day.\n\nShe uses some for herself:\n- 3 eggs for breakfast\n- 4 eggs for m"
+          },
+          {
+            "id": "gsm2",
+            "ok": true,
+            "out": "Starting with 48 apples:\n\n**Morning sales:** 3/8 of 48 = 18 apples sold → 48 − 18 = 30 apples remaining\n\n**Delivery:** Receives 15 more appl"
+          },
+          {
+            "id": "gsm3",
+            "ok": false,
+            "out": "## Solution\n\n**Step 1: Find the new production rate after the upgrade.**\n\nOriginal rate: 240 widgets/hour\nSpeed increase: 25%\n\nNew rate = 24"
+          },
+          {
+            "id": "gsm4",
+            "ok": true,
+            "out": "Two trains moving toward each other close the gap at their combined speed:\n\n**Relative speed** = 60 + 70 = 130 km/h\n\n**Time to meet** = Dist"
+          },
+          {
+            "id": "gsm5",
+            "ok": false,
+            "out": "Maria reads 40 pages on Monday.\n\nOn Tuesday, she reads twice as many as Monday: 40 × 2 = 80 pages.\n\nOn Wednesday, she reads half of Tuesday'"
+          }
+        ],
+        "mmlu": [
+          {
+            "id": "mmlu_cs",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_phys",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "id": "mmlu_math",
+            "ok": false,
+            "out": "det(2A) = 2³ · det(A) = 8 · 3 = 24"
+          },
+          {
+            "id": "mmlu_bio",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "mmlu_sec",
+            "ok": true,
+            "out": "**ANSWER: C**"
+          },
+          {
+            "id": "mmlu_hist",
+            "ok": true,
+            "out": "ANSWER: B"
+          }
+        ],
+        "humaneval": [
+          {
+            "id": "he_merge",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_paren",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_kth",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_rle",
+            "ok": true,
+            "err": null
+          }
+        ],
+        "ifeval": [
+          {
+            "id": "if_json",
+            "ok": true,
+            "out": "```json\n{\n  \"model\": \"Qwen4\",\n  \"params_b\": 35,\n  \"open_weights\": true\n}\n```"
+          },
+          {
+            "id": "if_bullets",
+            "ok": true,
+            "out": "- Data privacy and security are enhanced as sensitive information never leaves the local device.\n- Reduced latency enabl"
+          },
+          {
+            "id": "if_forbid",
+            "ok": true,
+            "out": "RAM temporarily stores data that a computer needs while running programs, allowing it to access information quickly."
+          },
+          {
+            "id": "if_upper",
+            "ok": true,
+            "out": "MARS, JUPITER, SATURN, VENUS"
+          }
+        ],
+        "niah": {
+          "ok": true,
+          "out": "Based on the log provided, here are the extracted details found in **Log 13**:\n\n*   **Vault Passcode:** ORION-4829\n*   **Operator Name:** Dr. Viktor Sokolov\n*  "
+        },
+        "ru": [
+          {
+            "id": "ru_mcq1",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_mcq2",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_explain",
+            "ok": true,
+            "cjk": false,
+            "out": "Индексация в SQL-базах данных нужна для ускорения поиска и извлечения данных из таблиц, аналогично тому, как предметный указатель в книге по"
+          }
+        ]
+      }
+    },
+    {
+      "profile": "Hero 0.7.6 turbo",
+      "executable": "C:\\hero-win-vulkan\\bin\\nexus-engine.exe",
+      "experts_active_mid": 3,
+      "vram_gib": 2.56,
+      "median_tps": 15.76,
+      "max_tps": 18.12,
+      "scores": {
+        "gsm8k": "2/5 (40%)",
+        "mmlu_stem": "3/6 (50%)",
+        "humaneval_pass1": "1/4 (25%)",
+        "ifeval": "2/4 (50%)",
+        "niah_ruler": "1/1 (100%)",
+        "ru_mmlu_purity": "3/3 (100%)",
+        "overall": "12/23 (52.2%)"
+      },
+      "overall_pct": 52.2,
+      "details": {
+        "gsm8k": [
+          {
+            "id": "gsm1",
+            "ok": true,
+            "out": "Janet's ducks lay 16 eggs per day. She eats 3 for breakfast and bakes muffins with them. 3 + 4 = 7 eggs used. 16 - 7 = 9 eggs remain. She se"
+          },
+          {
+            "id": "gsm2",
+            "ok": false,
+            "out": "Let me work through this step by step:\n\n**Step 1: Apples sold in the morning**\n- 3/8 of 48 = (3 × 48) / 8 = 144 / 8 = 18 apples sold\n\n**Step"
+          },
+          {
+            "id": "gsm3",
+            "ok": true,
+            "out": "The rate is 240 × 1.25 = 300 widgets/hour. In 2 hours: 300 × 2 = 600 widgets. With 10% failing QC: 600 × 0.9 = 540 passing.\n\nANSWER: 540"
+          },
+          {
+            "id": "gsm4",
+            "ok": false,
+            "out": "Two trains are moving toward each other, so their combined speed is 60 + 70 = 130 km/h.\n\nTo find the time until they meet, divide the distan"
+          },
+          {
+            "id": "gsm5",
+            "ok": false,
+            "out": "Let's break down the reading for each day to find the total number of pages read.\n\n**1. Pages read on Monday:**\nThe problem states Maria rea"
+          }
+        ],
+        "mmlu": [
+          {
+            "id": "mmlu_cs",
+            "ok": false,
+            "out": "ANSWER: D"
+          },
+          {
+            "id": "mmlu_phys",
+            "ok": false,
+            "out": "The question asks which quantity equals zero for an ideal ga"
+          },
+          {
+            "id": "mmlu_math",
+            "ok": true,
+            "out": "ANSWER: D\n\nThe question asks for det(2A) given det(A) = 3 fo"
+          },
+          {
+            "id": "mmlu_bio",
+            "ok": false,
+            "out": "The citric acid cycle (Krebs cycle) takes place in the mitoc"
+          },
+          {
+            "id": "mmlu_sec",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "id": "mmlu_hist",
+            "ok": true,
+            "out": "ANSWER: B"
+          }
+        ],
+        "humaneval": [
+          {
+            "id": "he_merge",
+            "ok": true,
+            "err": null
+          },
+          {
+            "id": "he_paren",
+            "ok": false,
+            "err": "SyntaxError: invalid syntax (<string>, line 3)"
+          },
+          {
+            "id": "he_kth",
+            "ok": false,
+            "err": "TypeError: '>' not supported between instances of 'int' and 'NoneType'"
+          },
+          {
+            "id": "he_rle",
+            "ok": false,
+            "err": "SyntaxError: invalid character '→' (U+2192) (<string>, line 3)"
+          }
+        ],
+        "ifeval": [
+          {
+            "id": "if_json",
+            "ok": true,
+            "out": "# Reading\n\n```json\n{\n  \"model\": \"Qwen4\",\n  \"params_b\": \"35\",\n  \"open_weights\": true\n}\n```\n\n## Reasoning\n\n- **model**: Th"
+          },
+          {
+            "id": "if_bullets",
+            "ok": true,
+            "out": "- **Privacy preservation**: Local AI processes data on-device, eliminating the need to send sensitive user data to remot"
+          },
+          {
+            "id": "if_forbid",
+            "ok": false,
+            "out": "RAM is a form of computer memory that is volatile."
+          },
+          {
+            "id": "if_upper",
+            "ok": false,
+            "out": "Mars, Jupiter, Neptune, Venus"
+          }
+        ],
+        "niah": {
+          "ok": true,
+          "out": "## Extracted Information\n\n- **Vault passcode:** ORION-4829\n- **Operator name:** Dr. Viktor Sokolov\n- **Quota:** 912 GiB\n\n*(All three values found in Log 13, the"
+        },
+        "ru": [
+          {
+            "id": "ru_mcq1",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B\n\nAlso checking: the file was created successfully. Let me verify it's accessible.ANSWER"
+          },
+          {
+            "id": "ru_mcq2",
+            "ok": true,
+            "cjk": false,
+            "out": "ANSWER: B"
+          },
+          {
+            "id": "ru_explain",
+            "ok": true,
+            "cjk": false,
+            "out": "indexation: the file:\nI need to investigate this\nSQL-индекс — это отдельный физический структурированный объект, который создаёт сервисный р"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@ from .ai_composer import (
     expand_ai_scene_spec,
 )
 from .rewriting_pipeline import ImageRewriteRequest, ImageRewriteResult, ImageRewritingPipeline
-from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, edit, register_mode, resolve_image_mode
+from .api import IMAGE_MODES, ImageModePreset, NexusImage, draw, draw_4k, edit, register_mode, resolve_image_mode
 from .reference_bank import analyze_references, harmonize_image_with_references, resolve_reference_paths
 from .continuity import (
     SceneAnchor,
@@ -142,6 +142,7 @@ __all__ = [
     "detect_prefabs_from_prompt",
     "diffuse_edge_locked_np",
     "draw",
+    "draw_4k",
     "edit",
     "edit_image_region",
     "estimate_pseudo_depth_and_regions",
