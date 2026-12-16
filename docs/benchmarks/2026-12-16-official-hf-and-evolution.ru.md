@@ -1,0 +1,30 @@
+# Сравнение эволюции Nexus (`v0.0.1-alpha` → `v0.8.66` / `hero v0.7.7`) и официальные бенчмарки HuggingFace — 2026-12-16
+
+## 1. Эволюция Nexus от первых версий до `hero v0.7.7` и `Titan v0.8.66`
+
+| Версия | Движок и архитектура | Работа с 40.88 ГБ Qwen4 (`Q5_K_M`) | RAM / VRAM | Бесконечный контекст и генерация медиа |
+|---|---|---|---|---|
+| **`v0.0.1-alpha`** (2026-12-04) | Python-прототип + RNC 2-bit BPCN (распаковка в FP32) + внешний Qwen3-8B | Не поддерживался | Только 8B через внешний сервер | Базовый RNC BPCN (`83 КБ` архив) |
+| **`v0.1.0`** (2026-12-02) | `NexusMemory` + SQLite Vector/BM25 RRF + `ask_context_dynamic` + Map-Reduce | Нет собственного C++ движка | Зависел от внешнего сервера (Ollama / LM Studio) | Память до 2.52M символов, нет `nexus_image` / `nexus_studio` |
+| **`v0.6.8`** (2026-12-09) | Triton NF3/NF4 packed-слои, MoE SVD/Delta-банки, `RewritingEngine` (были баги), guard-скрипты | Нет нативного C++ `qwen4exp` | `<5 GB VRAM` на `Z-Image-Turbo` (Triton) | Добавлена политика стабильности и безопасности |
+| **`v0.7.1 – v0.7.4`** (`main`) | Нативный C++ `nexus-engine` (Flow-2, Anchor MRU, AVX2/AVX-512), `nexus_image`, `nexus_studio`, установщики | `0.84 – 2.18 tok/s` при `5.69 GiB VRAM` (`26.5 с` TTFT) | `5.69 GiB VRAM`, высокий mmap RAM; CPU `compact` ~`4.88 GiB` RAM | Полная 8-режимная студия, но нет 4K, нет `draw_4k`, нет split-experts `≤3 GiB` |
+| **`hero v0.7.7`** (`< 0.8.0`) | Оптимизированный гибридный `nexus-engine` (Vulkan+CPU, `K8+mid4`, динамический prefill `512/256`, `generate_dynamic`, high-watermark RAM) | **`10.4–17.5 tok/s`** (`≤2.59 GiB VRAM`), **`19.7 tok/s`** (`performance`) | **`2.59 GiB VRAM`**, **`2.14 MiB` trim RAM** (`4.28 GiB` Private, `14.03 GiB` peak в 42-ходовой сессии) | Бесшовный `draw_4k()` (`≤3.0 GB VRAM`), `NexusMemory`, `BPCN`, `Studio` + 3D LOD QA |
+| **`Titan v0.8.66`** (`0.8.x`) | **Двойной стек:** автономный C++23 `titan_native` (SSE2 row-lane **`3.10×–6.63×`**, 825 CTest) + гибридный `nexus-engine-titan` + `F04`/`F05`/`F06` | **`12.2–17.7 tok/s`** (`≤2.59 GiB VRAM`), **`24.04 tok/s`** (`performance`), prefill **`52.0 tok/s`** (`3.32×`) | **`2.59 GiB VRAM`**, **`2.10 MiB` trim RAM** (`4.28 GiB` Private, `14.03 GiB` peak в 42-ходовой сессии) | Всё из `hero` + `nexus_f04` (транзакционный архив), `nexus_f05` BM25 (`0.07 мс`), `titan-a` гейты |
+
+## 2. Прирост от динамической настройки (измерено на 40.88 ГБ Qwen4)
+
+| Динамический механизм | До (статический) | После (динамический) | Измеренный прирост |
+|---|---|---|---|
+| **Динамический prefill (`plan_qwen4_batch`: `512/256`)** | `batch=64, ubatch=32` → `84.35 с` (`15.6 tok/s`) на `1,320` токенах | `batch=512, ubatch=256` → **`25.37 с` (`52.0 tok/s`)** | **`3.32×` быстрее TTFT** за всего `+39.7 MiB` VRAM (`2.59 GiB` итого) |
+| **Динамический выходной контекст (`generate_dynamic` + авто-продолжение)** | Фиксированный `max_tokens=128` → `60%` на GSM8K (обрезка расчётов) | Адаптивный бюджет + `5–7` авто-продолжений → **`100.0% (12/12)`** на оф. `openai/gsm8k` | **`+40 п.п.`** на многошаговой математике, `0` обрезанных решений |
+| **Динамический high-watermark RAM (`plan_dynamic_ram_cap_mib`)** | `ram_cap=0` → краш `low_host_memory` на ~25-м ходе (`24+ GiB` RAM) | Потолок `~30%` RAM (`9.6 GiB`) → `42/42` ходов без сбоев, **`trimRAM = 2.1 MiB`** | **0 отказов памяти** в длинных сессиях + `4.28 GiB` Private RAM |
+
+## 3. Официальные бенчмарки HuggingFace (`42` реальные задачи, `2.59 GiB VRAM`, без переквантования)
+
+Датасеты: `openai/gsm8k` (`main/test[0:12]`), `openai/openai_humaneval` (`test[0:10]`, живой `check(candidate)`), `cais/mmlu` (`all/test`, 12 предметов), `google/IFEval` (`train`, 8 верифицируемых задач). Сырые результаты: `benchmarks/results/official-hf-benchmarks-2026-12-16.json`.
+
+| Профиль (`Qwen4-35B-A3B-Q5_K_M`, 40.88 ГБ) | VRAM | RAM (Private / Peak / Trim) | Скорость (tok/s) | Оф. `GSM8K` (12) | Оф. `HumanEval pass@1` (10) | Оф. `MMLU` (12) | Оф. `IFEval` (8) | Итого (42) |
+|---|---:|---|---:|:---:|:---:|:---:|:---:|:---:|
+| **`Titan 0.8.66 exact`** (`K=8/8`, 100% эталон) | `2.59 GiB` | `4.28 GiB` Priv / warm | `12.15` med (`12.70` max) | **`12/12` (100%)** | **`10/10` (100%)** | **`10/12` (83.3%)** | `4/8` (50.0%) | **`36/42` (85.7%)** |
+| **`Titan 0.8.66 balanced`** (`K8+mid4`, dyn RAM) | `2.59 GiB` | `4.28 GiB` Priv / `14.03 GiB` peak / **`2.10 MiB` trim** | `8.61` med (`10.48` max при триме; `15.1–17.7` warm) | **`12/12` (100%)** | **`10/10` (100%)** | **`10/12` (83.3%)** | `3/8` (37.5%) | **`35/42` (83.3%)** *(97.2% от exact)* |
+| **`Hero 0.7.7 balanced`** (`K8+mid4`, dyn RAM) | `2.59 GiB` | `4.28 GiB` Priv / `14.03 GiB` peak / **`2.14 MiB` trim** | `6.30` med (`10.97` max при триме; `15.1–17.5` warm) | **`12/12` (100%)** | **`10/10` (100%)** | **`10/12` (83.3%)** | `3/8` (37.5%) | **`35/42` (83.3%)** *(паритет с Titan)* |

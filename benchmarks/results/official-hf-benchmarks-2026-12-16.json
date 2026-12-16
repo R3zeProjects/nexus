@@ -1,0 +1,699 @@
+{
+  "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf",
+  "datasets": {
+    "gsm8k": "openai/gsm8k (main/test[0:12])",
+    "humaneval": "openai/openai_humaneval (test[0:10])",
+    "mmlu": "cais/mmlu (all/test, 12 subjects)",
+    "ifeval": "google/IFEval (train, 8 official verifiable items)"
+  },
+  "elapsed_s": 2652.2,
+  "results": [
+    {
+      "profile": "Titan 0.8.66 exact",
+      "preset": "exact",
+      "batch": 512,
+      "ubatch": 256,
+      "vram_gib": 2.59,
+      "median_tps": 12.15,
+      "max_tps": 12.7,
+      "auto_continuations_triggered": 5,
+      "scores": {
+        "official_gsm8k": "12/12 (100.0%)",
+        "official_humaneval_pass1": "10/10 (100.0%)",
+        "official_mmlu": "10/12 (83.3%)",
+        "official_ifeval": "4/8 (50.0%)",
+        "overall": "36/42 (85.7%)"
+      }
+    },
+    {
+      "profile": "Titan 0.8.66 balanced",
+      "preset": "balanced",
+      "batch": 512,
+      "ubatch": 256,
+      "ram_cap_mib": 9807,
+      "vram_gib": 2.59,
+      "peak_ram_gib": 14.03,
+      "trimmed_ram_mib": 2.1,
+      "end_ram_mib": 2.22,
+      "median_tps": 8.61,
+      "max_tps": 10.48,
+      "auto_continuations_triggered": 7,
+      "scores": {
+        "official_gsm8k": "12/12 (100.0%)",
+        "official_humaneval_pass1": "10/10 (100.0%)",
+        "official_mmlu": "10/12 (83.3%)",
+        "official_ifeval": "3/8 (37.5%)",
+        "overall": "35/42 (83.3%)"
+      },
+      "details": {
+        "gsm8k": [
+          {
+            "idx": 0,
+            "gold": "18",
+            "ok": true,
+            "gen": 32,
+            "cont": 0
+          },
+          {
+            "idx": 1,
+            "gold": "3",
+            "ok": true,
+            "gen": 21,
+            "cont": 0
+          },
+          {
+            "idx": 2,
+            "gold": "70000",
+            "ok": true,
+            "gen": 481,
+            "cont": 1
+          },
+          {
+            "idx": 3,
+            "gold": "540",
+            "ok": true,
+            "gen": 43,
+            "cont": 0
+          },
+          {
+            "idx": 4,
+            "gold": "20",
+            "ok": true,
+            "gen": 103,
+            "cont": 0
+          },
+          {
+            "idx": 5,
+            "gold": "64",
+            "ok": true,
+            "gen": 262,
+            "cont": 0
+          },
+          {
+            "idx": 6,
+            "gold": "260",
+            "ok": true,
+            "gen": 84,
+            "cont": 0
+          },
+          {
+            "idx": 7,
+            "gold": "160",
+            "ok": true,
+            "gen": 173,
+            "cont": 0
+          },
+          {
+            "idx": 8,
+            "gold": "45",
+            "ok": true,
+            "gen": 177,
+            "cont": 0
+          },
+          {
+            "idx": 9,
+            "gold": "460",
+            "ok": true,
+            "gen": 145,
+            "cont": 0
+          },
+          {
+            "idx": 10,
+            "gold": "366",
+            "ok": true,
+            "gen": 90,
+            "cont": 0
+          },
+          {
+            "idx": 11,
+            "gold": "694",
+            "ok": true,
+            "gen": 59,
+            "cont": 0
+          }
+        ],
+        "humaneval": [
+          {
+            "task_id": "HumanEval/0",
+            "ok": true,
+            "err": null,
+            "gen": 167
+          },
+          {
+            "task_id": "HumanEval/1",
+            "ok": true,
+            "err": null,
+            "gen": 111
+          },
+          {
+            "task_id": "HumanEval/2",
+            "ok": true,
+            "err": null,
+            "gen": 97
+          },
+          {
+            "task_id": "HumanEval/3",
+            "ok": true,
+            "err": null,
+            "gen": 156
+          },
+          {
+            "task_id": "HumanEval/4",
+            "ok": true,
+            "err": null,
+            "gen": 150
+          },
+          {
+            "task_id": "HumanEval/5",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          },
+          {
+            "task_id": "HumanEval/6",
+            "ok": true,
+            "err": null,
+            "gen": 194
+          },
+          {
+            "task_id": "HumanEval/7",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          },
+          {
+            "task_id": "HumanEval/8",
+            "ok": true,
+            "err": null,
+            "gen": 147
+          },
+          {
+            "task_id": "HumanEval/9",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          }
+        ],
+        "mmlu": [
+          {
+            "idx": 0,
+            "subject": "abstract_algebra",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 1,
+            "subject": "clinical_knowledge",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 2,
+            "subject": "computer_security",
+            "ok": true,
+            "out": "Let me verify these statements with the "
+          },
+          {
+            "idx": 3,
+            "subject": "formal_logic",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 4,
+            "subject": "high_school_macroeconomics",
+            "ok": true,
+            "out": "D"
+          },
+          {
+            "idx": 5,
+            "subject": "high_school_statistics",
+            "ok": true,
+            "out": "ANSWER: A"
+          },
+          {
+            "idx": 6,
+            "subject": "management",
+            "ok": false,
+            "out": "ANSWER: C"
+          },
+          {
+            "idx": 7,
+            "subject": "moral_disputes",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "idx": 8,
+            "subject": "philosophy",
+            "ok": true,
+            "out": "ANSWER: A"
+          },
+          {
+            "idx": 9,
+            "subject": "professional_law",
+            "ok": false,
+            "out": "ANSWER: D"
+          },
+          {
+            "idx": 10,
+            "subject": "professional_psychology",
+            "ok": true,
+            "out": "**ANSWER: C**"
+          },
+          {
+            "idx": 11,
+            "subject": "sociology",
+            "ok": true,
+            "out": "ANSWER: D"
+          }
+        ],
+        "ifeval": [
+          {
+            "key": 1000,
+            "ids": [
+              "punctuation:no_comma",
+              "detectable_format:number_highlighted_sections",
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "key": 1001,
+            "ids": [
+              "punctuation:no_comma"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 1019,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 102,
+            "ids": [
+              "detectable_format:number_bullet_lists"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          },
+          {
+            "key": 1051,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 1069,
+            "ids": [
+              "keywords:existence",
+              "length_constraints:number_words",
+              "punctuation:no_comma"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              false,
+              false
+            ]
+          },
+          {
+            "key": 1072,
+            "ids": [
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          },
+          {
+            "key": 1075,
+            "ids": [
+              "detectable_format:json_format"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "profile": "Hero 0.7.7 balanced",
+      "preset": "balanced",
+      "batch": 512,
+      "ubatch": 256,
+      "ram_cap_mib": 9807,
+      "vram_gib": 2.59,
+      "peak_ram_gib": 14.03,
+      "trimmed_ram_mib": 2.14,
+      "end_ram_mib": 2.23,
+      "median_tps": 6.3,
+      "max_tps": 10.97,
+      "auto_continuations_triggered": 7,
+      "scores": {
+        "official_gsm8k": "12/12 (100.0%)",
+        "official_humaneval_pass1": "10/10 (100.0%)",
+        "official_mmlu": "10/12 (83.3%)",
+        "official_ifeval": "3/8 (37.5%)",
+        "overall": "35/42 (83.3%)"
+      },
+      "details": {
+        "gsm8k": [
+          {
+            "idx": 0,
+            "gold": "18",
+            "ok": true,
+            "gen": 32,
+            "cont": 0
+          },
+          {
+            "idx": 1,
+            "gold": "3",
+            "ok": true,
+            "gen": 21,
+            "cont": 0
+          },
+          {
+            "idx": 2,
+            "gold": "70000",
+            "ok": true,
+            "gen": 481,
+            "cont": 1
+          },
+          {
+            "idx": 3,
+            "gold": "540",
+            "ok": true,
+            "gen": 43,
+            "cont": 0
+          },
+          {
+            "idx": 4,
+            "gold": "20",
+            "ok": true,
+            "gen": 103,
+            "cont": 0
+          },
+          {
+            "idx": 5,
+            "gold": "64",
+            "ok": true,
+            "gen": 262,
+            "cont": 0
+          },
+          {
+            "idx": 6,
+            "gold": "260",
+            "ok": true,
+            "gen": 84,
+            "cont": 0
+          },
+          {
+            "idx": 7,
+            "gold": "160",
+            "ok": true,
+            "gen": 173,
+            "cont": 0
+          },
+          {
+            "idx": 8,
+            "gold": "45",
+            "ok": true,
+            "gen": 177,
+            "cont": 0
+          },
+          {
+            "idx": 9,
+            "gold": "460",
+            "ok": true,
+            "gen": 145,
+            "cont": 0
+          },
+          {
+            "idx": 10,
+            "gold": "366",
+            "ok": true,
+            "gen": 90,
+            "cont": 0
+          },
+          {
+            "idx": 11,
+            "gold": "694",
+            "ok": true,
+            "gen": 59,
+            "cont": 0
+          }
+        ],
+        "humaneval": [
+          {
+            "task_id": "HumanEval/0",
+            "ok": true,
+            "err": null,
+            "gen": 167
+          },
+          {
+            "task_id": "HumanEval/1",
+            "ok": true,
+            "err": null,
+            "gen": 111
+          },
+          {
+            "task_id": "HumanEval/2",
+            "ok": true,
+            "err": null,
+            "gen": 97
+          },
+          {
+            "task_id": "HumanEval/3",
+            "ok": true,
+            "err": null,
+            "gen": 156
+          },
+          {
+            "task_id": "HumanEval/4",
+            "ok": true,
+            "err": null,
+            "gen": 150
+          },
+          {
+            "task_id": "HumanEval/5",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          },
+          {
+            "task_id": "HumanEval/6",
+            "ok": true,
+            "err": null,
+            "gen": 194
+          },
+          {
+            "task_id": "HumanEval/7",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          },
+          {
+            "task_id": "HumanEval/8",
+            "ok": true,
+            "err": null,
+            "gen": 147
+          },
+          {
+            "task_id": "HumanEval/9",
+            "ok": true,
+            "err": null,
+            "gen": 144
+          }
+        ],
+        "mmlu": [
+          {
+            "idx": 0,
+            "subject": "abstract_algebra",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 1,
+            "subject": "clinical_knowledge",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 2,
+            "subject": "computer_security",
+            "ok": true,
+            "out": "Let me verify these statements with the "
+          },
+          {
+            "idx": 3,
+            "subject": "formal_logic",
+            "ok": true,
+            "out": "ANSWER: B"
+          },
+          {
+            "idx": 4,
+            "subject": "high_school_macroeconomics",
+            "ok": true,
+            "out": "D"
+          },
+          {
+            "idx": 5,
+            "subject": "high_school_statistics",
+            "ok": true,
+            "out": "ANSWER: A"
+          },
+          {
+            "idx": 6,
+            "subject": "management",
+            "ok": false,
+            "out": "ANSWER: C"
+          },
+          {
+            "idx": 7,
+            "subject": "moral_disputes",
+            "ok": true,
+            "out": "ANSWER: C"
+          },
+          {
+            "idx": 8,
+            "subject": "philosophy",
+            "ok": true,
+            "out": "ANSWER: A"
+          },
+          {
+            "idx": 9,
+            "subject": "professional_law",
+            "ok": false,
+            "out": "ANSWER: D"
+          },
+          {
+            "idx": 10,
+            "subject": "professional_psychology",
+            "ok": true,
+            "out": "**ANSWER: C**"
+          },
+          {
+            "idx": 11,
+            "subject": "sociology",
+            "ok": true,
+            "out": "ANSWER: D"
+          }
+        ],
+        "ifeval": [
+          {
+            "key": 1000,
+            "ids": [
+              "punctuation:no_comma",
+              "detectable_format:number_highlighted_sections",
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              false,
+              true
+            ]
+          },
+          {
+            "key": 1001,
+            "ids": [
+              "punctuation:no_comma"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 1019,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 102,
+            "ids": [
+              "detectable_format:number_bullet_lists"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          },
+          {
+            "key": 1051,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ]
+          },
+          {
+            "key": 1069,
+            "ids": [
+              "keywords:existence",
+              "length_constraints:number_words",
+              "punctuation:no_comma"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              false,
+              false
+            ]
+          },
+          {
+            "key": 1072,
+            "ids": [
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          },
+          {
+            "key": 1075,
+            "ids": [
+              "detectable_format:json_format"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

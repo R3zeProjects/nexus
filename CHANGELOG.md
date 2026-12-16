@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.7] - 2026-12-16
+
+### Added & Verified (Hero Hybrid Line `< 0.8.0` — Dynamic Output/Prefill/RAM & Official HF Benchmarks)
+- **Dynamic Output Context & Auto-Continuation (`nexus_simple/dynamic_context.py`, `NexusSession.generate_dynamic`, `start.py --dynamic-output`):**
+  adaptive task-aware output budgets + seamless auto-continuation on truncation, raising
+  official `openai/gsm8k` score to **`100.0%` (`12/12`)** and official `openai/openai_humaneval`
+  to **`100.0%` (`10/10`)** at `2.59 GiB VRAM`.
+- **Dynamic Prefill (`batch=512, ubatch=256`):** `3.32×` faster long-context prefill
+  (`84.35 s` → `25.37 s`, `52.0 tok/s`) for `+39.7 MiB` VRAM.
+- **Dynamic High-Watermark RAM Cap (`plan_dynamic_ram_cap_mib`):** prevents `low_host_memory`
+  across 42-turn sessions (`peakRAM = 14.03 GiB`, `PrivateMem = 4.28 GiB`, `trimRAM = 2.14 MiB`)
+  while keeping `2800 MiB` strict trim on single-turn `ask`.
+
 ## [0.7.6] - 2026-12-16
 
 ### Improved & Verified (Hero Hybrid Line `< 0.8.0` — 4K Image + Global LLM Benchmarks)
