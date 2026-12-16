@@ -820,6 +820,7 @@ public:
         answers(cfg.answers_mib*MiB), states(cfg.states_mib*MiB, cfg.slots),
         archive(cfg.states_mib*MiB, cfg.slots), use_delta(cfg.snapshot_codec=="delta") {
         limits.admission();
+        ggml_nexus_set_ram_cap_bytes(cfg.ram_cap_mib > 0 ? uint64_t(cfg.ram_cap_mib) * MiB : 0);
         auto mp = llama_model_default_params();
         device_list[0] = limits.device;
         mp.devices = device_list;

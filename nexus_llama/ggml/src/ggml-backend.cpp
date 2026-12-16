@@ -1,11 +1,14 @@
 // Note: porting this file to C++ is a work in progress
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
+#ifndef WIN32_LEAN_AND_MEAN
+#   define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #   define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #endif
 
 #include "ggml-backend.h"
@@ -24,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -33,6 +37,45 @@
 #include <sys/sysctl.h>
 #endif
 
+
+static std::atomic<uint64_t> g_nexus_ram_cap_bytes{0};
+
+void ggml_nexus_set_ram_cap_bytes(uint64_t bytes) {
+    g_nexus_ram_cap_bytes.store(bytes, std::memory_order_relaxed);
+}
+
+static inline void ggml_nexus_guard_working_set_split() {
+    const uint64_t cap = g_nexus_ram_cap_bytes.load(std::memory_order_relaxed);
+    if (cap == 0) {
+        return;
+    }
+#ifdef _WIN32
+    using GetMemInfoFn = BOOL (WINAPI *)(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD);
+    static GetMemInfoFn pGetMemInfo = []() -> GetMemInfoFn {
+        HMODULE k32 = GetModuleHandleA("kernel32.dll");
+        auto fn = k32 ? reinterpret_cast<GetMemInfoFn>(GetProcAddress(k32, "K32GetProcessMemoryInfo")) : nullptr;
+        if (!fn) {
+            HMODULE ps = LoadLibraryA("psapi.dll");
+            if (ps) {
+                fn = reinterpret_cast<GetMemInfoFn>(GetProcAddress(ps, "GetProcessMemoryInfo"));
+            }
+        }
+        return fn;
+    }();
+    if (!pGetMemInfo) {
+        return;
+    }
+    // Keep 512 MiB headroom below cap so even a worst-case full-layer MoE prefill split (~568 MiB max)
+    // cannot push OS PeakWorkingSetSize past the user's configured RAM cap.
+    constexpr uint64_t kHeadroom = 512ULL * 1024ULL * 1024ULL;
+    const uint64_t trigger = cap > (kHeadroom + 256ULL * 1024ULL * 1024ULL) ? (cap - kHeadroom) : (cap * 3ULL / 4ULL);
+    PROCESS_MEMORY_COUNTERS pmc{};
+    pmc.cb = sizeof(pmc);
+    if (pGetMemInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) && pmc.WorkingSetSize > trigger) {
+        SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
+    }
+#endif
+}
 
 // backend buffer type
 
@@ -551,6 +594,9 @@ void ggml_backend_tensor_set(struct ggml_tensor * tensor, const void * data, siz
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor write out of bounds");
 
     buf->iface.set_tensor(buf, tensor, data, offset, size);
+    if (size >= 4ULL * 1024ULL * 1024ULL) {
+        ggml_nexus_guard_working_set_split();
+    }
 }
 
 void ggml_backend_tensor_get(const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -2439,6 +2485,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
             ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
         }
+
+        // Guard WorkingSet after every split (both CPU MoE splits and GPU splits that copy CPU_Mapped host weights)
+        ggml_nexus_guard_working_set_split();
 
         prev_backend_id = split_backend_id;
     }

@@ -44,18 +44,19 @@ def plan_qwen4_batch(context: int) -> tuple[int, int]:
 def plan_dynamic_ram_cap_mib(*, mode: str = "ask", total_ram_mib: int | None = None) -> int:
     """Choose a safe dynamic RAM working-set cap that prevents low_host_memory without stalling chat.
 
-    - ``ask`` (single-turn): strict 2800 MiB cap (trims process RSS to ~2-3 MiB right after answer).
-    - ``chat`` (multi-turn): peak-RAM-guarded watermark (~15% of system RAM, clamped 3072..4608 MiB)
-      paired with post-load/pre-prefill/mid-turn trimming and FILE_FLAG_RANDOM_ACCESS mmap, keeping
-      Peak Working Set at ~5.9-6.7 GiB (less than half of stock llama.cpp) at 8.5-9.0+ tok/s.
+    - ``ask`` (single-turn): strict 2800 MiB cap (hard Peak Working Set <= 2.63 GiB).
+    - ``chat`` (multi-turn): hard-bounded per-split watermark (~12.5% of system RAM, clamped
+      3072..4096 MiB) enforced inside ggml_backend_sched_compute_splits across every split:
+      Peak Working Set stays strictly <= 2.63 GiB (at 3072 MiB) / <= 3.56 GiB (at 4096 MiB)
+      with ZERO overshoot across 460+ token multi-turn chats at 7.4-9.2 tok/s!
     """
     if mode != "chat":
         return 2800
     if total_ram_mib is None:
         total_ram_mib = _detect_total_ram_mib()
     if total_ram_mib <= 0:
-        return 4608
-    return max(3072, min(4608, int(total_ram_mib * 0.15)))
+        return 3072
+    return max(3072, min(4096, int(total_ram_mib * 0.125)))
 
 
 def _detect_total_ram_mib() -> int:

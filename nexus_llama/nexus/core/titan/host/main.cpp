@@ -583,6 +583,7 @@ public:
                  static_cast<size_t>(::nexus::next::bridge::bytes(cfg.states_mib).count()),
                  static_cast<size_t>(cfg.slots),cfg.snapshot_codec=="delta"}) {
         limits.admission();
+        ggml_nexus_set_ram_cap_bytes(cfg.ram_cap_mib > 0 ? uint64_t(cfg.ram_cap_mib) * MiB : 0);
         model=::nexus::next::bridge::load_model(
             std::move(source),entry,limits,device_list,model_load_ms);
         vocab = llama_model_get_vocab(model.get());

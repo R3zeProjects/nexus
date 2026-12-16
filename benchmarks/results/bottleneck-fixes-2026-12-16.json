@@ -15,23 +15,34 @@
     },
     "llm_peak_ram_guard": {
       "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf (40.88 GB, no re-quantization)",
-      "ram_cap_chat_mib": 4608,
       "mechanisms": [
+        "ggml_nexus_set_ram_cap_bytes() enforced after EVERY graph split in ggml_backend_sched_compute_splits (CPU & GPU host-copy splits) with 512 MiB headroom",
+        "Large tensor upload guard in ggml_backend_tensor_set (>= 4 MiB)",
         "FILE_FLAG_RANDOM_ACCESS on Windows demand mmap (disables sequential read-ahead bloat)",
-        "Post-load trim_ram_force() releases ~2.4 GiB one-time GPU weight-upload pages",
-        "Pre-prefill trim prevents leftover decode pages stacking onto prefill batches",
-        "Mid-turn 8-token decode check trims WorkingSet back to Standby List before spikes"
+        "Post-load & pre-prefill trim_ram_force()"
       ],
       "peak_ws_gib_before_chat": 14.55,
       "peak_ws_gib_stock_llama_1turn": 11.2,
-      "peak_ws_gib_after_long180_and_code120": 5.90,
-      "peak_ws_gib_after_4turns_460tok": 6.67,
-      "peak_ram_reduction_vs_prior_pct": -54.2,
-      "private_ram_gib_after": 3.66,
-      "end_ws_mib_after_short": 1567.33,
-      "avg_tps_under_4608_cap": 8.50,
-      "max_tps_under_4608_cap": 8.96,
-      "vram_gib": 2.59
+      "cap_3072_mib_strict_3gb": {
+        "ram_cap_mib": 3072,
+        "peak_ws_gib_all_4turns_460tok": 2.63,
+        "peak_ram_reduction_vs_prior_pct": -81.9,
+        "vs_stock_llama_1turn_x_less": 4.26,
+        "private_ram_gib": 3.65,
+        "vram_gib": 2.59,
+        "avg_tps": 7.41,
+        "max_tps": 7.73
+      },
+      "cap_4096_mib_balanced_chat": {
+        "ram_cap_mib": 4096,
+        "peak_ws_gib_all_4turns_460tok": 3.56,
+        "peak_ram_reduction_vs_prior_pct": -75.5,
+        "vs_stock_llama_1turn_x_less": 3.15,
+        "private_ram_gib": 3.65,
+        "vram_gib": 2.59,
+        "avg_tps": 8.38,
+        "max_tps": 9.24
+      }
     },
     "image_4k_3phase_batch2": {
       "model": "Z-Image-Turbo 6.15B + Qwen3-4B TE (nano <= 3.0 GB VRAM)",

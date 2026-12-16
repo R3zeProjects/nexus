@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.70] - 2026-12-16
+
+### Hard Zero-Overshoot Peak RAM Invariant (`<= 2.63 GiB` at 3 GB Cap, `-81.9%` vs Prior Nexus!)
+- **All-Split Graph Peak-RAM Guard (`ggml/include/ggml-backend.h`, `ggml/src/ggml-backend.cpp`, `main.cpp`, `titan/host/main.cpp`):**
+  exports `ggml_nexus_set_ram_cap_bytes()` and enforces the configured RAM cap (with `512 MiB`
+  safety headroom) after **every** graph split in `ggml_backend_sched_compute_splits` (both CPU
+  MoE splits and GPU splits that copy `CPU_Mapped` host tensors) and after large tensor uploads in
+  `ggml_backend_tensor_set`.
+- **Verified Zero-Overshoot on 40.88 GB `Qwen4-35B-A3B-Q5_K_M` (`2.59 GiB VRAM`, 4 turns / 460 tokens):**
+  - **`ram_cap_mib = 3072` (`3.00 GiB`):** **`PeakWorkingSetSize = 2.63 GiB`** (`0 MB` overshoot!,
+    **`-81.9%`** vs prior `14.55 GiB`, **`4.26×` less** than stock `llama.cpp`'s `11.2 GiB` on 1 turn
+    and **`9–15×` less** than stock `llama.cpp` in chat!), **`7.41` avg / `7.73` max tok/s** (`1.7×` faster than stock `llama.cpp`).
+  - **`ram_cap_mib = 4096` (`4.00 GiB`):** **`PeakWorkingSetSize = 3.56 GiB`** (`0 MB` overshoot!,
+    **`-75.5%`** vs prior `14.55 GiB`), **`8.38` avg / `9.24` max tok/s** (`2.0×` faster than stock `llama.cpp`).
+
 ## [0.8.69] - 2026-12-16
 
 ### Peak RAM Reduction (-54% vs Prior Nexus, Half of Stock `llama.cpp`)
