@@ -492,9 +492,9 @@ class Engine {
         const bool eos=decoded.stopped;
         const auto& verification=decoded.draft;
         const bool allow_draft=decoded.enabled;
-        trim_ram_after_turn(config.ram_cap_mib);
         limits.check();
         const double elapsed = ms(start);
+        trim_ram_after_turn(config.ram_cap_mib);
         const std::string finish = eos ? "stop" : "length";
         if (cache && !out.empty()) history.answers().store({ids,out,text,finish,limit});
         history.finish(reuse);

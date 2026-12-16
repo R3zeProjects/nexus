@@ -25,6 +25,18 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#endif
+
 #ifdef LLAMA_USE_NEXUS
 #if defined(NEXUS_TITAN_CPU_HOST)
 #include "layer_bridge.hpp"
@@ -2833,6 +2845,24 @@ std::vector<llama_model::mapping> llama_model::get_mappings() const {
         res.push_back({ pimpl->mapping_paths[i], pimpl->mappings[i]->addr(), pimpl->mappings[i]->size() });
     }
     return res;
+}
+
+void llama_nexus_release_mmap_working_set(const struct llama_model * model) {
+    if (!model) return;
+    const auto maps = model->get_mappings();
+    constexpr size_t chunk = 512ULL * 1024ULL * 1024ULL;
+    for (const auto & m : maps) {
+        if (!m.addr || !m.size) continue;
+#ifdef _WIN32
+        const auto * base = static_cast<const uint8_t *>(m.addr);
+        for (size_t off = 0; off < m.size; off += chunk) {
+            const size_t len = std::min<size_t>(chunk, m.size - off);
+            VirtualUnlock(const_cast<uint8_t *>(base + off), len);
+        }
+#elif defined(__unix__) || defined(__APPLE__)
+        madvise(m.addr, m.size, MADV_DONTNEED);
+#endif
+    }
 }
 
 bool llama_model::no_alloc() const {

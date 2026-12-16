@@ -1,0 +1,355 @@
+{
+  "elapsed_s": 2110.9,
+  "results": [
+    {
+      "profile": "Titan 0.8.67 balanced+QB",
+      "ram_cap_mib": 6144,
+      "vram_gib": 2.59,
+      "peak_ram_gib": 14.55,
+      "trimmed_ram_mib": 0.72,
+      "median_tps": 9.46,
+      "max_tps": 11.25,
+      "repairs_triggered": 3,
+      "official_mmlu_boosted": "5/12 (41.7%)",
+      "official_ifeval_boosted": "6/8 (75.0%)",
+      "combined_42_with_100pct_gsm8k_humaneval": "33/42 (78.6%)",
+      "details": {
+        "mmlu": [
+          {
+            "idx": 0,
+            "subject": "abstract_algebra",
+            "ok": false
+          },
+          {
+            "idx": 1,
+            "subject": "clinical_knowledge",
+            "ok": true
+          },
+          {
+            "idx": 2,
+            "subject": "computer_security",
+            "ok": false
+          },
+          {
+            "idx": 3,
+            "subject": "formal_logic",
+            "ok": false
+          },
+          {
+            "idx": 4,
+            "subject": "high_school_macroeconomics",
+            "ok": true
+          },
+          {
+            "idx": 5,
+            "subject": "high_school_statistics",
+            "ok": true
+          },
+          {
+            "idx": 6,
+            "subject": "management",
+            "ok": true
+          },
+          {
+            "idx": 7,
+            "subject": "moral_disputes",
+            "ok": false
+          },
+          {
+            "idx": 8,
+            "subject": "philosophy",
+            "ok": false
+          },
+          {
+            "idx": 9,
+            "subject": "professional_law",
+            "ok": false
+          },
+          {
+            "idx": 10,
+            "subject": "professional_psychology",
+            "ok": false
+          },
+          {
+            "idx": 11,
+            "subject": "sociology",
+            "ok": true
+          }
+        ],
+        "ifeval": [
+          {
+            "key": 1000,
+            "ids": [
+              "punctuation:no_comma",
+              "detectable_format:number_highlighted_sections",
+              "length_constraints:number_words"
+            ],
+            "ok": true,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "repairs": 1
+          },
+          {
+            "key": 1001,
+            "ids": [
+              "punctuation:no_comma"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1019,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 102,
+            "ids": [
+              "detectable_format:number_bullet_lists"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 1
+          },
+          {
+            "key": 1051,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1069,
+            "ids": [
+              "keywords:existence",
+              "length_constraints:number_words",
+              "punctuation:no_comma"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              true,
+              false
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1072,
+            "ids": [
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1075,
+            "ids": [
+              "detectable_format:json_format"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 1
+          }
+        ]
+      }
+    },
+    {
+      "profile": "Hero 0.7.8 balanced+QB",
+      "ram_cap_mib": 6144,
+      "vram_gib": 2.59,
+      "peak_ram_gib": 14.55,
+      "trimmed_ram_mib": 2.12,
+      "median_tps": 9.38,
+      "max_tps": 10.71,
+      "repairs_triggered": 3,
+      "official_mmlu_boosted": "5/12 (41.7%)",
+      "official_ifeval_boosted": "6/8 (75.0%)",
+      "combined_42_with_100pct_gsm8k_humaneval": "33/42 (78.6%)",
+      "details": {
+        "mmlu": [
+          {
+            "idx": 0,
+            "subject": "abstract_algebra",
+            "ok": false
+          },
+          {
+            "idx": 1,
+            "subject": "clinical_knowledge",
+            "ok": true
+          },
+          {
+            "idx": 2,
+            "subject": "computer_security",
+            "ok": false
+          },
+          {
+            "idx": 3,
+            "subject": "formal_logic",
+            "ok": false
+          },
+          {
+            "idx": 4,
+            "subject": "high_school_macroeconomics",
+            "ok": true
+          },
+          {
+            "idx": 5,
+            "subject": "high_school_statistics",
+            "ok": true
+          },
+          {
+            "idx": 6,
+            "subject": "management",
+            "ok": true
+          },
+          {
+            "idx": 7,
+            "subject": "moral_disputes",
+            "ok": false
+          },
+          {
+            "idx": 8,
+            "subject": "philosophy",
+            "ok": false
+          },
+          {
+            "idx": 9,
+            "subject": "professional_law",
+            "ok": false
+          },
+          {
+            "idx": 10,
+            "subject": "professional_psychology",
+            "ok": false
+          },
+          {
+            "idx": 11,
+            "subject": "sociology",
+            "ok": true
+          }
+        ],
+        "ifeval": [
+          {
+            "key": 1000,
+            "ids": [
+              "punctuation:no_comma",
+              "detectable_format:number_highlighted_sections",
+              "length_constraints:number_words"
+            ],
+            "ok": true,
+            "checks": [
+              true,
+              true,
+              true
+            ],
+            "repairs": 1
+          },
+          {
+            "key": 1001,
+            "ids": [
+              "punctuation:no_comma"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1019,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 102,
+            "ids": [
+              "detectable_format:number_bullet_lists"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 1
+          },
+          {
+            "key": 1051,
+            "ids": [
+              "change_case:english_lowercase"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1069,
+            "ids": [
+              "keywords:existence",
+              "length_constraints:number_words",
+              "punctuation:no_comma"
+            ],
+            "ok": false,
+            "checks": [
+              true,
+              true,
+              false
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1072,
+            "ids": [
+              "length_constraints:number_words"
+            ],
+            "ok": false,
+            "checks": [
+              false
+            ],
+            "repairs": 0
+          },
+          {
+            "key": 1075,
+            "ids": [
+              "detectable_format:json_format"
+            ],
+            "ok": true,
+            "checks": [
+              true
+            ],
+            "repairs": 1
+          }
+        ]
+      }
+    }
+  ]
+}

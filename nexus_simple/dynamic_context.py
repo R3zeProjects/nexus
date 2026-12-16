@@ -54,7 +54,7 @@ def plan_dynamic_ram_cap_mib(*, mode: str = "ask", total_ram_mib: int | None = N
         total_ram_mib = _detect_total_ram_mib()
     if total_ram_mib <= 0:
         return 4096
-    return max(3072, min(10240, int(total_ram_mib * 0.30)))
+    return max(3072, min(6144, int(total_ram_mib * 0.20)))
 
 
 def _detect_total_ram_mib() -> int:

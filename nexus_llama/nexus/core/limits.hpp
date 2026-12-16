@@ -264,13 +264,15 @@ inline Host host_snapshot() {
     return now;
 }
 
+inline bool exceeds_ram_cap(int ram_cap_mib) {
+    if (ram_cap_mib <= 0) return false;
+    return host_snapshot().rss > uint64_t(ram_cap_mib) * MiB;
+}
+
 inline void trim_ram_after_turn(int ram_cap_mib) {
-    if (ram_cap_mib <= 0) return;
+    if (!exceeds_ram_cap(ram_cap_mib)) return;
 #ifdef _WIN32
-    const auto h = host_snapshot();
-    if (h.rss > uint64_t(ram_cap_mib) * MiB) {
-        SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
-    }
+    SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
 #endif
 }
 

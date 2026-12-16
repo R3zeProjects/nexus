@@ -61,5 +61,5 @@ def test_qwen4_preset_uses_dynamic_prefill_batch(tmp_path: Path) -> None:
 
 def test_dynamic_ram_cap_prevents_unbounded_chat_growth() -> None:
     assert plan_dynamic_ram_cap_mib(mode="ask", total_ram_mib=32768) == 2800
-    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=16384) <= 6000
-    assert 8000 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=32768) <= 10240
+    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=16384) <= 6144
+    assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=32768) <= 6144

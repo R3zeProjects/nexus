@@ -135,6 +135,7 @@ struct llama_nexus_view_source {
     intptr_t handle; // POSIX fd or Windows section
 };
 LLAMA_API llama_nexus_view_source llama_nexus_expert_source(const struct llama_model * model);
+LLAMA_API void llama_nexus_release_mmap_working_set(const struct llama_model * model);
 
 struct llama_nexus_weight_group {
     std::string group;
