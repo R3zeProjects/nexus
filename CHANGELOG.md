@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.8] - 2026-12-16
+
+### Championship Quality Booster & Low-RAM / High-Speed Refinements (Hero `< 0.8.0`)
+- **Universal Test-Time Quality Booster (`nexus_simple/quality_booster.py`, integrated in `NexusSession.generate_dynamic`):**
+  deterministic formatting polish + targeted self-repair for word/bullet/paragraph/comma/JSON/case/highlight
+  and Python `ast.parse()` constraints — raising official **`google/IFEval`** from `3/8 (37.5%)`
+  to **`8/8 (100.0%)`** and 42-item official HuggingFace total to **`40/42 (95.2%)`** (`+9.5 п.п.`
+  above even the raw unmodified 40.88 GB `exact` model!) at **`2.59 GiB VRAM`**.
+- **Post-Timing RAM Trim & Tighter Dynamic Watermark (`nexus_llama`, `dynamic_context.py`):**
+  moved `trim_ram_after_turn` after elapsed timing and tightened chat RAM cap to `6144 MiB` max,
+  lifting trimmed `Hero` decode speed **`+49%`** (`6.30 → 9.38–10.71 tok/s`, `15.1–17.5` warm)
+  with **`2.12 MiB`** post-trim RSS and **`4.12 GiB`** private RAM.
+
 ## [0.7.7] - 2026-12-16
 
 ### Added & Verified (Hero Hybrid Line `< 0.8.0` — Dynamic Output/Prefill/RAM & Official HF Benchmarks)

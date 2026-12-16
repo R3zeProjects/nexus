@@ -813,14 +813,23 @@ class NexusSession:
         reasoning_effort="off",
         min_tokens=48,
         max_tokens=640,
+        verify_quality=True,
+        max_repair_rounds=1,
         cache=False,
         reuse=False,
         reset=True,
         on_token=None,
         namespace=None,
     ):
-        """Adaptive output-context generation with seamless auto-continuation on truncation."""
+        """Adaptive output-context generation with auto-continuation and test-time quality verification."""
         from .dynamic_context import needs_continuation, plan_dynamic_generation
+        from .quality_booster import (
+            build_repair_prompt,
+            check_constraints,
+            check_python_code_syntax,
+            extract_verifiable_constraints,
+            try_deterministic_polish,
+        )
 
         plan = plan_dynamic_generation(
             prompt,
@@ -828,9 +837,18 @@ class NexusSession:
             min_tokens=min_tokens,
             max_tokens=max_tokens,
         )
+        constraints = extract_verifiable_constraints(prompt) if verify_quality else []
+        init_tokens = plan.initial_tokens
+        max_total = plan.max_total_tokens
+        for c in constraints:
+            if c.kind == "min_words":
+                needed = min(self.config.context - plan.estimated_input_tokens - 64, int(int(c.params["n"]) * 1.7) + 96)
+                init_tokens = max(init_tokens, min(needed, max(max_tokens, 768)))
+                max_total = max(max_total, init_tokens)
+
         res = self.generate(
             prompt,
-            max_tokens=plan.initial_tokens,
+            max_tokens=init_tokens,
             chat=chat,
             system=system,
             reasoning_effort=reasoning_effort if chat else None,
@@ -845,15 +863,16 @@ class NexusSession:
         total_decode_ms = float(res.get("decode_ms") or 0.0)
         total_elapsed_ms = float(res.get("elapsed_ms") or 0.0)
         rounds = 0
+        repair_rounds = 0
         finish = res.get("finish_reason")
 
         while (
             rounds < plan.continue_rounds
-            and total_gen < plan.max_total_tokens
+            and total_gen < max_total
             and needs_continuation(full_output, finish, plan.task_kind)
         ):
             rounds += 1
-            remaining = max(32, min(plan.max_total_tokens - total_gen, 256))
+            remaining = max(32, min(max_total - total_gen, 256))
             cont_prompt = (
                 f"{prompt}\n\n"
                 f"Here is your partial answer so far:\n{full_output}\n\n"
@@ -883,6 +902,46 @@ class NexusSession:
             finish = nxt.get("finish_reason")
             res = {**nxt}
 
+        if verify_quality:
+            if constraints:
+                full_output = try_deterministic_polish(full_output, constraints)
+            violations = check_constraints(full_output, constraints) if constraints else []
+            if plan.task_kind == "code_generation":
+                syn_err = check_python_code_syntax(full_output)
+                if syn_err:
+                    violations.append(syn_err)
+            while violations and repair_rounds < max(0, int(max_repair_rounds)):
+                repair_rounds += 1
+                rep_prompt = build_repair_prompt(prompt, full_output, violations)
+                rep = self.generate(
+                    rep_prompt,
+                    max_tokens=min(max_total, max(init_tokens, 512)),
+                    chat=chat,
+                    system=system,
+                    reasoning_effort=reasoning_effort if chat else None,
+                    cache=False,
+                    reuse=False,
+                    reset=True,
+                    on_token=None,
+                    namespace=namespace,
+                )
+                cand = str(rep.get("output") or "").strip()
+                if cand:
+                    if constraints:
+                        cand = try_deterministic_polish(cand, constraints)
+                    cand_violations = check_constraints(cand, constraints) if constraints else []
+                    if plan.task_kind == "code_generation":
+                        syn_err = check_python_code_syntax(cand)
+                        if syn_err:
+                            cand_violations.append(syn_err)
+                    if len(cand_violations) <= len(violations):
+                        full_output = cand
+                        violations = cand_violations
+                total_gen += int(rep.get("generated_tokens") or 0)
+                total_decode_ms += float(rep.get("decode_ms") or 0.0)
+                total_elapsed_ms += float(rep.get("elapsed_ms") or 0.0)
+                res = {**rep}
+
         res["output"] = full_output
         res["generated_tokens"] = total_gen
         res["decode_ms"] = total_decode_ms
@@ -890,9 +949,11 @@ class NexusSession:
         res["finish_reason"] = finish
         res["dynamic_plan"] = {
             "task_kind": plan.task_kind,
-            "initial_tokens": plan.initial_tokens,
-            "max_total_tokens": plan.max_total_tokens,
+            "initial_tokens": init_tokens,
+            "max_total_tokens": max_total,
             "continuation_rounds": rounds,
+            "repair_rounds": repair_rounds,
+            "constraints_checked": len(constraints),
         }
         return res
 

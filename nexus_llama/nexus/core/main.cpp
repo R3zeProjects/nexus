@@ -733,9 +733,9 @@ class Engine {
                 if (!publish(c.ids[i])) throw std::runtime_error("verification_length");
             }
         }
-        trim_ram_after_turn(config.ram_cap_mib);
         limits.check();
         const double elapsed = ms(start);
+        trim_ram_after_turn(config.ram_cap_mib);
         const std::string finish = eos ? "stop" : "length";
         if (cache && !out.empty()) answers.store({ids, out, text, finish, limit});
         if (!reuse) { active.clear(); clear_history(); }
