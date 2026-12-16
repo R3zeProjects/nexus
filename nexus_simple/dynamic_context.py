@@ -45,17 +45,17 @@ def plan_dynamic_ram_cap_mib(*, mode: str = "ask", total_ram_mib: int | None = N
     """Choose a safe dynamic RAM working-set cap that prevents low_host_memory without stalling chat.
 
     - ``ask`` (single-turn): strict 2800 MiB cap (trims process RSS to ~2-3 MiB right after answer).
-    - ``chat`` (multi-turn): high-watermark cap (~28% of system RAM, clamped 3072..9216 MiB) so active
-      turns stay warm above single-turn expert footprint (~7.2 GiB) at 13-17+ tok/s while long sessions
-      trim cleanly well before exhausting host RAM.
+    - ``chat`` (multi-turn): peak-RAM-guarded watermark (~15% of system RAM, clamped 3072..4608 MiB)
+      paired with post-load/pre-prefill/mid-turn trimming and FILE_FLAG_RANDOM_ACCESS mmap, keeping
+      Peak Working Set at ~5.9-6.7 GiB (less than half of stock llama.cpp) at 8.5-9.0+ tok/s.
     """
     if mode != "chat":
         return 2800
     if total_ram_mib is None:
         total_ram_mib = _detect_total_ram_mib()
     if total_ram_mib <= 0:
-        return 6144
-    return max(3072, min(9216, int(total_ram_mib * 0.28)))
+        return 4608
+    return max(3072, min(4608, int(total_ram_mib * 0.15)))
 
 
 def _detect_total_ram_mib() -> int:

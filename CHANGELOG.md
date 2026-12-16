@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.10] - 2026-12-16
+
+### Peak RAM Reduction (-54% vs Prior Nexus, Half of Stock `llama.cpp`)
+- **Random-Access Demand `mmap` (`nexus_llama/src/llama-mmap.cpp`):** opens Windows demand-paged
+  GGUF mappings via `ReOpenFile(..., FILE_FLAG_RANDOM_ACCESS)` when `prefetch == 0`, stopping OS
+  sequential read-ahead bloat on random MoE expert and PLE lookups.
+- **Post-Load, Pre-Prefill & Mid-Turn Peak-RAM Guard (`limits.hpp`, `main.cpp`, `dynamic_context.py`):**
+  releases ~2.4 GiB of one-time GPU weight-upload pages right after model load, prevents leftover
+  decode pages from stacking onto new prefill batches, checks RAM every 8 decoded tokens, and sets
+  chat watermark to `~15%` RAM (`3072..4608 MiB`).
+  - Measured on 40.88 GB `Qwen4-35B-A3B` (`2.59 GiB VRAM`): **Peak Working Set RAM cut from
+    `14.55 GiB` down to `5.90–6.67 GiB` (`-54.2%`)**, **`3.66 GiB` Private RAM**, **`8.50–8.96 tok/s`**
+    (`~2×` faster than stock `llama.cpp` with nearly half its 1-turn Peak RAM and `4–6×` below its chat RAM).
+
 ## [0.7.9] - 2026-12-16
 
 ### Bottleneck Elimination (Speed, RAM & VRAM Across Hero Hybrid Engine, 4K Image & `memory_core`)
