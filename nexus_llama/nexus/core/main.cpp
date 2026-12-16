@@ -297,6 +297,7 @@ class Engine {
         return size_t(std::min<uint64_t>(room,SIZE_MAX));
     }
     Tokens active;
+    std::optional<llama_token> pending_continuation;
     std::string space;
     ggml_nexus_kv_pages_v1 kv_pages{};
     double model_load_ms = 0, context_init_ms = 0;
@@ -349,6 +350,7 @@ class Engine {
 
     void reset_active() {
         active.clear();
+        pending_continuation.reset();
         // Reach a synchronization point before recycling state after an abort.
         if (ctx) llama_synchronize(ctx.get());
         if (memory) llama_memory_clear(memory, false);
@@ -553,11 +555,22 @@ class Engine {
             llama_synchronize(ctx.get());
             workers.set_bands(false);
         }
-        const Tokens ids = tokenize(r);
-        if (ids.size() + size_t(limit) > size_t(config.ctx)) throw std::invalid_argument("context_exceeded");
+        const bool continue_last = r.value("continue_last", false);
         const bool reuse = config.reuse && r.value("reuse", true);
         const bool stream = r.value("stream", false);
-        const bool cache = reuse && config.answers_mib > 0 && r.value("cache", true);
+        const bool cache = !continue_last && reuse && config.answers_mib > 0 && r.value("cache", true);
+        Tokens ids;
+        if (continue_last) {
+            if (!reuse || !pending_continuation || active.empty()) {
+                throw std::invalid_argument("continuation_unavailable");
+            }
+            ids = active;
+            ids.push_back(*pending_continuation);
+            pending_continuation.reset();
+        } else {
+            ids = tokenize(r);
+        }
+        if (ids.size() + size_t(limit) > size_t(config.ctx)) throw std::invalid_argument("context_exceeded");
         if (cache) {
             if (const auto * a = answers.get(ids, limit)) {
                 ++hits;
@@ -571,7 +584,7 @@ class Engine {
         Image image;
         size_t workspace_peak = 0;
         const auto before = checkpoint_ms;
-        const auto route = resume(ids, reuse, r.value("restore_only", false));
+        const auto route = continue_last ? std::string("kv_continue") : resume(ids, reuse, r.value("restore_only", false));
         const size_t reused = active.size();
         const size_t split = states.enabled() && reuse && config.prefill_policy=="stride" ? config.stride : 0;
         auto after_batch = [&](size_t first) {
@@ -735,10 +748,15 @@ class Engine {
         }
         limits.check();
         const double elapsed = ms(start);
-        trim_ram_after_turn(config.ram_cap_mib);
         const std::string finish = eos ? "stop" : "length";
+        if (!eos && reuse && !out.empty()) pending_continuation = out.back();
+        else pending_continuation.reset();
+        trim_ram_after_turn(config.ram_cap_mib);
+#if defined(__linux__) && !defined(NEXUS_REFERENCE)
+        if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
+#endif
         if (cache && !out.empty()) answers.store({ids, out, text, finish, limit});
-        if (!reuse) { active.clear(); clear_history(); }
+        if (!reuse) { active.clear(); pending_continuation.reset(); clear_history(); }
         JSON transport=nullptr;
         if (adaptive) transport={{"steps",feedback.steps},{"probes",feedback.probes},{"rounds",feedback.rounds},
              {"bands_steps",feedback.band_steps},{"dynamic_steps",feedback.steps-feedback.band_steps},
@@ -956,7 +974,7 @@ public:
                 {"experts_active_mid",config.experts_active_mid},{"moe_layer_stride",config.moe_layer_stride},{"hybrid_expert_window_mib",config.hybrid_expert_window_mib},
                 {"moe_promote_crf",config.moe_promote_crf},{"ram_cap_mib",config.ram_cap_mib},
                 {"gpu_all_buffer_bytes",gpu_all},{"gpu_logical_tensor_bytes",layers.empty() ? JSON(nullptr):JSON(gpu_logical)},
-                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"repack",config.repack}};
+                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},{"repack",config.repack}};
     }
 
     JSON observed_cache() const {

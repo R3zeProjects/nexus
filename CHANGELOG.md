@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.7.9] - 2026-12-16
+
+### Bottleneck Elimination (Speed, RAM & VRAM Across Hero Hybrid Engine, 4K Image & `memory_core`)
+- **Zero-Prefill Bit-Exact `kv_continue_v1` (`nexus_llama/nexus/core/main.cpp`, `nexus_simple/native_engine.py`):**
+  resumes length-truncated replies directly from live KV+SSM state by feeding only the 1 pending
+  token (`exact_token_match=True`, `evaluated_prompt_tokens=1`, continuation TTFT **`344.8 ms`**
+  vs `10–25 s` re-prefill, `30–70×` faster), plus Linux `madvise(MADV_DONTNEED)` support and
+  calibrated `~28%` chat RAM watermark (`3072..9216 MiB`, private RAM **`3.80 GiB`**).
+- **3-Phase Batch-2 4K `draw_4k()` (`nexus_image/z_image_backend.py`, `nexus_image/api.py`):**
+  `Batch VAE Encode (1×) → Persistent DiT batch=2 (1×) → Batch VAE Decode (1×)` + Stage-2 TE
+  eviction cuts 4K Peak RAM by **`-38.9%`** (`7.99 → 4.88 GiB`), lowers Peak VRAM to
+  **`2.43 GiB` alloc / `2.88 GiB` reserved** (Stage 2 **`2.245 GiB`**), cuts PCIe streamed blocks
+  **`1152 → 756 (-34.4%)`**, improves seam continuity (`1.137 → 1.099`), and speeds up
+  multi-prompt turnaround **`23.1 → 9.21 s` (`2.5×`)**.
+- **`memory_core` Rarest-Term Inverted Index (`nexus_simple/memory_core/session.py`):**
+  accelerates lexical lookups across 1,000 facts **`31.1×`** (`5.255 → 0.169 ms/query`).
+
 ## [0.7.8] - 2026-12-16
 
 ### Championship Quality Booster & Low-RAM / High-Speed Refinements (Hero `< 0.8.0`)

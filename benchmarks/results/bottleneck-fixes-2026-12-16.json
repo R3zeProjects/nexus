@@ -1,0 +1,55 @@
+{
+  "timestamp": "2026-12-16",
+  "optimizations": {
+    "llm_kv_continue_v1": {
+      "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf (40.88 GB, no re-quantization)",
+      "bit_exact_token_match": true,
+      "path": "kv_continue",
+      "evaluated_prompt_tokens": 1,
+      "reused_tokens": 96,
+      "continuation_ttft_ms": 344.8,
+      "prior_reprefill_ttft_ms_range": [10000, 25000],
+      "ram_cap_chat_mib": 9154,
+      "private_ram_gib": 3.80,
+      "prior_private_ram_gib": 4.12
+    },
+    "image_4k_3phase_batch2": {
+      "model": "Z-Image-Turbo 6.15B + Qwen3-4B TE (nano <= 3.0 GB VRAM)",
+      "size": [3840, 2160],
+      "tiles": 24,
+      "peak_ram_gb_before": 7.99,
+      "peak_ram_gb_after": 4.88,
+      "ram_reduction_pct": -38.9,
+      "peak_vram_alloc_gb_before": 2.59,
+      "peak_vram_alloc_gb_after": 2.43,
+      "stage2_vram_peak_gb": 2.245,
+      "peak_vram_reserved_gb_before": 3.00,
+      "peak_vram_reserved_gb_after": 2.88,
+      "blocks_streamed_before": 1152,
+      "blocks_streamed_after": 756,
+      "vae_transfers_before": 48,
+      "vae_transfers_after": 2,
+      "seam_ratio_before": 1.137,
+      "seam_ratio_after": 1.099,
+      "sharpness_gain_x": 7.24,
+      "multi_prompt_2_wall_s_before": 23.1,
+      "multi_prompt_2_wall_s_after": 9.21
+    },
+    "memory_core_rarest_term_index": {
+      "facts_count": 1000,
+      "queries": 200,
+      "before_ms_per_query": 5.255,
+      "after_ms_per_query": 0.169,
+      "speedup_x": 31.1,
+      "revision_invalidation_exact": true
+    },
+    "titan_native_qcpu_rope_cache": {
+      "ctest_passed": "825/825",
+      "bit_exact_ieee754_binary64": true,
+      "changes": [
+        "RopeCache precomputes pow/cos/sin once per token position instead of 2*num_layers",
+        "Reusable KV::scores_ vector eliminates per-layer heap allocations"
+      ]
+    }
+  }
+}

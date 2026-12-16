@@ -24,7 +24,11 @@ from typing import Any, Sequence
 
 from .heavy_bridge import DEFAULT_SLAB_CACHE_DIR, NexusPromptEmbedCache, resolve_resource_profile
 from .model_profiler import scan_model_zoo
-from .z_image_backend import DEFAULT_Z_IMAGE_DIR, generate_with_z_image_turbo
+from .z_image_backend import (
+    DEFAULT_Z_IMAGE_DIR,
+    generate_with_z_image_turbo,
+    refine_tiles_with_z_image_turbo,
+)
 
 
 @dataclass(frozen=True)
@@ -353,34 +357,46 @@ class NexusImage:
             weight = _raised_cosine_tile_weight(tile_size, tile_size, feather=feather)
 
             refine_prompt = tile_prompt if tile_prompt is not None else prompt
-            tile_in = td_path / "tile_in.png"
-            tile_out = td_path / "tile_out.png"
-            tile_idx = 0
-            for y in ys:
-                for x in xs:
-                    tile_idx += 1
-                    crop_im = base_up.crop((x, y, x + tile_size, y + tile_size))
-                    crop_f32 = np.asarray(crop_im, dtype=np.float32) / 255.0
-                    crop_im.save(tile_in)
-                    self.draw(
-                        refine_prompt,
-                        tile_out,
-                        mode=mode,
-                        base_ref=tile_in,
-                        refs=None,
-                        strength=float(tile_strength),
-                        size=(tile_size, tile_size),
-                        steps=steps,
-                        seed=int(seed) + tile_idx,
-                        detail_enhance=0.0,
-                        grade=None,
-                        optics=False,
-                        guidance_scale=guidance_scale,
-                    )
-                    refined_f32 = np.asarray(Image.open(tile_out).convert("RGB"), dtype=np.float32) / 255.0
-                    refined_f32 = _anchor_tile_tone(refined_f32, crop_f32, strength=float(tone_anchor))
-                    acc[y : y + tile_size, x : x + tile_size] += refined_f32 * weight
-                    wacc[y : y + tile_size, x : x + tile_size] += weight
+            preset = resolve_image_mode(mode) if mode is not None else self.mode_preset
+            full_refine_prompt = f"{refine_prompt}, {preset.prompt_suffix}" if preset.prompt_suffix else refine_prompt
+            eff_steps = (
+                int(steps)
+                if steps is not None
+                else (int(preset.default_steps) if preset.default_steps is not None else int(self.config.default_steps))
+            )
+            coords: list[tuple[int, int]] = [(x, y) for y in ys for x in xs]
+            crops: list[Any] = [base_up.crop((x, y, x + tile_size, y + tile_size)) for x, y in coords]
+            refined_imgs, tile_meta = refine_tiles_with_z_image_turbo(
+                full_refine_prompt,
+                crops,
+                model_dir=self.model_dir,
+                tile_size=tile_size,
+                steps=eff_steps,
+                guidance_scale=guidance_scale,
+                seed=int(seed),
+                strength=float(tile_strength),
+                profile=self.profile_name,
+                quant_bits=self.overrides.get("quant_bits"),
+                quant_mode=self.overrides.get("quant_mode"),
+                group_size=self.overrides.get("group_size"),
+                io_chunk_bytes=self.overrides.get("io_chunk_bytes"),
+                min_numel=self.overrides.get("min_numel"),
+                mse_scale_opt=self.overrides.get("mse_scale_opt"),
+                vae_offload=self.overrides.get("vae_offload"),
+                vae_tiling=self.overrides.get("vae_tiling"),
+                vae_slicing=self.overrides.get("vae_slicing"),
+                allow_tf32=self.overrides.get("allow_tf32"),
+                max_vram_gb=self.overrides.get("max_vram_gb"),
+                max_ram_gb=self.overrides.get("max_ram_gb"),
+                cache_dir=self.cache_dir,
+                use_slab_cache=self.use_slab_cache,
+            )
+            for (x, y), crop_im, refined_im in zip(coords, crops, refined_imgs):
+                crop_f32 = np.asarray(crop_im, dtype=np.float32) / 255.0
+                refined_f32 = np.asarray(refined_im.convert("RGB"), dtype=np.float32) / 255.0
+                refined_f32 = _anchor_tile_tone(refined_f32, crop_f32, strength=float(tone_anchor))
+                acc[y : y + tile_size, x : x + tile_size] += refined_f32 * weight
+                wacc[y : y + tile_size, x : x + tile_size] += weight
 
             merged = np.clip(acc / np.maximum(wacc, 1e-6), 0.0, 1.0)
             if detail_enhance > 0.0:
@@ -394,7 +410,7 @@ class NexusImage:
 
                 merged = apply_photoreal_camera_optics(merged)
             final_im = Image.fromarray((np.clip(merged, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), mode="RGB")
-            final_im.save(out_path, optimize=True)
+            final_im.save(out_path, compress_level=3)
             stage2_s = time.perf_counter() - t_s2
 
         return {
@@ -409,6 +425,7 @@ class NexusImage:
             "total_s": round(time.perf_counter() - t_all, 2),
             "profile": self.profile_name,
             "stage1_meta": s1_meta,
+            "stage2_meta": tile_meta,
         }
 
     def edit(
