@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.72] - 2026-12-17
+
+### Engine Reliability, Windows Silent Subprocess & Offline SDXL / GGUF Text-Encoder Image Backends
+- **Windows Temp-Dir Cleanup Retry & Silent `CREATE_NO_WINDOW` (`nexus_simple/_titan_lifecycle.py`, `_titan_policy.py`, `native_metrics.py`, `nexus_image/z_image_backend.py`):**
+  retries `TemporaryDirectory.cleanup()` up to 6× during worker shutdown to eliminate `worker_cleanup_pending` under transient Windows handle locks, and sets `subprocess.CREATE_NO_WINDOW` on all background Windows subprocess calls so `nvidia-smi`, `--diagnose`, and workers never flash console windows.
+- **Pure-PyTorch GGUF `Q8_0` Qwen3-4B Text Encoder (`nexus_image/gguf_te.py`, `nexus_image/z_image_backend.py`):**
+  zero-dependency GGUF v2/v3 parser & `Q8_0`/`F32`/`F16`/`BF16` dequantizer supporting `Qwen3-4b-Z-Image-Turbo-AbliteratedV1` inside `Z-Image-Turbo` with isolated NF4+DQ `.nxsb` slab caching and RAM-warm text encoder retention (`max_ram_gb >= 8 GiB`).
+- **Offline SDXL Single-File Backend (`nexus_image/sdxl_backend.py`):**
+  adds local-only (`local_files_only=True`) SDXL `.safetensors` support (`Pony Diffusion V6 XL`, `NoobAI-XL`, `Juggernaut-XL`) with uniform `bfloat16`, `channels_last` UNet, `DPMSolver++` Karras scheduler, automatic `score_9` prefix + `clip_skip=2`, `txt2img` + `img2img` reference guidance + `4K` tiled polish, and smart VRAM placement (`5.6 GiB` `model_offload` fallback when free VRAM `< 10.5 GiB`).
+
 ## [0.8.71] - 2026-12-17
 
 ### Speed Breakthrough: Surgical LRU Ring, P1 GPU/CPU Shared-FFN Overlap, Native Qwen4Exp MTP & P0 Execution Passport

@@ -16,6 +16,9 @@ __all__ = ["MIB", "Meter", "ProbeV1", "SystemProbe", "detail", "nvidia", "proces
 _QUERY = "--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu"
 
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
 def nvidia():
     """Один явно опознанный адаптер. Ни данные другой карты, ни синтетический ноль."""
     try:
@@ -28,6 +31,7 @@ def nvidia():
             timeout=4,
             stderr=subprocess.DEVNULL,
             shell=False,
+            creationflags=_NO_WINDOW,
         )
         return parse_device(raw)
     except (OSError, ValueError, subprocess.SubprocessError):

@@ -330,7 +330,10 @@ class ProcessV1:
     version = 1
 
     def execute(self, args: tuple[str, ...], timeout: float) -> ReplyV1:
-        result = subprocess.run(args, timeout=timeout, capture_output=True, check=False, shell=False)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        result = subprocess.run(
+            args, timeout=timeout, capture_output=True, check=False, shell=False, creationflags=flags
+        )
         return ReplyV1(result.returncode, result.stdout)
 
 

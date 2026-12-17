@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import threading
@@ -36,9 +37,15 @@ class SystemDriver:
         return Meter(gpu)
 
     def launch(self, argv, logfile):
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         with logfile.open("wb") as disk:
             return subprocess.Popen(
-                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=disk, shell=False
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=disk,
+                shell=False,
+                creationflags=flags,
             )
 
     def reader(self, box, stream):
@@ -291,7 +298,7 @@ class LifecycleV1:
                 if one and two:
                     self._process = None
             self._cancel = None
-            if self._dir is not None and attempt(self._dir.cleanup):
+            if self._dir is not None and attempt(lambda: _cleanup_dir_retry(self._dir)):
                 self._dir = None
         if faults or not stopped:
             reason = self._error_type("worker_cleanup_failed", stage="shutdown")
@@ -350,3 +357,14 @@ class LifecycleV1:
 def _close_pipe(pipe):
     if pipe is not None and not pipe.closed:
         pipe.close()
+
+
+def _cleanup_dir_retry(temp_dir):
+    for attempt_idx in range(6):
+        try:
+            temp_dir.cleanup()
+            return
+        except OSError:
+            if attempt_idx == 5:
+                raise
+            time.sleep(0.05)
