@@ -41,6 +41,7 @@ def nvidia():
                 text=True,
                 timeout=4,
                 stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
             .strip()
             .splitlines()

@@ -14,6 +14,11 @@ nexus-doctor.sh
 *.db-wal
 *.db-shm
 .nexus_memory*/
+.nexus_hermes/
+nexus_hermes/
+nexus_local_browser.py
+Nexus-Local-Browser.bat
+tests/test_nexus_hermes.py
 
 # Local build outputs and IDE state
 .vs/

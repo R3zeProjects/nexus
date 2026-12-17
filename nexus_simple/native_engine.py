@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import json
+import os
 import queue
 import subprocess
 import tempfile
@@ -438,7 +439,11 @@ class NativeConfig:
         del cmd[index : index + 2]
         try:
             proc = subprocess.run(
-                [*cmd, "--diagnose"], capture_output=True, timeout=self.startup_timeout, check=False
+                [*cmd, "--diagnose"],
+                capture_output=True,
+                timeout=self.startup_timeout,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
             data = json.loads(proc.stdout)
         except (ValueError, TypeError, subprocess.TimeoutExpired, OSError) as exc:
@@ -567,7 +572,11 @@ class NexusSession:
             started = time.monotonic()
             with (Path(self._dir.name) / "native.log").open("wb") as log:
                 p = self._process = subprocess.Popen(
-                    cfg.command(self._cancel), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
+                    cfg.command(self._cancel),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
                 )
             self._reader = threading.Thread(
                 target=self._mailbox.drain, args=(p.stdout,), name="nexus-worker-reader", daemon=True

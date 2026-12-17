@@ -576,10 +576,21 @@ class HeavyZImageSession:
         max_ram_gb: float | None = None,
         cache_dir: str | Path = DEFAULT_SLAB_CACHE_DIR,
         use_slab_cache: bool = True,
+        text_encoder_gguf: str | Path | None = None,
     ) -> None:
+        from .gguf_te import discover_abliterated_text_encoder_gguf, gguf_fingerprint
+
         self.model_dir = Path(model_dir).resolve()
         self.model_key = _model_key(self.model_dir)
         self._closed = False
+        if text_encoder_gguf is not None:
+            p_te = Path(text_encoder_gguf)
+            self.text_encoder_gguf: Path | None = p_te.resolve() if p_te.is_file() else None
+        else:
+            self.text_encoder_gguf = discover_abliterated_text_encoder_gguf()
+        self._te_tag = (
+            f"gguf_{gguf_fingerprint(self.text_encoder_gguf)}" if self.text_encoder_gguf is not None else "stock"
+        )
         overrides: dict[str, Any] = {}
         if quant_bits is not None:
             overrides["quant_bits"] = int(quant_bits)
@@ -687,6 +698,8 @@ class HeavyZImageSession:
 
     @property
     def text_encoder_slab_path(self) -> Path:
+        if self.text_encoder_gguf is not None:
+            return self.cache_dir / "slabs" / f"{self.model_key}_{self.model_dir.name}_text_encoder_{self._te_tag}_nf4_dq.nxsb"
         return self.cache_dir / "slabs" / f"{self.model_key}_{self.model_dir.name}_text_encoder_nf4_dq.nxsb"
 
     def encode_prompts(self, prompts: Sequence[str], *, max_sequence_length: int = 512) -> tuple[list[list[Any]], dict[str, Any]]:
@@ -695,7 +708,11 @@ class HeavyZImageSession:
 
         t0 = time.perf_counter()
         self._apply_budget(torch)
-        cache_id = str(self.model_dir / self.model_key)
+        cache_id = (
+            f"{self.model_dir / self.model_key}:{self._te_tag}"
+            if self.text_encoder_gguf is not None
+            else str(self.model_dir / self.model_key)
+        )
         results: list[list[Any] | None] = [None] * len(prompts)
         canonical: dict[str, int] = {}
         missing_idx: list[int] = []
@@ -753,11 +770,20 @@ class HeavyZImageSession:
                     io_chunk_bytes=self.io_chunk_bytes,
                 )
             else:
-                te = AutoModel.from_pretrained(
-                    str(self.model_dir / "text_encoder"),
-                    dtype=torch.bfloat16,
-                    low_cpu_mem_usage=True,
-                )
+                if self.text_encoder_gguf is not None:
+                    from .gguf_te import load_qwen3_text_encoder_from_gguf
+
+                    te = load_qwen3_text_encoder_from_gguf(
+                        self.text_encoder_gguf,
+                        self.model_dir / "text_encoder",
+                        dtype=torch.bfloat16,
+                    )
+                else:
+                    te = AutoModel.from_pretrained(
+                        str(self.model_dir / "text_encoder"),
+                        dtype=torch.bfloat16,
+                        low_cpu_mem_usage=True,
+                    )
                 quantize_module_to_device(
                     te,
                     bits=4,
@@ -774,7 +800,12 @@ class HeavyZImageSession:
                     save_packed_module_slab(
                         te,
                         te_slab,
-                        extra_meta={"model_name": self.model_dir.name, "component": "text_encoder", "quant": "nf4_dq"},
+                        extra_meta={
+                            "model_name": self.model_dir.name,
+                            "component": "text_encoder",
+                            "text_encoder_source": self.text_encoder_gguf.name if self.text_encoder_gguf else "stock",
+                            "quant": "nf4_dq",
+                        },
                     )
             te.eval()
 
@@ -809,13 +840,14 @@ class HeavyZImageSession:
                             self.prompt_cache.put(cache_id, p, emb, max_sequence_length=max_sequence_length)
                         results[idx] = emb
             finally:
-                # Keep quantized Qwen3-4B (2.1 GB) in CPU RAM ONLY when max_ram_gb is unset and >= 10 GB RAM is free
+                # Keep quantized Qwen3-4B (2.1 GB) in CPU RAM when max_ram_gb is unset or >= 8 GB and >= 6 GB RAM is free
                 keep_te = False
-                if getattr(self.resource_profile, "max_ram_gb", None) is None:
+                _ram_cap = getattr(self.resource_profile, "max_ram_gb", None)
+                if _ram_cap is None or float(_ram_cap) >= 8.0:
                     try:
                         from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
 
-                        if get_safe_memory_budgets(reserve_ram_gb=4.0)["ram_avail_gb"] >= 10.0:
+                        if get_safe_memory_budgets(reserve_ram_gb=4.0)["ram_avail_gb"] >= 6.0:
                             keep_te = True
                     except Exception:
                         pass
@@ -1596,7 +1628,14 @@ def generate_with_z_image_turbo(
         cmd = [str(cuda_py), "-m", "nexus_image.z_image_backend", str(req_p)]
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=600)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=600,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
         if proc.returncode != 0:
             raise RuntimeError(
                 f"CUDA worker failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
@@ -1918,7 +1957,14 @@ def refine_tiles_with_z_image_turbo(
         cmd = [str(cuda_py), "-m", "nexus_image.z_image_backend", str(req_p)]
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=900)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=900,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
         if proc.returncode != 0:
             raise RuntimeError(
                 f"CUDA tile worker failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
