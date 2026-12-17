@@ -59,6 +59,34 @@ def test_qwen4_preset_uses_dynamic_prefill_batch(tmp_path: Path) -> None:
     assert (cfg_small.batch, cfg_small.ubatch) == (256, 256)
 
 
+def test_qwen4_preset_mtp_draft_bounds_and_vram_headroom(tmp_path: Path) -> None:
+    import pytest
+
+    exe = tmp_path / "worker.exe"
+    model = tmp_path / "qwen4.gguf"
+    cancel = tmp_path / "cancel.flag"
+    exe.write_bytes(b"")
+    model.write_bytes(b"")
+
+    cfg_base = NativeConfig.for_qwen4_budget(exe, model, preset="balanced", context=2048)
+    assert cfg_base.mtp_draft == 0
+    assert cfg_base.gpu_mib == 2750
+    assert "--mtp-draft" not in cfg_base.command(cancel)
+
+    cfg_mtp = NativeConfig.for_qwen4_budget(exe, model, preset="balanced", context=2048, mtp_draft=2)
+    assert cfg_mtp.mtp_draft == 2
+    assert cfg_mtp.gpu_mib == 2950
+    assert cfg_mtp.vk_local_mib >= 3456
+    cmd = cfg_mtp.command(cancel)
+    assert "--mtp-draft" in cmd and cmd[cmd.index("--mtp-draft") + 1] == "2"
+
+    cfg_perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance", context=2048, mtp_draft=2)
+    assert cfg_perf.gpu_mib == 12200
+
+    with pytest.raises(ValueError):
+        NativeConfig.for_qwen4_budget(exe, model, preset="balanced", mtp_draft=9)
+
+
 def test_dynamic_ram_cap_prevents_unbounded_chat_growth() -> None:
     assert plan_dynamic_ram_cap_mib(mode="ask", total_ram_mib=32768) == 2800
     assert 3072 <= plan_dynamic_ram_cap_mib(mode="chat", total_ram_mib=16384) <= 4096

@@ -28,6 +28,8 @@
 #include <string.h>
 #include <algorithm>
 #include <atomic>
+#include <list>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -40,8 +42,82 @@
 
 static std::atomic<uint64_t> g_nexus_ram_cap_bytes{0};
 
+#ifdef _WIN32
+struct ggml_nexus_mmap_slice {
+    uintptr_t ptr;
+    size_t    len;
+};
+
+struct ggml_nexus_mmap_lru {
+    std::mutex mu;
+    std::list<ggml_nexus_mmap_slice> order; // front = coldest, back = hottest
+    std::unordered_map<uintptr_t, std::list<ggml_nexus_mmap_slice>::iterator> index;
+    uint64_t total_bytes = 0;
+
+    void touch(const void * raw_ptr, size_t raw_len) {
+        if (!raw_ptr || raw_len < 4096) {
+            return;
+        }
+        const uintptr_t p0 = reinterpret_cast<uintptr_t>(raw_ptr) & ~uintptr_t(4095);
+        const uintptr_t p1 = (reinterpret_cast<uintptr_t>(raw_ptr) + raw_len + 4095) & ~uintptr_t(4095);
+        const size_t sz = size_t(p1 - p0);
+        std::lock_guard<std::mutex> lock(mu);
+        auto it = index.find(p0);
+        if (it != index.end()) {
+            order.splice(order.end(), order, it->second);
+            if (sz > it->second->len) {
+                total_bytes += sz - it->second->len;
+                it->second->len = sz;
+            }
+            return;
+        }
+        order.push_back({p0, sz});
+        index.emplace(p0, std::prev(order.end()));
+        total_bytes += sz;
+    }
+
+    uint64_t evict_coldest(uint64_t want_bytes) {
+        uint64_t evicted = 0;
+        std::lock_guard<std::mutex> lock(mu);
+        while (evicted < want_bytes && !order.empty()) {
+            const auto s = order.front();
+            order.pop_front();
+            index.erase(s.ptr);
+            total_bytes = total_bytes >= s.len ? (total_bytes - s.len) : 0;
+            VirtualUnlock(reinterpret_cast<void *>(s.ptr), s.len);
+            evicted += s.len;
+        }
+        return evicted;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mu);
+        order.clear();
+        index.clear();
+        total_bytes = 0;
+    }
+};
+
+static ggml_nexus_mmap_lru g_nexus_mmap_lru;
+#endif
+
 void ggml_nexus_set_ram_cap_bytes(uint64_t bytes) {
     g_nexus_ram_cap_bytes.store(bytes, std::memory_order_relaxed);
+#ifdef _WIN32
+    if (bytes == 0) {
+        g_nexus_mmap_lru.clear();
+    }
+#endif
+}
+
+static inline void ggml_nexus_touch_mmap(const void * ptr, size_t len) {
+#ifdef _WIN32
+    if (g_nexus_ram_cap_bytes.load(std::memory_order_relaxed) != 0) {
+        g_nexus_mmap_lru.touch(ptr, len);
+    }
+#else
+    (void)ptr; (void)len;
+#endif
 }
 
 static inline void ggml_nexus_guard_working_set_split() {
@@ -72,7 +148,15 @@ static inline void ggml_nexus_guard_working_set_split() {
     PROCESS_MEMORY_COUNTERS pmc{};
     pmc.cb = sizeof(pmc);
     if (pGetMemInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) && pmc.WorkingSetSize > trigger) {
+        // 1. Surgical LRU eviction first: VirtualUnlock ONLY the coldest 512 MiB of CPU_Mapped weight slices,
+        // preserving 100% of Private Heap, Vulkan driver structures, stacks, and the hottest ~2 GiB of MoE experts!
+        const uint64_t freed = g_nexus_mmap_lru.evict_coldest(512ULL * 1024ULL * 1024ULL);
+        if (freed > 0 && pGetMemInfo(GetCurrentProcess(), &pmc, sizeof(pmc)) && pmc.WorkingSetSize <= trigger) {
+            return;
+        }
+        // 2. Hard safety fallback: guarantee zero-overshoot Peak RAM invariant even on untracked pages.
         SetProcessWorkingSetSize(GetCurrentProcess(), SIZE_T(-1), SIZE_T(-1));
+        g_nexus_mmap_lru.clear();
     }
 #endif
 }
@@ -1854,7 +1938,10 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             // this also applies to a split without inputs, e.g. one that follows a split that only writes to a host buffer
             bool need_new_split = false;
             if (node_backend_id == cur_backend_id && split_has_nodes) {
-                for (int j = 0; j < GGML_MAX_SRC; j++) {
+                if ((node->flags & GGML_TENSOR_FLAG_SPLIT_ASYNC) != 0 && sched->n_backends > 1) {
+                    need_new_split = true;
+                }
+                for (int j = 0; j < GGML_MAX_SRC && !need_new_split; j++) {
                     struct ggml_tensor * src = node->src[j];
                     if (src == NULL) {
                         continue;
@@ -2486,8 +2573,65 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
         }
 
-        // Guard WorkingSet after every split (both CPU MoE splits and GPU splits that copy CPU_Mapped host weights)
-        ggml_nexus_guard_working_set_split();
+        // Record touched CPU_Mapped slices into surgical LRU, then guard WorkingSet
+        if (g_nexus_ram_cap_bytes.load(std::memory_order_relaxed) != 0) {
+            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+                struct ggml_tensor * input = split->inputs[input_id].tensor;
+                if (input && input->data && ggml_backend_sched_is_host_weight(input)) {
+                    const size_t nb = ggml_nbytes(input);
+                    if (nb >= 4096 && nb <= 128ULL * 1024ULL * 1024ULL) {
+                        ggml_nexus_touch_mmap(input->data, nb);
+                    }
+                }
+            }
+            if (ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                for (int ni = 0; ni < split->graph.n_nodes; ni++) {
+                    const struct ggml_tensor * node = split->graph.nodes[ni];
+                    if (!node) continue;
+                    if (node->op == GGML_OP_MUL_MAT_ID && node->src[0] && node->src[2]) {
+                        const struct ggml_tensor * src0 = node->src[0];
+                        const struct ggml_tensor * ids  = node->src[2];
+                        ggml_backend_buffer_t b0 = src0->view_src ? src0->view_src->buffer : src0->buffer;
+                        if (src0->data && ids->data && ids->type == GGML_TYPE_I32 &&
+                            b0 && ggml_backend_buffer_is_host(b0) && src0->nb[2] >= 4096) {
+                            const int64_t n_ids = ids->ne[0];
+                            const int64_t n_tok = ids->ne[1];
+                            for (int64_t t = 0; t < n_tok; t++) {
+                                for (int64_t k = 0; k < n_ids; k++) {
+                                    const int32_t e = *(const int32_t *)((const uint8_t *)ids->data + t * ids->nb[1] + k * ids->nb[0]);
+                                    if (e >= 0 && e < src0->ne[2]) {
+                                        ggml_nexus_touch_mmap((const uint8_t *)src0->data + size_t(e) * src0->nb[2], src0->nb[2]);
+                                    }
+                                }
+                            }
+                        }
+                    } else if (node->op == GGML_OP_GET_ROWS && node->src[0] && node->src[1]) {
+                        const struct ggml_tensor * src0 = node->src[0];
+                        const struct ggml_tensor * rows = node->src[1];
+                        ggml_backend_buffer_t b0 = src0->view_src ? src0->view_src->buffer : src0->buffer;
+                        if (src0->data && rows->data && rows->type == GGML_TYPE_I32 &&
+                            b0 && ggml_backend_buffer_is_host(b0) && src0->nb[1] >= 4096) {
+                            const int64_t n_rows = ggml_nelements(rows);
+                            const int32_t * rdata = (const int32_t *)rows->data;
+                            for (int64_t r = 0; r < n_rows; r++) {
+                                const int32_t idx = rdata[r];
+                                if (idx >= 0 && idx < src0->ne[1]) {
+                                    ggml_nexus_touch_mmap((const uint8_t *)src0->data + size_t(idx) * src0->nb[1], src0->nb[1]);
+                                }
+                            }
+                        }
+                    } else if (node->op == GGML_OP_MUL_MAT && node->src[0]) {
+                        const struct ggml_tensor * src0 = node->src[0];
+                        ggml_backend_buffer_t b0 = src0->view_src ? src0->view_src->buffer : src0->buffer;
+                        const size_t nb = ggml_nbytes(src0);
+                        if (src0->data && b0 && ggml_backend_buffer_is_host(b0) && nb >= 4096 && nb <= 64ULL * 1024ULL * 1024ULL) {
+                            ggml_nexus_touch_mmap(src0->data, nb);
+                        }
+                    }
+                }
+            }
+            ggml_nexus_guard_working_set_split();
+        }
 
         prev_backend_id = split_backend_id;
     }

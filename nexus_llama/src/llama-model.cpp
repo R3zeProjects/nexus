@@ -25,6 +25,18 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
+#include <sys/mman.h>
+#endif
+
 #ifdef LLAMA_USE_NEXUS
 #include "nexus-offload.h"
 #endif
@@ -1961,7 +1973,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     std::vector<std::pair<int, std::string>> expert_names;
     if (params.nexus_split_experts) {
         if (arch != LLM_ARCH_QWEN4EXP || devices.size() != 1 || !params.nexus_vram_mib ||
-            params.nexus_placement_callback || params.tensor_buft_overrides || ml.load_mtp ||
+            params.nexus_placement_callback || params.tensor_buft_overrides ||
             params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
             throw std::runtime_error("expert placement requires ordinary single-GPU Qwen4Exp with a weight cap");
         }
@@ -2807,6 +2819,24 @@ std::vector<llama_model::mapping> llama_model::get_mappings() const {
         res.push_back({ pimpl->mapping_paths[i], pimpl->mappings[i]->addr(), pimpl->mappings[i]->size() });
     }
     return res;
+}
+
+void llama_nexus_release_mmap_working_set(const struct llama_model * model) {
+    if (!model) return;
+    const auto maps = model->get_mappings();
+    constexpr size_t chunk = 512ULL * 1024ULL * 1024ULL;
+    for (const auto & m : maps) {
+        if (!m.addr || !m.size) continue;
+#ifdef _WIN32
+        const auto * base = static_cast<const uint8_t *>(m.addr);
+        for (size_t off = 0; off < m.size; off += chunk) {
+            const size_t len = std::min<size_t>(chunk, m.size - off);
+            VirtualUnlock(const_cast<uint8_t *>(base + off), len);
+        }
+#elif defined(__unix__) || defined(__APPLE__)
+        madvise(m.addr, m.size, MADV_DONTNEED);
+#endif
+    }
 }
 
 bool llama_model::no_alloc() const {

@@ -81,6 +81,57 @@
         "RopeCache precomputes pow/cos/sin once per token position instead of 2*num_layers",
         "Reusable KV::scores_ vector eliminates per-layer heap allocations"
       ]
+    },
+    "speed_p0_p1_p4_2026_12_17": {
+      "model": "Qwen4-35B-A3B-Uncensored-i1-Q5_K_M.gguf (40.88 GB, no re-quantization)",
+      "surgical_lru_virtual_unlock": {
+        "cap_3072_mib": {
+          "before_blanket_trim_avg_tps": 5.52,
+          "after_surgical_lru_avg_tps": 7.42,
+          "after_surgical_lru_max_tps": 8.02,
+          "speedup_pct": 34.4,
+          "ttft_s_before": 5.5,
+          "ttft_s_after": 3.8,
+          "peak_ws_gib": 2.60,
+          "vram_gib": 2.595
+        }
+      },
+      "p1_gpu_shared_ffn_cpu_moe_overlap": {
+        "exact_k8_8_bit_exact_parity": true,
+        "balanced_k8_4_bit_exact_parity": true,
+        "exact_warm_overlap_tps_prose_code": [8.35, 8.94],
+        "exact_warm_serial_tps_prose_code": [7.85, 8.31],
+        "exact_warm_gain_pct_range": [6.4, 7.6],
+        "exact_code_ttft_ms_serial": 3690.8,
+        "exact_code_ttft_ms_overlap": 3281.9,
+        "balanced_warm_serial_med_tps": 6.57,
+        "balanced_warm_overlap_med_tps": 10.80,
+        "balanced_warm_overlap_max_tps": 12.16,
+        "balanced_cap3072_serial_med_tps": 6.15,
+        "balanced_cap3072_overlap_med_tps": 6.43,
+        "balanced_cap3072_peak_ws_gib": 2.61,
+        "exact_cap4096_peak_ws_gib": 3.58,
+        "exact_cap4096_med_tps": 3.45,
+        "vram_gib": 2.595
+      },
+      "p4_native_qwen4exp_mtp_blk40": {
+        "invariants_draft_eq_acc_plus_rej": true,
+        "balanced_warm_k0_med_avg_max_tps": [8.81, 9.03, 10.16],
+        "balanced_warm_mtp1_med_avg_max_tps": [11.27, 11.93, 14.90],
+        "balanced_warm_mtp1_accept_pct": [77.1, 90.0, 90.0],
+        "balanced_warm_mtp1_tok_per_fwd": [1.75, 1.90, 1.90],
+        "balanced_warm_mtp1_vram_gib": 3.052,
+        "balanced_warm_mtp2_med_avg_max_tps": [12.92, 13.41, 15.65],
+        "balanced_warm_mtp2_accept_pct": [61.8, 67.5, 73.7],
+        "balanced_warm_mtp2_tok_per_fwd": [2.17, 2.32, 2.44],
+        "balanced_warm_mtp2_vram_gib": 3.053,
+        "perf12g_cap4096_k0_med_avg_max_tps": [6.35, 6.86, 7.96],
+        "perf12g_cap4096_mtp1_med_avg_max_tps": [7.68, 7.91, 8.91],
+        "perf12g_cap4096_mtp1_accept_pct": [80.0, 91.8, 84.3],
+        "perf12g_cap4096_mtp1_tok_per_fwd": [1.80, 1.90, 1.83],
+        "perf12g_cap4096_mtp1_peak_ws_gib": 3.63,
+        "perf12g_cap4096_mtp1_vram_gib": 12.116
+      }
     }
   }
 }

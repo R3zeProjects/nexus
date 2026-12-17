@@ -138,6 +138,7 @@ class NativeConfig:
     ram_cap_mib: int = 0
     moe_promote_crf: float = 0.0
     hybrid_expert_window_mib: int = 0
+    mtp_draft: int = 0
 
     def __post_init__(self):
         if (
@@ -253,6 +254,8 @@ class NativeConfig:
             raise ValueError("moe_promote_crf must be non-negative")
         if type(self.hybrid_expert_window_mib) is not int or not 0 <= self.hybrid_expert_window_mib <= 1048576:
             raise ValueError("hybrid_expert_window_mib must be an integer from 0 to 1048576")
+        if type(self.mtp_draft) is not int or not 0 <= self.mtp_draft <= 8:
+            raise ValueError("mtp_draft must be an integer from 0 to 8")
 
     def command(self, cancel):
         args = [
@@ -355,6 +358,8 @@ class NativeConfig:
             args.extend(["--moe-promote-crf", str(self.moe_promote_crf)])
         if self.hybrid_expert_window_mib:
             args.extend(["--hybrid-expert-window-mib", str(self.hybrid_expert_window_mib)])
+        if self.mtp_draft:
+            args.extend(["--mtp-draft", str(self.mtp_draft)])
         return args
 
     @classmethod
@@ -381,10 +386,15 @@ class NativeConfig:
         if preset not in presets:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
         exp_active, exp_active_mid, default_vram = presets[preset]
-        gpu_budget = default_vram if vram_mib is None else int(vram_mib)
+        mtp_k = int(kwargs.get("mtp_draft", 0) or 0)
+        if vram_mib is None:
+            gpu_budget = default_vram + (200 if (mtp_k > 0 and default_vram < 4000) else 0)
+        else:
+            gpu_budget = int(vram_mib)
         from .dynamic_context import plan_qwen4_batch
 
         dyn_batch, dyn_ubatch = plan_qwen4_batch(int(context))
+        vk_local = max(gpu_budget + 520, 3456) if mtp_k > 0 else (gpu_budget + 320)
         merged = {
             "weight_only": "off",
             "repack": False,
@@ -395,7 +405,7 @@ class NativeConfig:
             "vk_tile_head": True,
             "device": device,
             "gpu_mib": gpu_budget,
-            "vk_local_mib": gpu_budget + 320,
+            "vk_local_mib": vk_local,
             "gpu_reserve_mib": 1024,
             "ram_reserve_mib": 1024,
             "ram_cap_mib": int(ram_cap_mib),

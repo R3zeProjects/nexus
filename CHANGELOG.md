@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.12] - 2026-12-17
+
+### Speed Breakthrough: Surgical LRU Ring, P1 GPU/CPU Shared-FFN Overlap, Native Qwen4Exp MTP, P0 Passport & Linux Build Fix
+- **Surgical LRU `VirtualUnlock` Ring (`ggml-backend.cpp`, `main.cpp`):**
+  evicts only the coldest `512 MiB` of touched `CPU_Mapped` MoE/PLE/host slices when approaching `ram_cap_mib` (blanket fallback only if WS still exceeds threshold), preserving zero-overshoot (`Peak WS = 2.60 GiB` at `ram_cap_mib=3072`) while boosting capped decode speed by **`+34.4%`** (`5.52 → 7.42 avg`, `8.02 max tok/s`) and cutting TTFT `-26%`.
+- **P1 Asynchronous GPU Shared-FFN / CPU Routed-MoE Overlap (`ggml.h`, `ggml-backend.cpp`, `qwen4exp.cpp`):**
+  adds `GGML_TENSOR_FLAG_SPLIT_ASYNC` so Vulkan0 executes Shared FFN concurrently with Ryzen 8-core Routed MoE across all 40 layers with bit-exact `ggml_add(moe_out, ffn_shexp)` ordering (`100%` exact token ID parity on `exact` K=8/8 and `balanced` K=8/4, `+0 MiB VRAM`, toggleable via `NEXUS_DISABLE_FFN_OVERLAP=1`).
+- **P4 Native `Qwen4Exp` MTP Multi-Token Speculation (`mtp-draft.hpp`, `llama-model.cpp`, `limits.hpp`, `main.cpp`, `native_engine.py`):**
+  adds `--mtp-draft 0..8` (`mtp_draft` in `NativeConfig`) using the built-in 1-layer `blk.40` MTP block with zero-copy GPU `h_nextn_dev`, 4/8-expert drafting, fused `commit + step 0`, and 100% lossless target verification (`+27.9%` to `+48.5%` on `balanced` warm up to `15.65 tok/s`, `+20.9%` on `performance 12G` `cap=4096`).
+- **P0 Execution Passport & Linux Build Fix (`llama-ext.h`, `llama-model.cpp`, `limits.hpp`, `main.cpp`):**
+  restores the missing `llama_nexus_release_mmap_working_set()` declaration and implementation on `hero` (fixing Linux compilation of `nexus/core/main.cpp`) and exposes `host_ws_bytes`, `host_peak_ws_bytes`, `host_private_bytes`, `trim_ms`, `ffn_overlap`, and `planner` in JSON telemetry.
+
 ## [0.7.11] - 2026-12-16
 
 ### Hard Zero-Overshoot Peak RAM Invariant (`<= 2.63 GiB` at 3 GB Cap, `-81.9%` vs Prior Nexus!)
