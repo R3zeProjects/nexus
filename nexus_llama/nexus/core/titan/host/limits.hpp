@@ -48,7 +48,7 @@ struct Config {
     bool checkpoint_decode = false;
     std::string prefill_policy = "auto";
     bool top1 = false, vk_tile_head = false;
-    int draft = 0, draft_min = 4;
+    int draft = 0, draft_min = 4, mtp_draft = 0;
     std::string snapshot_codec = "raw";
     bool needs_vulkan() const {
         return vk_tile_head || vk_local_mib || vk_host_mib || vk_nodes || vk_memory != "auto" || vk_queue != "auto";
@@ -109,6 +109,7 @@ inline Config parse(int argc, char ** argv) {
         else if (flag == "--vk-nodes") c.vk_nodes = number(value, 0, 65536);
         else if (flag == "--verify-window") c.draft = number(value, 0, 31);
         else if (flag == "--draft-min") c.draft_min = number(value, 2, 16);
+        else if (flag == "--mtp-draft") c.mtp_draft = number(value, 0, 8);
         else if (flag == "--threads") { c.threads = number(value, 1, 512); c.threads_explicit=true; }
         else if (flag == "--threads-batch") c.thread_batch = number(value, 1, 512);
         else if (flag == "--ctx") c.ctx = number(value, 64, 1048576);
@@ -169,8 +170,8 @@ inline Config parse(int argc, char ** argv) {
     if (!c.gpu_mib && (!c.device.empty() || c.needs_vulkan())) throw std::invalid_argument("device_requires_gpu_budget");
     if (c.vk_memory != "auto" && c.vk_memory != "local" && c.vk_memory != "mapped") throw std::invalid_argument("invalid_vk_memory");
     if (c.vk_queue != "auto" && c.vk_queue != "compute" && c.vk_queue != "transfer") throw std::invalid_argument("invalid_vk_queue");
-    if (c.draft >= c.micro) throw std::invalid_argument("verify_window_exceeds_ubatch");
-    if (c.draft && c.checkpoint_decode) throw std::invalid_argument("draft_conflicts_with_decode_checkpoints");
+    if (c.draft >= c.micro || c.mtp_draft >= c.micro) throw std::invalid_argument("verify_window_exceeds_ubatch");
+    if ((c.draft || c.mtp_draft) && c.checkpoint_decode) throw std::invalid_argument("draft_conflicts_with_decode_checkpoints");
     if (c.top1 && c.stock_greedy) throw std::invalid_argument("incompatible_samplers");
     if (c.batch > c.ctx || c.micro > c.batch) throw std::invalid_argument("invalid_batch_geometry");
     if (c.expert_split && !c.gpu_mib) throw std::invalid_argument("split_requires_gpu");
@@ -232,7 +233,7 @@ inline Config parse(int argc, char ** argv) {
 }
 
 struct Host {
-    uint64_t rss = 0, available = 0, peak = 0;
+    uint64_t rss = 0, available = 0, peak = 0, private_bytes = 0;
 };
 
 #if defined(__linux__)
@@ -261,10 +262,12 @@ inline Host host_snapshot() {
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&p), sizeof(p))) {
         now.rss = p.WorkingSetSize;
         now.peak = p.PeakWorkingSetSize;
+        now.private_bytes = p.PrivateUsage;
     }
 #elif defined(__linux__)
     now.rss = linux_bytes("/proc/self/status", "VmRSS:");
     now.peak = linux_bytes("/proc/self/status", "VmHWM:");
+    now.private_bytes = linux_bytes("/proc/self/status", "RssAnon:");
     now.available = linux_bytes("/proc/meminfo", "MemAvailable:");
 #endif
     return now;

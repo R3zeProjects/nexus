@@ -28,7 +28,7 @@ using Suffix=api::TailRemaining;
         api::BlockCounts counts,std::span<const float> points,bool qwen4exp) {
     if (parameters.nexus_vram_mib<0) fail_plan(api::PlanFault::budget);
     api::LayerRequest q{counts,
-        {qwen4exp,parameters.nexus_split_experts,ml.load_mtp,parameters.split_mode==LLAMA_SPLIT_MODE_TENSOR,
+        {qwen4exp,parameters.nexus_split_experts,parameters.nexus_split_experts ? false : ml.load_mtp,parameters.split_mode==LLAMA_SPLIT_MODE_TENSOR,
          parameters.tensor_buft_overrides!=nullptr},points,std::nullopt,
         {parameters.nexus_placement_callback,parameters.nexus_placement_context}};
     if (parameters.nexus_vram_mib>0) {

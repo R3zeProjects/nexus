@@ -87,6 +87,7 @@ _BOUNDS = (
     (("experts_active", "experts_active_mid"), 0, 256, "invalid active expert count"),
     (("ram_cap_mib",), 0, 1048576, "invalid RAM cap limit"),
     (("hybrid_expert_window_mib",), 0, 1048576, "invalid hybrid expert view limit"),
+    (("mtp_draft",), 0, 8, "invalid MTP draft depth"),
 )
 _CHOICES = (
     ("residual", ("baseline", "lean", "repair"), "invalid residual mode"),
@@ -284,6 +285,7 @@ _EXTRA = (
     ("ram_cap_mib", 0),
     ("moe_promote_crf", 0.0),
     ("hybrid_expert_window_mib", 0),
+    ("mtp_draft", 0),
 )
 
 

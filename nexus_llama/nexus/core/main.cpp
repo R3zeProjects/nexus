@@ -5,6 +5,7 @@
 #include <ggml-nexus-profile.h>
 #include <ggml-nexus-kv.h>
 #include "verify-window.hpp"
+#include "mtp-draft.hpp"
 #include "transport.hpp"
 #include "flow-policy.hpp"
 #ifndef NEXUS_REFERENCE
@@ -253,6 +254,7 @@ public:
         }
         if (pool) llama_attach_threadpool(ctx,pool,pool);
     }
+    ggml_threadpool_t handle() const noexcept { return pool; }
     WorkerPool() = default;
     WorkerPool(const WorkerPool &) = delete;
     WorkerPool & operator=(const WorkerPool &) = delete;
@@ -270,6 +272,7 @@ class Engine {
     WorkerPool workers;
     Context ctx{nullptr, llama_free};
     Batch batch{nullptr, llama_batch_ext_free};
+    MtpDrafter mtp;
 #ifndef NEXUS_REFERENCE
     FlowPool flow_pool;
     FlowPolicy flow_policy;
@@ -351,6 +354,7 @@ class Engine {
     void reset_active() {
         active.clear();
         pending_continuation.reset();
+        mtp.reset();
         // Reach a synchronization point before recycling state after an abort.
         if (ctx) llama_synchronize(ctx.get());
         if (memory) llama_memory_clear(memory, false);
@@ -598,27 +602,15 @@ class Engine {
         PackMeter meter;
         size_t created=0;
         const char * serial_reason=nullptr;
-        if (!requested_flow) {
+        if (!requested_flow || mtp.enabled()) {
 #ifndef NEXUS_REFERENCE
             flow_pool.drop();
 #endif
-            if (config.ram_cap_mib > 0 && ids.size() > active.size() + 15 &&
-                exceeds_ram_cap(std::max(512, config.ram_cap_mib / 2))) {
-                trim_ram_force();
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                llama_nexus_release_mmap_working_set(model.get());
-#endif
-            }
             while (active.size() < ids.size()) {
                 const auto part = next_span(active.size(),ids.size(),config.batch,split);
                 process(ids.data()+part.first,int(part.count));
+                if (mtp.enabled()) mtp.on_target_prefill_batch(ids.data()+part.first, part.first, part.count);
                 after_batch(part.first);
-                if (config.ram_cap_mib > 0) {
-                    trim_ram_after_turn(config.ram_cap_mib);
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                    if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
-#endif
-                }
             }
         }
 #ifndef NEXUS_REFERENCE
@@ -662,8 +654,10 @@ class Engine {
         eos = false;
         double first_ms = 0;
         VerifyStats verification;
-        const bool allow_draft = config.draft > 0 && !config.checkpoint_decode &&
-                                 (can_trim || llama_n_rs_seq(ctx.get()) >= unsigned(config.draft));
+        const bool allow_mtp = mtp.enabled() && !config.checkpoint_decode &&
+                               (can_trim || llama_n_rs_seq(ctx.get()) >= unsigned(config.mtp_draft));
+        const bool allow_draft = allow_mtp || (config.draft > 0 && !config.checkpoint_decode &&
+                                 (can_trim || llama_n_rs_seq(ctx.get()) >= unsigned(config.draft)));
         const auto choose = [&](int row) {
             limits.control();
             const auto t = config.top1 ? llama_get_sampled_token_ith(ctx.get(),row) :
@@ -684,12 +678,6 @@ class Engine {
                 emit(delta);
             }
             out.push_back(t);
-            if (config.ram_cap_mib > 0 && (out.size() & 7) == 0) {
-                trim_ram_after_turn(config.ram_cap_mib);
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
-#endif
-            }
             return out.size()<size_t(limit);
         };
         llama_token current = choose(-1);
@@ -697,7 +685,10 @@ class Engine {
         while (publish(current)) {
             Candidate c;
             c.ids[0]=current;
-            if (verification.cooldown) --verification.cooldown;
+            if (allow_mtp) {
+                const size_t extra = std::min<size_t>(size_t(config.mtp_draft), size_t(limit)-out.size()-1);
+                c.count = mtp.propose(current, active.size(), extra, c.ids);
+            } else if (verification.cooldown) --verification.cooldown;
             else if (allow_draft) {
                 const size_t extra = std::min<size_t>(config.draft, size_t(limit)-out.size()-1);
                 c=propose(active,current,extra,config.draft_min);
@@ -725,6 +716,7 @@ class Engine {
             ++verification.forward_calls;
             verification.rows+=c.count;
             if (c.count==1) {
+                if (allow_mtp) mtp.commit_after_verify(base, c.ids.data(), 0);
                 if (config.checkpoint_decode && states.enabled() && reuse && active.size() % config.stride == 0) {
                     snapshot(image);
                     workspace_peak = std::max(workspace_peak,image.capacity());
@@ -760,6 +752,7 @@ class Engine {
                     }
                 }
             }
+            if (allow_mtp) mtp.commit_after_verify(base, c.ids.data(), kept);
             for (size_t i=1;i<=kept;++i) {
                 limits.control();
                 if (!publish(c.ids[i])) throw std::runtime_error("verification_length");
@@ -770,10 +763,13 @@ class Engine {
         const std::string finish = eos ? "stop" : "length";
         if (!eos && reuse && !out.empty()) pending_continuation = out.back();
         else pending_continuation.reset();
+        const auto trim_t0 = Clock::now();
         trim_ram_after_turn(config.ram_cap_mib);
 #if defined(__linux__) && !defined(NEXUS_REFERENCE)
         if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
 #endif
+        const double trim_ms = ms(trim_t0);
+        const auto host_after = host_snapshot();
         if (cache && !out.empty()) answers.store({ids, out, text, finish, limit});
         if (!reuse) { active.clear(); pending_continuation.reset(); clear_history(); }
         JSON transport=nullptr;
@@ -794,7 +790,9 @@ class Engine {
                 {"checkpoint_prefill_ms",prefill_end-before},{"checkpoint_decode_ms",checkpoint_ms-prefill_end},{"generated_tokens",out.size()},
                 {"prompt_tokens_evaluated",ids.size()-reused},{"reused_tokens",reused},{"generator_calls",1},
                 {"ttft_ms",first_ms > 0 ? JSON(first_ms) : JSON(nullptr)},{"elapsed_ms",elapsed},
-                {"decode_ms",first_ms > 0 ? elapsed-first_ms : 0.0}};
+                {"decode_ms",first_ms > 0 ? elapsed-first_ms : 0.0},{"trim_ms",trim_ms},
+                {"host_ws_bytes",host_after.rss},{"host_peak_ws_bytes",host_after.peak},
+                {"host_private_bytes",host_after.private_bytes}};
         if (requested_flow) {
 #ifndef NEXUS_REFERENCE
             if (requested_flow==FlowPolicy::adaptive && !split && flow.batches>=4 && !states.enabled())
@@ -835,6 +833,7 @@ public:
             LLAMA_LOAD_MODE_MMAP_VIEWS : LLAMA_LOAD_MODE_MMAP_DEMAND;
         mp.nexus_vram_mib = limits.actual_mib - config.experts_mib;
         mp.nexus_split_experts = config.expert_split;
+        mp.load_mtp = config.mtp_draft > 0;
 #endif
         const auto model_start=Clock::now();
         model.reset(llama_model_load_from_file(cfg.model.c_str(), mp));
@@ -852,9 +851,10 @@ public:
         cp.n_threads = cfg.threads;
         cp.n_threads_batch = cfg.thread_batch;
         cp.n_seq_max = 1;
-        cp.n_outputs_max = cp.n_outputs_max_per_seq = unsigned(config.draft+1);
-        if (config.draft && (llama_model_is_recurrent(model.get()) || llama_model_is_hybrid(model.get())))
-            cp.n_rs_seq = config.draft;
+        const int max_draft = std::max(config.draft, config.mtp_draft);
+        cp.n_outputs_max = cp.n_outputs_max_per_seq = unsigned(max_draft+1);
+        if (max_draft && (llama_model_is_recurrent(model.get()) || llama_model_is_hybrid(model.get())))
+            cp.n_rs_seq = max_draft;
 #ifndef NEXUS_REFERENCE
         if (config.top1 && limits.device &&
             std::string(ggml_backend_reg_name(ggml_backend_dev_backend_reg(limits.device)))!="Vulkan")
@@ -916,6 +916,12 @@ public:
         if (!vocab || !batch || !greedy || !memory) throw std::runtime_error("unsupported_runtime");
         can_trim = !llama_model_is_recurrent(model.get()) && !llama_model_is_hybrid(model.get()) &&
                    !llama_model_n_layer_swa(model.get());
+        if (config.mtp_draft > 0) {
+            mtp.init(model.get(), ctx.get(), vocab, config.mtp_draft,
+                     cfg.ctx, cfg.batch, cfg.micro, cfg.threads, cfg.thread_batch,
+                     cfg.experts_active, cfg.experts_active_mid,
+                     limits.device != nullptr, workers.handle(), Limits::abort, &limits);
+        }
         if (config.ram_cap_mib > 0) {
             // Release one-time GPU weight-upload mmap pages (~2.4 GiB) before first prompt!
             trim_ram_force();
@@ -1001,7 +1007,10 @@ public:
                 {"experts_active_mid",config.experts_active_mid},{"moe_layer_stride",config.moe_layer_stride},{"hybrid_expert_window_mib",config.hybrid_expert_window_mib},
                 {"moe_promote_crf",config.moe_promote_crf},{"ram_cap_mib",config.ram_cap_mib},
                 {"gpu_all_buffer_bytes",gpu_all},{"gpu_logical_tensor_bytes",layers.empty() ? JSON(nullptr):JSON(gpu_logical)},
-                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},{"repack",config.repack}};
+                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},
+                {"mtp_enabled",mtp.enabled()},{"mtp_draft",mtp.k_draft()},
+                {"ffn_overlap",getenv("NEXUS_DISABLE_FFN_OVERLAP") == nullptr || std::string(getenv("NEXUS_DISABLE_FFN_OVERLAP")) == "0"},
+                {"planner","llama_suffix"},{"repack",config.repack}};
     }
 
     JSON observed_cache() const {

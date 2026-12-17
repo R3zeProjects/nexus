@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.71] - 2026-12-17
+
+### Speed Breakthrough: Surgical LRU Ring, P1 GPU/CPU Shared-FFN Overlap, Native Qwen4Exp MTP & P0 Execution Passport
+- **Surgical LRU `VirtualUnlock` Ring (`ggml-backend.cpp`, `main.cpp`, `titan/host/main.cpp`):**
+  replaces blanket `SetProcessWorkingSetSize(-1, -1)` working-set flushes with an O(1) LRU of touched `CPU_Mapped` MoE expert slices, `PLE` rows, and host weights that unlocks only the coldest `512 MiB` when approaching `ram_cap_mib` (with blanket fallback only if WS still exceeds threshold). Preserves zero-overshoot (`Peak WS = 2.60 GiB` at `ram_cap_mib=3072`) while boosting capped decode speed by **`+34.4%`** (`5.52 → 7.42 avg`, `8.02 max tok/s`) and cutting TTFT `-26%` (`5.5 → 3.8 s`).
+- **P1 Asynchronous GPU Shared-FFN / CPU Routed-MoE Overlap (`ggml.h`, `ggml-backend.cpp`, `qwen4exp.cpp`):**
+  adds `GGML_TENSOR_FLAG_SPLIT_ASYNC` and expands `ffn_shexp` into its own GPU split right after the router before CPU `routed MoE`, unlocking `ggml_backend_sched_prefetch_inputs` so Vulkan0 executes Shared FFN concurrently with Ryzen 8-core Routed MoE across all 40 layers with the exact original `ggml_add(moe_out, ffn_shexp)` summation order (toggleable via `NEXUS_DISABLE_FFN_OVERLAP=1`).
+  - **100% token-for-token bit-exact parity** on both `exact` (`K=8/8`) and `balanced` (`K=8/4`), `+0 MiB VRAM` (`2.595 GiB`).
+  - Measured gain: `exact` warm **`+6.4…+7.6%`** (`8.35 / 8.94` vs `7.85 / 8.31 tok/s`, code TTFT **`-409 ms`**); `balanced` warm **`10.80` med / `12.16` max tok/s**; `balanced cap=3072` **`+4.6%`** (`6.43` med, Peak WS `2.61 GiB`).
+- **P4 Native `Qwen4Exp` MTP Multi-Token Speculation (`mtp-draft.hpp`, `llama-model.cpp`, `layer_bridge.hpp`, `limits.hpp`, `main.cpp`, `titan/host/main.cpp`, `native_engine.py`, `_titan_policy.py`):**
+  wires the built-in 1-layer `blk.40` MTP speculative block (`--mtp-draft 0..8`, `mtp_draft` in `NativeConfig`) with zero-copy GPU `h_nextn_dev` handoff, 4/8-expert fast drafting, fused `commit + step 0`, DeltaNet `n_rs_seq` rollback, and 100% lossless target verification:
+  - `balanced` warm + P1 overlap: `k=0` `8.81 / 9.03 / 10.16` → **`mtp_draft=1`**: **`11.27 (+27.9%) / 11.93 (+32.1%) / 14.90 (+46.7%) tok/s`** (`77.1–90.0%` accept, `1.75–1.90 tok/fwd`) → **`mtp_draft=2`**: **`12.92 (+46.7%) / 13.41 (+48.5%) / 15.65 (+54.0%) tok/s`** (`61.8–73.7%` accept, `2.17–2.44 tok/fwd`, `3.05 GiB VRAM`).
+  - `performance` (`12 GiB`, `ram_cap_mib=4096`): `k=0` `6.35` → **`mtp_draft=1`**: **`7.68 (+20.9%) / 7.91 avg / 8.91 max tok/s`** (`80.0–91.8%` accept, `1.80–1.90 tok/fwd`, Peak WS **`3.63 GiB`**).
+- **P0 Execution Passport Telemetry (`limits.hpp`, `titan/host/limits.hpp`, `main.cpp`, `titan/host/main.cpp`):**
+  exposes `host_ws_bytes`, `host_peak_ws_bytes`, `host_private_bytes`, and separate `trim_ms` per turn plus `ffn_overlap` and `planner` in `ready`.
+
 ## [0.8.70] - 2026-12-16
 
 ### Hard Zero-Overshoot Peak RAM Invariant (`<= 2.63 GiB` at 3 GB Cap, `-81.9%` vs Prior Nexus!)

@@ -1988,7 +1988,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     std::vector<std::pair<int, std::string>> expert_names;
     if (params.nexus_split_experts) {
         if (arch != LLM_ARCH_QWEN4EXP || devices.size() != 1 || !params.nexus_vram_mib ||
-            params.nexus_placement_callback || params.tensor_buft_overrides || ml.load_mtp ||
+            params.nexus_placement_callback || params.tensor_buft_overrides ||
             params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
             throw std::runtime_error("expert placement requires ordinary single-GPU Qwen4Exp with a weight cap");
         }

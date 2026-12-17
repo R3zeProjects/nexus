@@ -1398,6 +1398,28 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
         cb(ffn_shexp, "ffn_shexp_gated", il);
 
+        if (host_routed && moe_out != nullptr && !skip_routed) {
+            static const bool disable_overlap = []() {
+                const char * v = getenv("NEXUS_DISABLE_FFN_OVERLAP");
+                return v != nullptr && v[0] != '\0' && strcmp(v, "0") != 0;
+            }();
+            const bool shexp_on_gpu = model.layers[il].ffn_up_shexp->buffer != nullptr &&
+                !ggml_backend_buffer_is_host(model.layers[il].ffn_up_shexp->buffer);
+            if (!disable_overlap && shexp_on_gpu) {
+                const int n_before = ggml_graph_n_nodes(gf);
+                ggml_build_forward_expand(gf, ffn_shexp);
+                const int n_after = ggml_graph_n_nodes(gf);
+                for (int k = n_before; k < n_after; ++k) {
+                    ggml_tensor * node = ggml_graph_node(gf, k);
+                    if (node && node->op != GGML_OP_NONE && node->op != GGML_OP_VIEW &&
+                        node->op != GGML_OP_RESHAPE && node->op != GGML_OP_PERMUTE && node->op != GGML_OP_TRANSPOSE) {
+                        node->flags |= GGML_TENSOR_FLAG_SPLIT_ASYNC;
+                        break;
+                    }
+                }
+            }
+        }
+
         cur = moe_out != nullptr ? ggml_add(ctx0, moe_out, ffn_shexp) : ffn_shexp;
         cb(cur, "ffn_out", il);
     } else {

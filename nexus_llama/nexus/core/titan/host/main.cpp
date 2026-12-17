@@ -6,6 +6,7 @@
 #include <ggml-nexus-profile.h>
 #include <ggml-nexus-kv.h>
 #include "verify-window.hpp"
+#include "../../mtp-draft.hpp"
 #include "transport.hpp"
 #include "flow-policy.hpp"
 #ifndef NEXUS_REFERENCE
@@ -256,6 +257,7 @@ public:
         }
         if (pool) llama_attach_threadpool(ctx,pool,pool);
     }
+    ggml_threadpool_t handle() const noexcept { return pool; }
     WorkerPool() = default;
     WorkerPool(const WorkerPool &) = delete;
     WorkerPool & operator=(const WorkerPool &) = delete;
@@ -276,6 +278,7 @@ class Engine {
     WorkerPool workers;
     Context ctx;
     Batch batch{nullptr, llama_batch_ext_free};
+    MtpDrafter mtp;
 #ifndef NEXUS_REFERENCE
     ::nexus::next::bridge::InputArena flow_pool;
     ::nexus::next::bridge::InputPlanner flow_policy;
@@ -306,11 +309,13 @@ class Engine {
     }
     void reset_active() {
         pending_continuation.reset();
+        mtp.reset();
         auto io=sequence_io();
         history.clear_active(io);
     }
     void reset_all() {
         pending_continuation.reset();
+        mtp.reset();
         auto io=sequence_io();
         history.reset(io);
     }
@@ -371,6 +376,7 @@ class Engine {
         auto io=sequence_io();
         if (history.enter(io,r.value("namespace",std::string{}),r.value("reset",false))) {
             pending_continuation.reset();
+            mtp.reset();
 #ifndef NEXUS_REFERENCE
             flow_pool.drop();
 #endif
@@ -429,27 +435,15 @@ class Engine {
         PackMeter meter;
         size_t created=0;
         const char * serial_reason=nullptr;
-        if (!requested_flow) {
+        if (!requested_flow || mtp.enabled()) {
 #ifndef NEXUS_REFERENCE
             flow_pool.drop();
 #endif
-            if (config.ram_cap_mib > 0 && ids.size() > active.size() + 15 &&
-                exceeds_ram_cap(std::max(512, config.ram_cap_mib / 2))) {
-                trim_ram_force();
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                llama_nexus_release_mmap_working_set(model.get());
-#endif
-            }
             while (active.size() < ids.size()) {
                 const auto part = next_span(active.size(),ids.size(),config.batch,split);
                 process(ids.data()+part.first,int(part.count));
+                if (mtp.enabled()) mtp.on_target_prefill_batch(ids.data()+part.first, part.first, part.count);
                 after_batch(part.first);
-                if (config.ram_cap_mib > 0) {
-                    trim_ram_after_turn(config.ram_cap_mib);
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                    if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
-#endif
-                }
             }
         }
 #ifndef NEXUS_REFERENCE
@@ -500,12 +494,6 @@ class Engine {
             append_piece(text,token);
             fragments.append(stream,std::string_view{text}.substr(prior));
             out.push_back(token);
-            if (config.ram_cap_mib > 0 && (out.size() & 7) == 0) {
-                trim_ram_after_turn(config.ram_cap_mib);
-#if defined(__linux__) && !defined(NEXUS_REFERENCE)
-                if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
-#endif
-            }
         };
         const auto capture=[&] {
             if (!cuts.step(active.size())) return;
@@ -521,20 +509,99 @@ class Engine {
             ::nexus::next::bridge::TransportPort next_step{available,idle,select,run};
             transport_control.run(next_step,static_cast<unsigned>(config.threads));
         };
-        ::nexus::next::bridge::DecodePort port{*this,emit_confirmed,dispatch_rows,capture};
-        const auto decoded=::nexus::next::bridge::Decoder::run(plan,active,port);
-        const bool eos=decoded.stopped;
-        const auto& verification=decoded.draft;
-        const bool allow_draft=decoded.enabled;
+        bool eos = false;
+        ::nexus::next::v1::decode::Attempts verification{};
+        uint64_t decoded_replayed = 0, decoded_forward_calls = 0, decoded_rows = 0;
+        bool allow_draft = false;
+        const bool use_mtp = mtp.enabled() && !config.checkpoint_decode &&
+                             (can_trim || llama_n_rs_seq(ctx.get()) >= unsigned(config.mtp_draft));
+        if (use_mtp) {
+            allow_draft = true;
+            llama_sampler_reset(greedy.get());
+            const auto choose = [&](int row) {
+                limits.control();
+                const auto t = config.top1 ? llama_get_sampled_token_ith(ctx.get(), row) :
+                    config.stock_greedy ? llama_sampler_sample(greedy.get(), ctx.get(), row) :
+                    nx::greedy_index(llama_get_logits_ith(ctx.get(), row), llama_vocab_n_tokens(vocab));
+                if (t < 0 || t >= llama_vocab_n_tokens(vocab)) throw std::runtime_error("invalid_greedy_id");
+                limits.control();
+                return t;
+            };
+            const auto publish = [&](llama_token t) {
+                if (llama_vocab_is_eog(vocab, t)) { eos = true; return false; }
+                emit_confirmed(t);
+                return out.size() < size_t(limit);
+            };
+            llama_token current = choose(-1);
+            if (config.profile_cpu) { llama_synchronize(ctx.get()); workers.decode_trace(true); }
+            while (publish(current)) {
+                std::array<int32_t, 32> cand{};
+                const size_t extra = std::min<size_t>(size_t(config.mtp_draft), size_t(limit) - out.size() - 1);
+                const size_t count = mtp.propose(current, active.size(), extra, cand);
+                const size_t base = active.size();
+                process(cand.data(), int(count), true, false);
+                ++decoded_forward_calls;
+                decoded_rows += count;
+                if (count == 1) {
+                    mtp.commit_after_verify(base, cand.data(), 0);
+                    current = choose(-1);
+                    continue;
+                }
+                size_t kept = 0;
+                for (;;) {
+                    current = choose(int(kept) - int(count));
+                    if (kept + 1 == count || current != cand[kept + 1]) break;
+                    ++kept;
+                }
+                ++verification.batches;
+                verification.proposed += (count - 1);
+                verification.accepted += kept;
+                verification.discarded += (count - 1 - kept);
+                if (kept + 1 < count) {
+                    llama_synchronize(ctx.get());
+                    const size_t valid = base + 1 + kept;
+                    if (llama_memory_seq_rm(memory, 0, llama_pos(valid), -1) &&
+                        llama_memory_seq_pos_max(memory, 0) == llama_pos(valid - 1)) {
+                        active.resize(valid);
+                    } else {
+                        Tokens confirmed(active.begin(), active.begin() + valid);
+                        reset_active();
+                        decoded_replayed += confirmed.size();
+                        while (active.size() < confirmed.size()) {
+                            const size_t n = std::min<size_t>(config.batch, confirmed.size() - active.size());
+                            process(confirmed.data() + active.size(), int(n));
+                            if (mtp.enabled()) mtp.on_target_prefill_batch(confirmed.data() + active.size() - n, active.size() - n, n);
+                        }
+                    }
+                }
+                mtp.commit_after_verify(base, cand.data(), kept);
+                for (size_t i = 1; i <= kept; ++i) {
+                    limits.control();
+                    if (!publish(cand[i])) throw std::runtime_error("verification_length");
+                }
+            }
+        } else {
+            ::nexus::next::bridge::DecodePort port{*this,emit_confirmed,dispatch_rows,capture};
+            const auto decoded=::nexus::next::bridge::Decoder::run(plan,active,port);
+            eos=decoded.stopped;
+            verification=decoded.draft;
+            allow_draft=decoded.enabled;
+            decoded_replayed=decoded.replayed;
+            decoded_forward_calls=decoded.forward_calls;
+            decoded_rows=decoded.rows;
+        }
         limits.check();
         const double elapsed = ms(start);
         const std::string finish = eos ? "stop" : "length";
         if (!eos && reuse && !out.empty()) pending_continuation = out.back();
         else pending_continuation.reset();
+        const auto trim_t0 = Clock::now();
         trim_ram_after_turn(config.ram_cap_mib);
 #if defined(__linux__) && !defined(NEXUS_REFERENCE)
         if (exceeds_ram_cap(config.ram_cap_mib)) llama_nexus_release_mmap_working_set(model.get());
 #endif
+        const double trim_ms = ms(trim_t0);
+        const auto host_after = host_snapshot();
         if (cache && !out.empty()) history.answers().store({ids,out,text,finish,limit});
         history.finish(reuse);
         if (!reuse) pending_continuation.reset();
@@ -550,13 +617,15 @@ class Engine {
                 {"finish_reason",finish},{"input_tokens",ids.size()},
                 {"verify_enabled",allow_draft},{"verify_batches",verification.batches},
                 {"draft_tokens",verification.proposed},{"accepted_draft_tokens",verification.accepted},
-                {"rejected_draft_tokens",verification.discarded},{"replayed_tokens",decoded.replayed},
-                {"decode_forward_calls",decoded.forward_calls},{"evaluated_decode_rows",decoded.rows},
+                {"rejected_draft_tokens",verification.discarded},{"replayed_tokens",decoded_replayed},
+                {"decode_forward_calls",decoded_forward_calls},{"evaluated_decode_rows",decoded_rows},
                 {"checkpoint_spare_buffer_bytes",workspace_peak},
                 {"checkpoint_prefill_ms",prefill_end-before},{"checkpoint_decode_ms",checkpoint_ms-prefill_end},{"generated_tokens",out.size()},
                 {"prompt_tokens_evaluated",ids.size()-reused},{"reused_tokens",reused},{"generator_calls",1},
                 {"ttft_ms",first_ms > 0 ? JSON(first_ms) : JSON(nullptr)},{"elapsed_ms",elapsed},
-                {"decode_ms",first_ms > 0 ? elapsed-first_ms : 0.0}};
+                {"decode_ms",first_ms > 0 ? elapsed-first_ms : 0.0},{"trim_ms",trim_ms},
+                {"host_ws_bytes",host_after.rss},{"host_peak_ws_bytes",host_after.peak},
+                {"host_private_bytes",host_after.private_bytes}};
         if (requested_flow) {
 #ifndef NEXUS_REFERENCE
             flow_policy.completed(requested_flow,input_range,history.enabled(),flow,meter);
@@ -614,6 +683,12 @@ public:
         if (!vocab || !batch || !greedy || !memory) throw std::runtime_error("unsupported_runtime");
         can_trim=::nexus::next::v1::history::trim_safe(llama_model_is_recurrent(model.get()),
             llama_model_is_hybrid(model.get()),llama_model_n_layer_swa(model.get()));
+        if (config.mtp_draft > 0) {
+            mtp.init(model.get(), ctx.get(), vocab, config.mtp_draft,
+                     cfg.ctx, cfg.batch, cfg.micro, cfg.threads, cfg.thread_batch,
+                     cfg.experts_active, cfg.experts_active_mid,
+                     limits.device != nullptr, workers.handle(), Limits::abort, &limits);
+        }
         if (config.ram_cap_mib > 0) {
             // Release one-time GPU weight-upload mmap pages (~2.4 GiB) before first prompt!
             trim_ram_force();
@@ -661,7 +736,10 @@ public:
                 {"experts_active_mid",config.experts_active_mid},{"moe_layer_stride",config.moe_layer_stride},{"hybrid_expert_window_mib",config.hybrid_expert_window_mib},
                 {"moe_promote_crf",config.moe_promote_crf},{"ram_cap_mib",config.ram_cap_mib},
                 {"gpu_all_buffer_bytes",gpu_all},{"gpu_logical_tensor_bytes",layers.empty() ? JSON(nullptr):JSON(gpu_logical)},
-                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},{"repack",config.repack}};
+                {"buffers",buffers},{"layers",layers},{"safe_kv_trim",can_trim},{"kv_continue_v1",true},
+                {"mtp_enabled",mtp.enabled()},{"mtp_draft",mtp.k_draft()},
+                {"ffn_overlap",getenv("NEXUS_DISABLE_FFN_OVERLAP") == nullptr || std::string(getenv("NEXUS_DISABLE_FFN_OVERLAP")) == "0"},
+                {"planner","titan_layer_plan"},{"repack",config.repack}};
     }
 
     JSON observed_cache() const {

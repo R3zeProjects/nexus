@@ -34,6 +34,7 @@ struct LlamaLoader final {
         }
         parameters.nexus_vram_mib=static_cast<std::int32_t>(plan.weights.count());
         parameters.nexus_split_experts=plan.control.split;
+        parameters.load_mtp=limits.cfg.mtp_draft > 0;
         const auto start=nx::Clock::now();
         auto* raw=plan.entry==contract::Entry::inspected
             ? llama_model_load_from_file_ptr(source,parameters)

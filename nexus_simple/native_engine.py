@@ -104,6 +104,7 @@ class NativeConfig:
     ram_cap_mib: int = 0
     moe_promote_crf: float = 0.0
     hybrid_expert_window_mib: int = 0
+    mtp_draft: int = 0
 
     _runner = _policy.ProcessV1()
 
@@ -139,10 +140,16 @@ class NativeConfig:
         if preset not in presets:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
         exp_active, exp_active_mid, default_vram = presets[preset]
-        gpu_budget = default_vram if vram_mib is None else int(vram_mib)
+        mtp_k = int(kwargs.get("mtp_draft", 0) or 0)
+        if vram_mib is None:
+            # Native MTP adds blk.40 dense weights (~65 MiB) + h_nextn_dev (~16 MiB): keep all 41 dense layers on GPU!
+            gpu_budget = default_vram + (200 if (mtp_k > 0 and default_vram < 4000) else 0)
+        else:
+            gpu_budget = int(vram_mib)
         from .dynamic_context import plan_qwen4_batch
 
         dyn_batch, dyn_ubatch = plan_qwen4_batch(int(context))
+        vk_local = max(gpu_budget + 520, 3456) if mtp_k > 0 else (gpu_budget + 320)
         merged = {
             "weight_only": "off",
             "repack": False,
@@ -153,7 +160,7 @@ class NativeConfig:
             "vk_tile_head": True,
             "device": device,
             "gpu_mib": gpu_budget,
-            "vk_local_mib": gpu_budget + 320,
+            "vk_local_mib": vk_local,
             "gpu_reserve_mib": 1024,
             "ram_reserve_mib": 1024,
             "ram_cap_mib": int(ram_cap_mib),

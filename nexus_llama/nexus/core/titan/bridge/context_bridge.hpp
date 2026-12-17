@@ -31,7 +31,7 @@ struct KvSlot final {
     const auto device=!limits.device ? D::cpu :
         std::string_view(ggml_backend_reg_name(ggml_backend_dev_backend_reg(limits.device)))=="Vulkan"
             ? D::vulkan : D::other_gpu;
-    return {{c.ctx,c.batch,c.micro,c.draft},{c.threads,c.thread_batch},
+    return {{c.ctx,c.batch,c.micro,std::max(c.draft,c.mtp_draft)},{c.threads,c.thread_batch},
         {device,c.top1,llama_model_is_recurrent(model) || llama_model_is_hybrid(model),c.weight_only!="off",c.float_only},
         {{profile_mode<contract::CacheType>(c.k_cache),profile_mode<contract::CacheType>(c.v_cache)},read_pages(c.kv_pages)},
         {window_cap(c.experts_mib),c.cpu_share,c.expert_split}};
