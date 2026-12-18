@@ -181,6 +181,77 @@ def load_state_checkpoint(ckpt: StateCheckpoint, parameters: TriGateParameters) 
     return arr
 
 
+_F32_ZERO = np.float32(0.0)
+_F32_ONE = np.float32(1.0)
+_F32_NEG_ONE = np.float32(-1.0)
+
+
+def _state_step_unchecked(
+    x_2d: np.ndarray,
+    prev_2d: np.ndarray,
+    wg_t: np.ndarray,
+    wv_t: np.ndarray,
+    u_row: np.ndarray,
+    a_row: np.ndarray,
+    bg_row: np.ndarray,
+    bv_row: np.ndarray,
+    c32: np.float32,
+    d32: np.float32,
+    s_buf: np.ndarray,
+    g_buf: np.ndarray,
+    v_buf: np.ndarray,
+    cand_buf: np.ndarray,
+    next_2d: np.ndarray,
+    mask_2d: np.ndarray,
+) -> GateTelemetry:
+    """Fast pre-validated core step with bit-exact uint32 parity against Section 4.1."""
+    # Exact FP32 order matching the original reference implementation!
+    np.matmul(x_2d, wg_t, out=s_buf)
+    np.multiply(prev_2d, u_row, out=g_buf)
+    g_buf += bg_row
+    s_buf += g_buf
+
+    np.subtract(s_buf, c32, out=g_buf)
+    np.abs(g_buf, out=g_buf)
+    g_buf /= d32
+    np.subtract(_F32_ONE, g_buf, out=g_buf)
+    np.clip(g_buf, _F32_ZERO, _F32_ONE, out=g_buf)
+
+    np.matmul(x_2d, wv_t, out=v_buf)
+    np.multiply(prev_2d, a_row, out=cand_buf)
+    cand_buf += bv_row
+    v_buf += cand_buf
+    np.clip(v_buf, _F32_NEG_ONE, _F32_ONE, out=v_buf)
+
+    np.subtract(v_buf, prev_2d, out=cand_buf)
+    cand_buf *= g_buf
+    cand_buf += prev_2d
+    np.clip(cand_buf, _F32_NEG_ONE, _F32_ONE, out=cand_buf)
+
+    g_is_one = (g_buf == _F32_ONE) & mask_2d
+    g_is_zero_or_inactive = (g_buf == _F32_ZERO) | (~mask_2d)
+    if np.any(g_is_one):
+        np.copyto(cand_buf, v_buf, where=g_is_one)
+    if np.any(g_is_zero_or_inactive):
+        np.copyto(cand_buf.view(np.uint32), prev_2d.view(np.uint32), where=g_is_zero_or_inactive)
+
+    if not np.all(np.isfinite(cand_buf)):
+        raise StateContractError("Overflow produced non-finite next state (aborted before publish)")
+
+    np.copyto(next_2d.view(np.uint32), cand_buf.view(np.uint32))
+
+    if np.any(mask_2d):
+        g_act = g_buf if bool(np.all(mask_2d)) else g_buf[np.broadcast_to(mask_2d, g_buf.shape)]
+        n_act = max(1, g_act.size)
+        fz = float(np.count_nonzero(g_act == _F32_ZERO)) / n_act
+        fo = float(np.count_nonzero(g_act == _F32_ONE)) / n_act
+        fa = float(np.count_nonzero((g_act > _F32_ZERO) & (g_act < _F32_ONE))) / n_act
+        mg = float(np.mean(g_act))
+    else:
+        fz, fo, fa, mg = 1.0, 0.0, 0.0, 0.0
+    return GateTelemetry(round(fz, 5), round(fo, 5), round(fa, 5), round(mg, 5))
+
+
 def state_step(
     x: np.ndarray,
     previous: np.ndarray,
@@ -250,62 +321,24 @@ def state_step(
     # Partition scratch into 4 [B, H] float32 views: s, g, v, cand
     flat_s = scratch.reshape(-1)
     n_bh = batch * h_dim
-    s_buf = flat_s[0:n_bh].reshape(batch, h_dim)
-    g_buf = flat_s[n_bh : 2 * n_bh].reshape(batch, h_dim)
-    v_buf = flat_s[2 * n_bh : 3 * n_bh].reshape(batch, h_dim)
-    cand_buf = flat_s[3 * n_bh : 4 * n_bh].reshape(batch, h_dim)
-
-    c32 = np.float32(parameters.c)
-    d32 = np.float32(parameters.d)
-
-    # s = Wg @ x + u * h + bg
-    np.matmul(x_2d, parameters.wg.T, out=s_buf)
-    s_buf += prev_2d * parameters.u[None, :] + parameters.bg[None, :]
-
-    # g = clamp(1 - abs((s - c) / d), 0, 1)
-    np.subtract(s_buf, c32, out=g_buf)
-    np.abs(g_buf, out=g_buf)
-    g_buf /= d32
-    np.subtract(np.float32(1.0), g_buf, out=g_buf)
-    np.clip(g_buf, np.float32(0.0), np.float32(1.0), out=g_buf)
-
-    # v = clip(Wv @ x + a * h + bv, -1, 1)
-    np.matmul(x_2d, parameters.wv.T, out=v_buf)
-    v_buf += prev_2d * parameters.a[None, :] + parameters.bv[None, :]
-    np.clip(v_buf, np.float32(-1.0), np.float32(1.0), out=v_buf)
-
-    # Active convex update: h + g * (v - h), clamped to [-1, 1] for FP32 boundary rounding safety
-    np.subtract(v_buf, prev_2d, out=cand_buf)
-    cand_buf *= g_buf
-    cand_buf += prev_2d
-    np.clip(cand_buf, np.float32(-1.0), np.float32(1.0), out=cand_buf)
-
-    # Exact Section 4.1 boundary semantics:
-    # - g == 1 -> explicit copy of v
-    # - g == 0 or inactive mask -> explicit bit-preserving copy of prev (including -0.0!)
-    g_is_one = (g_buf == np.float32(1.0)) & mask_2d
-    g_is_zero_or_inactive = (g_buf == np.float32(0.0)) | (~mask_2d)
-
-    np.copyto(cand_buf, v_buf, where=g_is_one)
-    # Bit-level copy via uint32 view guarantees -0.0 sign bit is preserved verbatim!
-    np.copyto(cand_buf.view(np.uint32), prev_2d.view(np.uint32), where=g_is_zero_or_inactive)
-
-    if not np.all(np.isfinite(cand_buf)):
-        raise StateContractError("Overflow produced non-finite next state (aborted before publish)")
-
-    # Atomic publish to next_state
-    np.copyto(next_2d.view(np.uint32), cand_buf.view(np.uint32))
-
-    # Gate telemetry over active positions only
-    if np.any(mask_2d):
-        g_act = g_buf[np.broadcast_to(mask_2d, g_buf.shape)]
-        fz = float(np.mean(g_act == np.float32(0.0)))
-        fo = float(np.mean(g_act == np.float32(1.0)))
-        fa = float(np.mean((g_act > np.float32(0.0)) & (g_act < np.float32(1.0))))
-        mg = float(np.mean(g_act))
-    else:
-        fz, fo, fa, mg = 1.0, 0.0, 0.0, 0.0
-    return GateTelemetry(round(fz, 5), round(fo, 5), round(fa, 5), round(mg, 5))
+    return _state_step_unchecked(
+        x_2d,
+        prev_2d,
+        parameters.wg.T,
+        parameters.wv.T,
+        parameters.u[None, :],
+        parameters.a[None, :],
+        parameters.bg[None, :],
+        parameters.bv[None, :],
+        np.float32(parameters.c),
+        np.float32(parameters.d),
+        flat_s[0:n_bh].reshape(batch, h_dim),
+        flat_s[n_bh : 2 * n_bh].reshape(batch, h_dim),
+        flat_s[2 * n_bh : 3 * n_bh].reshape(batch, h_dim),
+        flat_s[3 * n_bh : 4 * n_bh].reshape(batch, h_dim),
+        next_2d,
+        mask_2d,
+    )
 
 
 def state_rollout(
@@ -316,18 +349,54 @@ def state_rollout(
     active_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[GateTelemetry]]:
     """Run deterministic sequence rollout ``xs[T, B, D]`` matching sequential ``state_step`` bit-for-bit."""
+    parameters.validate()
     if xs.ndim != 3:
         raise StateContractError(f"xs must have shape [T, B, D], got {xs.shape}")
-    t_steps, batch, _d = xs.shape
+    t_steps, batch, d_dim = xs.shape
     h_dim = parameters.hidden_dim
+    if xs.dtype != np.float32 or d_dim != parameters.input_dim:
+        raise StateContractError(f"xs dtype/shape mismatch: {xs.shape}/{xs.dtype}")
+    if initial.dtype != np.float32 or initial.shape != (batch, h_dim):
+        raise StateContractError(f"initial shape/dtype mismatch: {initial.shape}/{initial.dtype}")
+    if not np.all(np.isfinite(xs)) or not np.all(np.isfinite(initial)):
+        raise StateContractError("Non-finite value in xs or initial state")
+
+    if active_mask is not None:
+        m_all = np.asarray(active_mask, dtype=bool)
+        if m_all.shape == (t_steps, batch):
+            m_all = m_all[:, :, None]
+        elif m_all.shape != (t_steps, batch, 1):
+            raise StateContractError(f"Invalid active_mask shape {m_all.shape} for T={t_steps}, B={batch}")
+    else:
+        m_all = None
+
     cur = np.array(initial, dtype=np.float32, copy=True)
     nxt = np.empty((batch, h_dim), dtype=np.float32)
     scratch = np.empty(required_scratch_elems(batch, h_dim), dtype=np.float32)
+    n_bh = batch * h_dim
+    s_buf = scratch[0:n_bh].reshape(batch, h_dim)
+    g_buf = scratch[n_bh : 2 * n_bh].reshape(batch, h_dim)
+    v_buf = scratch[2 * n_bh : 3 * n_bh].reshape(batch, h_dim)
+    cand_buf = scratch[3 * n_bh : 4 * n_bh].reshape(batch, h_dim)
+
+    wg_t = np.ascontiguousarray(parameters.wg.T)
+    wv_t = np.ascontiguousarray(parameters.wv.T)
+    u_row = parameters.u[None, :]
+    a_row = parameters.a[None, :]
+    bg_row = parameters.bg[None, :]
+    bv_row = parameters.bv[None, :]
+    c32 = np.float32(parameters.c)
+    d32 = np.float32(parameters.d)
+    ones_mask = np.ones((batch, 1), dtype=bool)
+
     outputs = np.empty((t_steps, batch, h_dim), dtype=np.float32)
     telemetry: list[GateTelemetry] = []
     for t in range(t_steps):
-        m_t = active_mask[t] if active_mask is not None else None
-        tel = state_step(xs[t], cur, parameters, scratch, nxt, active_mask=m_t)
+        m_t = m_all[t] if m_all is not None else ones_mask
+        tel = _state_step_unchecked(
+            xs[t], cur, wg_t, wv_t, u_row, a_row, bg_row, bv_row, c32, d32,
+            s_buf, g_buf, v_buf, cand_buf, nxt, m_t,
+        )
         np.copyto(outputs[t].view(np.uint32), nxt.view(np.uint32))
         cur, nxt = nxt, cur
         telemetry.append(tel)
@@ -402,9 +471,9 @@ def get_torch_state_cells():
             gx_all = self.wg(xs)
             vx_all = self.wv(xs)
             outs = []
-            z_zero = 0.0
-            z_one = 0.0
-            z_act = 0.0
+            z_zero = torch.zeros((), device=xs.device, dtype=torch.float32)
+            z_one = torch.zeros((), device=xs.device, dtype=torch.float32)
+            z_act = torch.zeros((), device=xs.device, dtype=torch.float32)
             for t in range(t_steps):
                 s = gx_all[t] + self.u * h
                 g = self._gate(s)
@@ -417,13 +486,14 @@ def get_torch_state_cells():
                     h = h_cand
                 outs.append(h)
                 with torch.no_grad():
-                    z_zero += float((g == 0.0).float().mean().item())
-                    z_one += float((g == 1.0).float().mean().item())
-                    z_act += float(((g > 0.0) & (g < 1.0)).float().mean().item())
+                    z_zero = z_zero + (g == 0.0).float().mean()
+                    z_one = z_one + (g == 1.0).float().mean()
+                    z_act = z_act + ((g > 0.0) & (g < 1.0)).float().mean()
+            denom = max(1, t_steps)
             stats = {
-                "frac_g_zero": round(z_zero / max(1, t_steps), 4),
-                "frac_g_one": round(z_one / max(1, t_steps), 4),
-                "frac_g_active": round(z_act / max(1, t_steps), 4),
+                "frac_g_zero": round(float(z_zero.item()) / denom, 4),
+                "frac_g_one": round(float(z_one.item()) / denom, 4),
+                "frac_g_active": round(float(z_act.item()) / denom, 4),
             }
             return torch.stack(outs, dim=0), h, stats
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.85] - 2026-12-18
+
+### Codebase-Wide Performance Optimization & Static Lint Cleanup
+- **Vectorized Important Memory DB (`src/nexus_simple/context/pinned_store.py`):**
+  - Replaced per-insert full SQLite re-hydration and Python per-vector cosine loops with incremental in-memory updates, cached lowercase strings, precompiled regexes, lazy row-L2-normalized FP32 BLAS matrix (`mat @ q_norm`), and a revision-keyed 64-entry query search cache (`439.9 -> 14.2 ms` for 150 searches = **`31.0×` faster**; `format_block`: `451.9 -> 14.0 ms` = **`32.3×` faster**; 150 inserts: `452.0 -> 265.4 ms` = **`1.70×` faster**).
+- **Batched Hot/Cold Context Store (`src/nexus_simple/context/tiered_store.py`):**
+  - Added bounded 512-entry LRU tuple cache behind `extract_focus_terms()`, RAM-indexed `_hot_hash_to_id` / `_hot_low_by_id` lookups, batch `executemany()` hit updates, and single-commit batching in `escalate_and_memorize()` (`ask_context_60`: `576.2 -> 401.6 ms`, **`-30%`** end-to-end).
+- **Exact Bit-Dictionary & Arbitrary-Width Bitpacker (`src/nexus_simple/runtimes/erpack.py`):**
+  - Replaced `np.unique(return_inverse=True)` on `uint8`/`uint16` planes with exact O(N) `np.bincount` + short-circuit rejection + LUT indexing, early 4K-prefix rejection on `uint32` planes, and byte-lane uint64 packers/unpackers for 3-bit and 5..15-bit dictionaries (2 MiB `Q5_1` encode: `135.8 -> 38.1 ms` = **`3.56×`**, decode: **`1.88×`**; 9-bit pack/unpack: **`3.66×` / `5.00×`**).
+- **Fused FWHT Rotation Matrices & Byte-LUT Unpack (`src/nexus_simple/runtimes/turboquant.py`):**
+  - Cached fused `diag(s) @ H` and `H @ diag(s)` matrices, vectorized 3-bit unpack, and added 256-entry NumPy byte-to-centroid LUTs (`tq3_matvec5`: `876.8 -> 334.1 ms` = **`2.62×` faster**, bit-exact).
+- **Validated-Once `TriGate v0` Rollout & Lint Cleanup (`src/nexus_simple/runtimes/trigate_state.py`, `tests/`):**
+  - Moved shape/NaN/aliasing checks once before `state_rollout()` loop with scratch-reusing `_state_step_unchecked()` (`1024`-step rollout: `268.8 -> 136.8 ms` = **`1.96×` faster**, bit-identical `uint32` output) and eliminated host sync inside PyTorch step loops.
+  - Cleaned all remaining `F401`/`F841` unused imports/variables across `src/nexus_simple/` and `tests/` (`0` lint errors).
+
 ## [0.8.84] - 2026-12-18
 
 ### Native Layer-Wise Mixed-Bit GGUF Repacker (`nexus_simple.runtimes.gguf_layerwise`)

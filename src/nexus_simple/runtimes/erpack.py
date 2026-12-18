@@ -241,14 +241,35 @@ def evaluate_bit_dict_decision(
 
     words = np.frombuffer(raw_field, dtype=_WORD_DTYPE[word_width])
     n = int(words.size)
-    # np.unique on unsigned integer bit words is 100% deterministic & preserves -0.0 / NaN bit patterns!
-    uniq, inv = np.unique(words, return_inverse=True)
-    d = int(uniq.size)
-    b = 0 if d <= 1 else int(math.ceil(math.log2(d)))
+    lim = int(limit)
     raw_sz = n * word_width
+    extra_i = int(extra_bytes)
+
+    # Exact O(N) histogram fast-paths for w=1 (uint8) and w=2 (uint16) — bit-identical to np.unique!
+    uniq: np.ndarray
+    inv: np.ndarray | None = None
+    if word_width == 1:
+        counts = np.bincount(words, minlength=256)
+        uniq = np.flatnonzero(counts).astype(np.uint8)
+        d = int(uniq.size)
+    elif word_width == 2:
+        counts = np.bincount(words, minlength=65536)
+        uniq = np.flatnonzero(counts).astype("<u2")
+        d = int(uniq.size)
+    else:
+        # w == 4: early reject when a 4096-word prefix already exceeds dict limit (d >= sample_d > limit)
+        if n > 4096:
+            sample_d = int(np.unique(words[:4096]).size)
+            if sample_d > lim:
+                dec = BitDictDecision(n, word_width, sample_d, int(math.ceil(math.log2(sample_d))), raw_sz, raw_sz + extra_i, extra_i, False)
+                return dec, None, None
+        uniq, inv = np.unique(words, return_inverse=True)
+        d = int(uniq.size)
+
+    b = 0 if d <= 1 else int(math.ceil(math.log2(d)))
     idx_bytes = 0 if b == 0 else int((n * b + 7) // 8)
-    dict_sz = d * word_width + idx_bytes + int(extra_bytes)
-    accepted = bool(1 <= d <= int(limit) and dict_sz < raw_sz)
+    dict_sz = d * word_width + idx_bytes + extra_i
+    accepted = bool(1 <= d <= lim and dict_sz < raw_sz)
     dec = BitDictDecision(
         n_words=n,
         word_width=word_width,
@@ -256,12 +277,22 @@ def evaluate_bit_dict_decision(
         index_bits=b,
         raw_bytes=raw_sz,
         dict_bytes=dict_sz,
-        extra_bytes=int(extra_bytes),
+        extra_bytes=extra_i,
         accepted=accepted,
     )
     if not accepted:
         return dec, None, None
-    return dec, uniq, inv.astype(np.uint32, copy=False)
+
+    if inv is None:
+        if word_width == 1:
+            lut = np.empty(256, dtype=np.uint32)
+        else:
+            lut = np.empty(65536, dtype=np.uint32)
+        lut[uniq] = np.arange(d, dtype=np.uint32)
+        inv = lut[words]
+    else:
+        inv = inv.astype(np.uint32, copy=False)
+    return dec, uniq, inv
 
 
 def _pack_u32_bits(indices: np.ndarray, bits: int) -> bytes:
@@ -280,20 +311,62 @@ def _pack_u32_bits(indices: np.ndarray, bits: int) -> bytes:
         arr = np.pad(indices.astype(np.uint8, copy=False), (0, pad)) if pad else indices.astype(np.uint8, copy=False)
         packed = (arr[0::4] & 3) | ((arr[1::4] & 3) << 2) | ((arr[2::4] & 3) << 4) | ((arr[3::4] & 3) << 6)
         return packed.tobytes()
+    if bits == 3:
+        pad = (-n) % 8
+        arr = np.pad(indices.astype(np.uint32, copy=False), (0, pad)) if pad else indices.astype(np.uint32, copy=False)
+        g = arr.reshape(-1, 8)
+        v24 = (
+            (g[:, 0] & 7)
+            | ((g[:, 1] & 7) << 3)
+            | ((g[:, 2] & 7) << 6)
+            | ((g[:, 3] & 7) << 9)
+            | ((g[:, 4] & 7) << 12)
+            | ((g[:, 5] & 7) << 15)
+            | ((g[:, 6] & 7) << 18)
+            | ((g[:, 7] & 7) << 21)
+        )
+        out_tri = np.empty((g.shape[0], 3), dtype=np.uint8)
+        out_tri[:, 0] = v24 & 0xFF
+        out_tri[:, 1] = (v24 >> 8) & 0xFF
+        out_tri[:, 2] = (v24 >> 16) & 0xFF
+        return out_tri.reshape(-1)[: (n * 3 + 7) // 8].tobytes()
     if bits == 4:
         pad = (-n) % 2
         arr = np.pad(indices.astype(np.uint8, copy=False), (0, pad)) if pad else indices.astype(np.uint8, copy=False)
         packed = (arr[0::2] & 15) | ((arr[1::2] & 15) << 4)
         return packed.tobytes()
 
-    # General exact little-endian bit packer for arbitrary 1 <= bits <= 15
+    # Fast byte-chunked general packer for arbitrary 5..15 bits without 2D bool/uint8 blowup:
+    # Pack groups of 8 indices into `bits` bytes using exact bitwise OR over uint8 chunks
     total_bits = n * bits
     out_bytes = (total_bits + 7) // 8
-    # Expand each index into `bits` LSB-first bits and pack with np.packbits (vectorized in C!)
-    shifts = np.arange(bits, dtype=np.uint32)
-    bit_mat = ((indices[:, None] >> shifts[None, :]) & 1).astype(np.uint8).reshape(-1)
-    packed = np.packbits(bit_mat, bitorder="little")
-    return packed[:out_bytes].tobytes()
+    pad = (-n) % 8
+    arr = np.pad(indices.astype(np.uint64, copy=False), (0, pad)) if pad else indices.astype(np.uint64, copy=False)
+    g = arr.reshape(-1, 8)
+    packed_words = np.zeros(g.shape[0], dtype=np.uint64)
+    # Since bits <= 15, 8 * 15 = 120 <= 128 bits -> split cleanly into low 64 bits and high 64 bits
+    if bits <= 8:
+        for k in range(8):
+            packed_words |= g[:, k] << (k * bits)
+        raw_u8 = packed_words.view(np.uint8).reshape(-1, 8)[:, :bits].reshape(-1)
+        return raw_u8[:out_bytes].tobytes()
+    # bits in 9..15: up to 15 bytes per 8 elements (two uint64 words split at 64 bits)
+    lo = np.zeros(g.shape[0], dtype=np.uint64)
+    hi = np.zeros(g.shape[0], dtype=np.uint64)
+    for k in range(8):
+        shift = k * bits
+        if shift + bits <= 64:
+            lo |= g[:, k] << shift
+        elif shift >= 64:
+            hi |= g[:, k] << (shift - 64)
+        else:
+            lo |= g[:, k] << shift
+            hi |= g[:, k] >> (64 - shift)
+    pair = np.empty((g.shape[0], 2), dtype="<u8")
+    pair[:, 0] = lo
+    pair[:, 1] = hi
+    raw_u8 = pair.view(np.uint8).reshape(-1, 16)[:, :bits].reshape(-1)
+    return raw_u8[:out_bytes].tobytes()
 
 
 def _unpack_u32_bits(data: bytes, n: int, bits: int) -> np.ndarray:
@@ -319,15 +392,40 @@ def _unpack_u32_bits(data: bytes, n: int, bits: int) -> np.ndarray:
         out[2::4] = (raw >> 4) & 3
         out[3::4] = (raw >> 6) & 3
         return out[:n]
+    if bits == 3:
+        pad_b = (-raw.size) % 3
+        rpad = np.pad(raw, (0, pad_b)) if pad_b else raw
+        tri = rpad.reshape(-1, 3).astype(np.uint32)
+        v24 = tri[:, 0] | (tri[:, 1] << 8) | (tri[:, 2] << 16)
+        shifts = np.arange(0, 24, 3, dtype=np.uint32)[None, :]
+        return ((v24[:, None] >> shifts) & 7).reshape(-1)[:n]
     if bits == 4:
         out = np.empty(raw.size * 2, dtype=np.uint32)
         out[0::2] = raw & 15
         out[1::2] = (raw >> 4) & 15
         return out[:n]
 
-    bit_stream = np.unpackbits(raw, bitorder="little")[: n * bits].reshape(n, bits).astype(np.uint32)
-    weights = (np.uint32(1) << np.arange(bits, dtype=np.uint32))[None, :]
-    return np.sum(bit_stream * weights, axis=1, dtype=np.uint32)
+    mask = (1 << bits) - 1
+    n_groups = (n + 7) // 8
+    pad_u8 = np.zeros(n_groups * 16, dtype=np.uint8)
+    # Place each `bits`-byte chunk into low `bits` bytes of a 16-byte lane
+    lane_src = np.zeros(n_groups * bits, dtype=np.uint8)
+    lane_src[: raw.size] = raw
+    pad_u8.reshape(n_groups, 16)[:, :bits] = lane_src.reshape(n_groups, bits)
+    pair = pad_u8.view("<u8").reshape(n_groups, 2)
+    lo = pair[:, 0]
+    hi = pair[:, 1]
+    out = np.empty((n_groups, 8), dtype=np.uint32)
+    for k in range(8):
+        shift = k * bits
+        if shift + bits <= 64:
+            out[:, k] = ((lo >> shift) & mask).astype(np.uint32)
+        elif shift >= 64:
+            out[:, k] = ((hi >> (shift - 64)) & mask).astype(np.uint32)
+        else:
+            take_lo = 64 - shift
+            out[:, k] = (((lo >> shift) | (hi << take_lo)) & mask).astype(np.uint32)
+    return out.reshape(-1)[:n]
 
 
 def encode_field_exact(

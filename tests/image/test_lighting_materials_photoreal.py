@@ -38,7 +38,6 @@ from nexus_image.photoreal import (
 def _make_sphere_buffers(w: int = 48, h: int = 48, cx: float = 24.0, cy: float = 24.0, r: float = 14.0) -> SceneBuffers:
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     dist = np.hypot(xx - cx, yy - cy)
-    inside = np.maximum(0.0, r - dist)
     depth = np.where(dist < r, 8.0 + 18.0 * np.sqrt(np.clip(1.0 - (dist / r) ** 2, 0.0, 1.0)), 0.0).astype(np.float32)
     fg = np.clip((r + 0.5 - dist) * 1.5, 0.0, 1.0).astype(np.float32)
     return SceneBuffers(

@@ -13,6 +13,7 @@ Key inference property:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import math
 import re
 from typing import Any, Sequence
@@ -147,6 +148,39 @@ def rademacher_signs_np(block_size: int = 64, seed: int = 1337) -> np.ndarray:
     return s
 
 
+_CENTROID_ARR_NP: dict[int, np.ndarray] = {
+    b: np.asarray(v, dtype=np.float32) for b, v in LLOYD_MAX_CENTROIDS.items()
+}
+_THRESHOLD_ARR_NP: dict[int, np.ndarray] = {
+    b: np.asarray(v, dtype=np.float32) for b, v in LLOYD_MAX_THRESHOLDS.items()
+}
+_SHIFTS_3BIT_NP = np.arange(0, 24, 3, dtype=np.uint32)[None, :]
+
+
+@lru_cache(maxsize=64)
+def _fwht_sh_np(b: int, seed: int) -> np.ndarray:
+    """Pre-fused ``diag(s) @ H`` orthogonal rotation matrix."""
+    return np.ascontiguousarray(rademacher_signs_np(b, seed)[:, None] * hadamard_matrix_np(b), dtype=np.float32)
+
+
+@lru_cache(maxsize=64)
+def _fwht_hs_np(b: int, seed: int) -> np.ndarray:
+    """Pre-fused ``H @ diag(s)`` inverse orthogonal rotation matrix."""
+    return np.ascontiguousarray(hadamard_matrix_np(b) * rademacher_signs_np(b, seed)[None, :], dtype=np.float32)
+
+
+@lru_cache(maxsize=4)
+def _np_byte_lut(bits: int) -> np.ndarray:
+    """Precomputed 256-entry byte -> centroid LUT for 2-bit and 4-bit zero-unpacking dequant."""
+    c = _CENTROID_ARR_NP[bits]
+    b = np.arange(256, dtype=np.uint8)
+    if bits == 2:
+        return np.ascontiguousarray(np.stack((c[b & 3], c[(b >> 2) & 3], c[(b >> 4) & 3], c[(b >> 6) & 3]), axis=-1), dtype=np.float32)
+    if bits == 4:
+        return np.ascontiguousarray(np.stack((c[b & 15], c[(b >> 4) & 15]), axis=-1), dtype=np.float32)
+    raise ValueError(bits)
+
+
 def fwht_rotate_np(x: np.ndarray, *, block_size: int = 64, seed: int = 1337) -> tuple[np.ndarray, int]:
     """Apply blockwise orthogonal Rademacher-Hadamard transform along the last axis.
 
@@ -160,19 +194,14 @@ def fwht_rotate_np(x: np.ndarray, *, block_size: int = 64, seed: int = 1337) -> 
         pad_spec = [(0, 0)] * (arr.ndim - 1) + [(0, pad)]
         arr = np.pad(arr, pad_spec, mode="constant")
     blocks = arr.reshape(*arr.shape[:-1], -1, b)
-    signs = rademacher_signs_np(b, seed)
-    h = hadamard_matrix_np(b)
-    # R(v) = (v * s) @ H^T == (v * s) @ H (H is symmetric orthonormal!)
-    rot = (blocks * signs) @ h
+    rot = blocks @ _fwht_sh_np(b, int(seed))
     return rot, orig_d
 
 
 def fwht_unrotate_np(rot_blocks: np.ndarray, orig_last_dim: int, *, block_size: int = 64, seed: int = 1337) -> np.ndarray:
     """Exact inverse of ``fwht_rotate_np``: ``R^{-1}(u) = (u @ H) * s``."""
     b = _check_power_of_two(block_size)
-    signs = rademacher_signs_np(b, seed)
-    h = hadamard_matrix_np(b)
-    inv = (np.asarray(rot_blocks, dtype=np.float32) @ h) * signs
+    inv = np.asarray(rot_blocks, dtype=np.float32) @ _fwht_hs_np(b, int(seed))
     flat = inv.reshape(*inv.shape[:-2], -1)
     return flat[..., :orig_last_dim]
 
@@ -244,10 +273,7 @@ def unpack_indices_np(data: bytes, count: int, bits: int) -> np.ndarray:
     if bits == 3:
         tri = raw.reshape(-1, 3).astype(np.uint32)
         v24 = tri[:, 0] | (tri[:, 1] << 8) | (tri[:, 2] << 16)
-        out = np.empty((tri.shape[0], 8), dtype=np.uint8)
-        for k in range(8):
-            out[:, k] = (v24 >> (3 * k)) & 7
-        return out.reshape(-1)[:count]
+        return ((v24[:, None] >> _SHIFTS_3BIT_NP) & 7).astype(np.uint8).reshape(-1)[:count]
     if bits == 1:
         return np.unpackbits(raw, bitorder="little")[:count]
     raise ValueError(f"Unsupported bit-width: {bits}")
@@ -288,12 +314,20 @@ class TurboQuantTensor:
 
     def dequantize_rotated(self) -> np.ndarray:
         """Dequantize in the rotated Hadamard domain ``(out_features, n_blocks, block_size)``."""
-        out_f, in_f = self.shape
+        out_f, _in_f = self.shape
         n_blocks = self.scales_fp16.shape[1]
         count = out_f * n_blocks * self.block_size
-        idx = unpack_indices_np(self.packed_indices, count, self.bits)
-        centroids = np.asarray(LLOYD_MAX_CENTROIDS[self.bits], dtype=np.float32)
-        q_norm = centroids[idx].reshape(out_f, n_blocks, self.block_size)
+        if self.bits in (2, 4):
+            lut = _np_byte_lut(self.bits)
+            raw_u8 = np.frombuffer(self.packed_indices, dtype=np.uint8)
+            q_norm = lut[raw_u8].reshape(-1)[:count].reshape(out_f, n_blocks, self.block_size)
+        elif self.bits == 3:
+            # 16-entry float32 LUT? Better: use single uint32 -> 24-bit decode + precomputed centroid array
+            idx = unpack_indices_np(self.packed_indices, count, 3)
+            q_norm = _CENTROID_ARR_NP[3][idx].reshape(out_f, n_blocks, self.block_size)
+        else:
+            idx = unpack_indices_np(self.packed_indices, count, self.bits)
+            q_norm = _CENTROID_ARR_NP[self.bits][idx].reshape(out_f, n_blocks, self.block_size)
         rot_hat = q_norm * self.scales_fp16.astype(np.float32)[..., None]
 
         if self.qjl_signs_packed is not None and self.qjl_norms_fp16 is not None:
@@ -301,11 +335,8 @@ class TurboQuantTensor:
             # r_hat = sqrt(pi/2) / B * ||r||_2 * (H_B (sign(S r)) * s_qjl)
             s_bits = unpack_indices_np(self.qjl_signs_packed, count, 1).reshape(out_f, n_blocks, self.block_size)
             signed = (s_bits.astype(np.float32) * 2.0) - 1.0
-            h = hadamard_matrix_np(self.block_size)
-            q_s = rademacher_signs_np(self.block_size, self.qjl_seed)
-            # S = H_B diag(q_s) is orthonormal (S^T S = I); S^T signed has E[x^T r_hat] = x^T r
             coeff = math.sqrt(math.pi / 2.0) / math.sqrt(self.block_size)
-            r_hat = ((signed @ h) * q_s) * (self.qjl_norms_fp16.astype(np.float32)[..., None] * coeff)
+            r_hat = (signed @ _fwht_hs_np(self.block_size, self.qjl_seed)) * (self.qjl_norms_fp16.astype(np.float32)[..., None] * coeff)
             rot_hat = rot_hat + r_hat
         return rot_hat
 
@@ -346,7 +377,7 @@ def quantize_turboquant_np(
     inv_scale = 1.0 / np.maximum(scales_fp16.astype(np.float32)[..., None], 1e-7)
     normed = rot * inv_scale
 
-    thresholds = np.asarray(LLOYD_MAX_THRESHOLDS[bits], dtype=np.float32)
+    thresholds = _THRESHOLD_ARR_NP[bits]
     indices = np.searchsorted(thresholds, normed).astype(np.uint8)
     packed = pack_indices_np(indices, bits)
 
@@ -354,13 +385,11 @@ def quantize_turboquant_np(
     qjl_norms: np.ndarray | None = None
     qjl_seed = int(seed) ^ 0x5A5A
     if qjl_residual:
-        centroids = np.asarray(LLOYD_MAX_CENTROIDS[bits], dtype=np.float32)
+        centroids = _CENTROID_ARR_NP[bits]
         rot_hat = centroids[indices] * scales_fp16.astype(np.float32)[..., None]
         resid = rot - rot_hat
         r_norm = np.linalg.norm(resid, axis=-1).astype(np.float16)
-        h = hadamard_matrix_np(block_size)
-        q_s = rademacher_signs_np(block_size, qjl_seed)
-        proj = (resid * q_s) @ h
+        proj = resid @ _fwht_sh_np(_check_power_of_two(block_size), qjl_seed)
         s_bits = (proj >= 0.0).astype(np.uint8)
         qjl_packed = pack_indices_np(s_bits, 1)
         qjl_norms = r_norm
