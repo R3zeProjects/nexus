@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.19] - 2026-12-18
+
+### Department Engine Empirical Optimization (Auto-Continue KV/SSM, Artifact Contracts, Prewarm, Dynamic RAM Cap & Prefill Dedup)
+- **Zero-Prefill KV/SSM Auto-Continuation & Context Guard (`nexus_simple/runtimes/department.py`, `nexus_simple/runtimes/__init__.py`):**
+  - Added `auto_continue` & `max_continuations` fields to `DepartmentNode` and `generate_with_auto_continue()`, seamlessly continuing `finish_reason == "length"` turns via native `kv_continue_v1` (`continue_last=True, reset=False`) with zero re-prefill and zero merge-seam duplication (plus overlap-trimming text fallback for non-KV backends).
+  - Added proactive context-window budgeting and 1-shot `context_exceeded` recovery plus `recommended_department_timeout()`.
+- **Cross-Node Artifact Contracts & Recall Deduplication (`nexus_simple/runtimes/department.py`):**
+  - Added `extract_artifact_contract()` and `format_artifact_contract()`, auto-persisted into `SharedDepartmentMemory` (`contract:{node_id}`) and injected into downstream prompts.
+  - Added `exclude_node_ids` deduplication to `SharedDepartmentMemory.recall()` and a bounded total upstream budget in `_build_node_prompts()`.
+- **Dynamic Safe RAM Cap & Background Pool Pre-warming (`nexus_simple/runtimes/department.py`):**
+  - Added `compute_slot_ram_cap_mib()` (preserving the `>= 2 GiB RAM` safety floor) and `ModelInstancePool.prewarm_async()` (gated by `can_spawn_fn`, zero leak on `close_all()`).
+- **Tests (`tests/test_department_graph.py`):**
+  - Expanded to 15 tests covering all Department engine optimizations.
+
 ## [0.7.18] - 2026-12-18
 
 ### Infinite Context Continuity: Cyrillic WorkingMemory Tracking & Pronoun-Expanded Cold Escalation
