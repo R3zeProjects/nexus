@@ -28,7 +28,7 @@ def installed():
 @pytest.fixture
 def model(tmp_path):
     build = runpy.run_path(
-        str(Path(__file__).resolve().parents[1] / "titan_native/tests/completion/process.py")
+        str(Path(__file__).resolve().parents[1] / "tests/native/completion/process.py")
     )["fixture"]
     path = tmp_path / "Вес 1.gguf"
     path.write_bytes(build())
@@ -315,7 +315,7 @@ def test_q2k_real_client(installed, tmp_path, profile, kind):
 def _packed_real_client(installed, tmp_path, profile, kind, *, storage):
     from nexus_simple.standalone import AnswerOptions, CheckpointOptions, TitanRequestError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     worker, pin = installed
@@ -403,7 +403,7 @@ def test_q5_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q5_schema_upper_plane_is_not_a_half(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     worker, pin = installed
@@ -429,7 +429,7 @@ def test_q5_schema_upper_plane_is_not_a_half(installed, tmp_path, truncate):
 def test_q51_schema_offset_precedes_upper_plane(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     worker, pin = installed
@@ -466,7 +466,7 @@ def test_q4k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q4k_last_fields_are_codes_not_half(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     data = bytearray(fixture("quant", storage=12))
@@ -500,7 +500,7 @@ def test_q6k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q6k_scale_is_the_last_half(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     data = bytearray(fixture("quant", storage=14))
@@ -529,7 +529,7 @@ def test_q6k_scale_is_the_last_half(installed, tmp_path, truncate):
 def _packed_schema_failures_are_explicit(installed, tmp_path, kind, reason, *, storage):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     worker, pin = installed
@@ -549,7 +549,7 @@ def test_q5k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q5k_high_plane_is_data(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     data = bytearray(fixture("quant", storage=13))
@@ -590,7 +590,7 @@ def test_q3k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q3k_scale_is_the_last_half(installed, tmp_path, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     data = bytearray(fixture("quant", storage=11))
@@ -619,7 +619,7 @@ def test_q2k_schema_failures_are_explicit(installed, tmp_path, kind, reason):
 def test_q2k_two_trailing_halves(installed, tmp_path, at, truncate):
     from nexus_simple.standalone import TitanProcessError, TitanSession
 
-    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "titan_native/tests/quant/models.py"))[
+    fixture = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tests/native/quant/models.py"))[
         "fixture"
     ]
     data = bytearray(fixture("quant", storage=10))
@@ -647,7 +647,7 @@ def test_q2k_two_trailing_halves(installed, tmp_path, at, truncate):
 
 @pytest.mark.parametrize("scope", ["behavior", "rejection", "isolation"])
 def test_qwen2_installed_tokenizer_only(installed, scope):
-    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qwen2/process.py"
+    script = Path(__file__).resolve().parents[1] / "tests/native/qwen2/process.py"
     test = subprocess.run(
         [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
         timeout=90,
@@ -659,7 +659,7 @@ def test_qwen2_installed_tokenizer_only(installed, scope):
 
 @pytest.mark.parametrize("scope", ["plan", "scan", "rejection", "isolation"])
 def test_qwen2_installed_layout_only(installed, scope):
-    script = Path(__file__).resolve().parents[1] / "titan_native/tests/dense/process.py"
+    script = Path(__file__).resolve().parents[1] / "tests/native/dense/process.py"
     test = subprocess.run(
         [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
         timeout=90,
@@ -671,7 +671,7 @@ def test_qwen2_installed_layout_only(installed, scope):
 
 @pytest.mark.parametrize("scope", ["id", "raw", "reject", "isolate"])
 def test_qwen2_installed_raw_ids(installed, scope):
-    script = Path(__file__).resolve().parents[1] / "titan_native/tests/qcpu/process.py"
+    script = Path(__file__).resolve().parents[1] / "tests/native/qcpu/process.py"
     test = subprocess.run(
         [sys.executable, "-I", "-B", str(script), str(installed[0]), scope],
         timeout=90,

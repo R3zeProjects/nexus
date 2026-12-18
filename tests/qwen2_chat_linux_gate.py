@@ -41,7 +41,7 @@ def main():
     for path, digest in ((args.worker, args.sha256), (args.previous_worker, args.previous_sha256)):
         require(path.is_absolute() and hashlib.sha256(path.read_bytes()).hexdigest() == digest, "worker pin")
     fixture = runpy.run_path(
-        str(Path(__file__).resolve().parents[1] / "titan_native/tests/qcpu_chat/process.py")
+        str(Path(__file__).resolve().parents[1] / "tests/native/qcpu_chat/process.py")
     )["fixture"]
 
     with tempfile.TemporaryDirectory() as tmp:

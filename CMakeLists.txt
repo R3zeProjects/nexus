@@ -52,62 +52,62 @@ set(NEXUS_BUILD_TESTS "${BUILD_TESTING}")
 if(BUILD_TESTING)
     enable_testing()
 endif()
-include(modules.cmake)
+include(cmake/titan_modules.cmake)
 
-add_library(titan_catalog STATIC src/catalog.cpp src/catalog_source.cpp src/catalog_layout.cpp src/ple.cpp)
+add_library(titan_catalog STATIC src/native/catalog.cpp src/native/catalog_source.cpp src/native/catalog_layout.cpp src/native/ple.cpp)
 target_link_libraries(titan_catalog PUBLIC next_source)
 next_target(titan_catalog)
 
-add_library(titan_weights STATIC src/weights.cpp src/weights_scan.cpp)
+add_library(titan_weights STATIC src/native/weights.cpp src/native/weights_scan.cpp)
 target_link_libraries(titan_weights PUBLIC titan_catalog next_ledger)
 next_target(titan_weights)
 
-add_library(titan_numeric STATIC src/numeric.cpp src/q8.cpp src/q4.cpp src/q4_1.cpp src/q5.cpp src/q5_1.cpp src/q2_k.cpp src/q3_k.cpp src/q4_k.cpp src/q5_k.cpp src/q6_k.cpp)
-target_sources(titan_numeric PRIVATE src/ple_read.cpp src/ple_project.cpp src/ple_gate.cpp src/ple_conv.cpp src/ple_residual.cpp src/ple_step.cpp)
-target_sources(titan_numeric PRIVATE src/qwen4_hc_init.cpp src/qwen4_hc_prenorm.cpp src/qwen4_hc_combine.cpp)
-set_source_files_properties(src/ple_conv.cpp src/qwen4_hc_combine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+add_library(titan_numeric STATIC src/native/numeric.cpp src/native/q8.cpp src/native/q4.cpp src/native/q4_1.cpp src/native/q5.cpp src/native/q5_1.cpp src/native/q2_k.cpp src/native/q3_k.cpp src/native/q4_k.cpp src/native/q5_k.cpp src/native/q6_k.cpp)
+target_sources(titan_numeric PRIVATE src/native/ple_read.cpp src/native/ple_project.cpp src/native/ple_gate.cpp src/native/ple_conv.cpp src/native/ple_residual.cpp src/native/ple_step.cpp)
+target_sources(titan_numeric PRIVATE src/native/qwen4_hc_init.cpp src/native/qwen4_hc_prenorm.cpp src/native/qwen4_hc_combine.cpp)
+set_source_files_properties(src/native/ple_conv.cpp src/native/qwen4_hc_combine.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_link_libraries(titan_numeric PUBLIC titan_weights)
 next_target(titan_numeric)
 
-add_library(titan_decoder STATIC src/decoder_schema.cpp src/decoder.cpp src/prefix.cpp src/checkpoints.cpp src/delta.cpp)
+add_library(titan_decoder STATIC src/native/decoder_schema.cpp src/native/decoder.cpp src/native/prefix.cpp src/native/checkpoints.cpp src/native/delta.cpp)
 target_link_libraries(titan_decoder PUBLIC titan_numeric)
 next_target(titan_decoder)
 
-add_library(titan_tokenizer STATIC src/tokenizer_index.cpp src/tokenizer.cpp
-            src/qwen2_lex.cpp src/qwen2_index.cpp src/qwen2_bpe.cpp src/qwen2_chat.cpp src/qwen4_lex.cpp src/qwen4_index.cpp src/qwen4_bpe.cpp)
+add_library(titan_tokenizer STATIC src/native/tokenizer_index.cpp src/native/tokenizer.cpp
+            src/native/qwen2_lex.cpp src/native/qwen2_index.cpp src/native/qwen2_bpe.cpp src/native/qwen2_chat.cpp src/native/qwen4_lex.cpp src/native/qwen4_index.cpp src/native/qwen4_bpe.cpp)
 target_link_libraries(titan_tokenizer PUBLIC titan_catalog next_text)
 next_target(titan_tokenizer)
 
-add_library(titan_completion STATIC src/completion.cpp src/prepared.cpp src/answers.cpp src/chat.cpp
-            src/dense_schema.cpp src/dense_budget.cpp src/dense_scan.cpp src/qcpu.cpp)
+add_library(titan_completion STATIC src/native/completion.cpp src/native/prepared.cpp src/native/answers.cpp src/native/chat.cpp
+            src/native/dense_schema.cpp src/native/dense_budget.cpp src/native/dense_scan.cpp src/native/qcpu.cpp)
 target_link_libraries(titan_completion PUBLIC titan_decoder titan_tokenizer)
 next_target(titan_completion)
 
-add_library(titan_watch STATIC src/watch.cpp)
+add_library(titan_watch STATIC src/native/watch.cpp)
 target_link_libraries(titan_watch PUBLIC next_guard Threads::Threads)
 next_target(titan_watch)
 
-add_library(titan_resident STATIC src/session_frame.cpp app/resident_service.cpp)
+add_library(titan_resident STATIC src/native/session_frame.cpp src/native/app/resident_service.cpp)
 target_link_libraries(titan_resident PUBLIC next_wire next_session next_admission titan_completion titan_watch)
 next_target(titan_resident)
 
-add_library(titan_control STATIC app/frame.cpp app/control.cpp app/catalog_service.cpp app/ple_service.cpp
-            app/weights_service.cpp app/decoder_service.cpp app/completion_service.cpp app/qwen2_service.cpp
-            app/dense_service.cpp app/qcpu_service.cpp app/qwen4_service.cpp app/qwen4_hc_init_service.cpp app/qwen4_hc_prenorm_service.cpp app/qwen4_hc_combine_service.cpp)
+add_library(titan_control STATIC src/native/app/frame.cpp src/native/app/control.cpp src/native/app/catalog_service.cpp src/native/app/ple_service.cpp
+            src/native/app/weights_service.cpp src/native/app/decoder_service.cpp src/native/app/completion_service.cpp src/native/app/qwen2_service.cpp
+            src/native/app/dense_service.cpp src/native/app/qcpu_service.cpp src/native/app/qwen4_service.cpp src/native/app/qwen4_hc_init_service.cpp src/native/app/qwen4_hc_prenorm_service.cpp src/native/app/qwen4_hc_combine_service.cpp)
 target_include_directories(titan_control PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(titan_control PUBLIC next_wire next_session titan_completion)
 next_target(titan_control)
-add_executable(nexus-titan app/main.cpp)
+add_executable(nexus-titan src/native/app/main.cpp)
 target_link_libraries(nexus-titan PRIVATE titan_control titan_resident)
 next_target(nexus-titan)
 if(NOT TITAN_SANITIZE)
     install(TARGETS nexus-titan RUNTIME DESTINATION bin)
-    install(FILES LICENSE COMMERCIAL-LICENSE.md UNICODE-LICENSE.txt DESTINATION share/licenses/nexus-titan)
+    install(FILES LICENSE COMMERCIAL-LICENSE.md docs/native/UNICODE-LICENSE.txt DESTINATION share/licenses/nexus-titan)
 endif()
 
 if(BUILD_TESTING)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
-    add_executable(test_control tests/control/unit.cpp)
+    add_executable(test_control tests/native/control/unit.cpp)
     target_link_libraries(test_control PRIVATE titan_control)
     next_target(test_control)
     foreach(id RANGE 1 6)
@@ -116,53 +116,53 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS arguments frames capacity live pipe)
         add_test(NAME S0.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/control/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/control/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S0.process.${part} PROPERTIES LABELS S0 TIMEOUT 90)
     endforeach()
-    add_executable(test_ple_index tests/ple/index.cpp)
+    add_executable(test_ple_index tests/native/ple/index.cpp)
     target_link_libraries(test_ple_index PRIVATE titan_catalog)
     next_target(test_ple_index)
     foreach(id RANGE 1 3)
         add_test(NAME PLE.A0${id} COMMAND test_ple_index ${id})
         set_tests_properties(PLE.A0${id} PROPERTIES LABELS PLE TIMEOUT 20)
     endforeach()
-    add_executable(test_ple_read tests/ple/read.cpp)
+    add_executable(test_ple_read tests/native/ple/read.cpp)
     target_link_libraries(test_ple_read PRIVATE titan_numeric)
     next_target(test_ple_read)
     foreach(id RANGE 1 4)
         add_test(NAME PLE.B0${id} COMMAND test_ple_read ${id})
         set_tests_properties(PLE.B0${id} PROPERTIES LABELS PLE TIMEOUT 20)
     endforeach()
-    add_executable(test_ple_project tests/ple/project.cpp)
+    add_executable(test_ple_project tests/native/ple/project.cpp)
     target_link_libraries(test_ple_project PRIVATE titan_numeric)
     next_target(test_ple_project)
     foreach(id RANGE 1 4)
         add_test(NAME PLE.C0${id} COMMAND test_ple_project ${id})
         set_tests_properties(PLE.C0${id} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    add_executable(test_ple_gate tests/ple/gate.cpp)
+    add_executable(test_ple_gate tests/native/ple/gate.cpp)
     target_link_libraries(test_ple_gate PRIVATE titan_numeric)
     next_target(test_ple_gate)
     foreach(id RANGE 1 3)
         add_test(NAME PLE.D0${id} COMMAND test_ple_gate ${id})
         set_tests_properties(PLE.D0${id} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    add_executable(test_ple_conv tests/ple/conv.cpp)
+    add_executable(test_ple_conv tests/native/ple/conv.cpp)
     target_link_libraries(test_ple_conv PRIVATE titan_numeric)
     next_target(test_ple_conv)
     foreach(id RANGE 1 3)
         add_test(NAME PLE.E0${id} COMMAND test_ple_conv ${id})
         set_tests_properties(PLE.E0${id} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    add_executable(test_ple_residual tests/ple/residual.cpp)
+    add_executable(test_ple_residual tests/native/ple/residual.cpp)
     target_link_libraries(test_ple_residual PRIVATE titan_numeric)
     next_target(test_ple_residual)
     foreach(id RANGE 1 3)
         add_test(NAME PLE.F0${id} COMMAND test_ple_residual ${id})
         set_tests_properties(PLE.F0${id} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    add_executable(test_ple_step tests/ple/step.cpp)
+    add_executable(test_ple_step tests/native/ple/step.cpp)
     target_link_libraries(test_ple_step PRIVATE titan_numeric)
     next_target(test_ple_step)
     foreach(id RANGE 1 3)
@@ -171,11 +171,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior header reject read errors project limits arithmetic gate gate_errors conv conv_errors step step_errors)
         add_test(NAME PLE.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ple/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/ple/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(PLE.process.${part} PROPERTIES LABELS PLE TIMEOUT 90)
     endforeach()
-    add_executable(test_qwen4_hc_init tests/qwen4_hc/init.cpp)
+    add_executable(test_qwen4_hc_init tests/native/qwen4_hc/init.cpp)
     target_link_libraries(test_qwen4_hc_init PRIVATE titan_numeric)
     next_target(test_qwen4_hc_init)
     foreach(id RANGE 1 4)
@@ -184,11 +184,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior rejects)
         add_test(NAME QWEN4_HC.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4_hc/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qwen4_hc/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(QWEN4_HC.process.${part} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
     endforeach()
-    add_executable(test_qwen4_hc_prenorm tests/qwen4_hc/prenorm.cpp)
+    add_executable(test_qwen4_hc_prenorm tests/native/qwen4_hc/prenorm.cpp)
     target_link_libraries(test_qwen4_hc_prenorm PRIVATE titan_numeric)
     next_target(test_qwen4_hc_prenorm)
     foreach(id RANGE 1 4)
@@ -197,11 +197,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior rejects)
         add_test(NAME QWEN4_HC.prenorm.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4_hc/prenorm_process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qwen4_hc/prenorm_process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(QWEN4_HC.prenorm.process.${part} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
     endforeach()
-    add_executable(test_qwen4_hc_combine tests/qwen4_hc/combine.cpp)
+    add_executable(test_qwen4_hc_combine tests/native/qwen4_hc/combine.cpp)
     target_link_libraries(test_qwen4_hc_combine PRIVATE titan_numeric)
     next_target(test_qwen4_hc_combine)
     foreach(id RANGE 1 2)
@@ -210,11 +210,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior rejects)
         add_test(NAME QWEN4_HC.combine.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4_hc/combine_process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qwen4_hc/combine_process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(QWEN4_HC.combine.process.${part} PROPERTIES LABELS QWEN4_HC TIMEOUT 20)
     endforeach()
-    add_executable(test_catalog tests/catalog/unit.cpp)
+    add_executable(test_catalog tests/native/catalog/unit.cpp)
     target_link_libraries(test_catalog PRIVATE titan_catalog Threads::Threads)
     next_target(test_catalog)
     foreach(id RANGE 1 15)
@@ -228,11 +228,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS cli live requests closed)
         add_test(NAME S1.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/catalog/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/catalog/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S1.process.${part} PROPERTIES LABELS S1 TIMEOUT 90)
     endforeach()
-    add_executable(test_weights tests/weights/unit.cpp)
+    add_executable(test_weights tests/native/weights/unit.cpp)
     target_link_libraries(test_weights PRIVATE titan_weights Threads::Threads)
     next_target(test_weights)
     foreach(id RANGE 1 14)
@@ -246,11 +246,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS content arguments errors pipe)
         add_test(NAME S2.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/weights/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/weights/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S2.process.${part} PROPERTIES LABELS S2 TIMEOUT 90)
     endforeach()
-    add_executable(test_numeric tests/numeric/unit.cpp)
+    add_executable(test_numeric tests/native/numeric/unit.cpp)
     target_link_libraries(test_numeric PRIVATE titan_numeric)
     next_target(test_numeric)
     foreach(id RANGE 1 11)
@@ -262,7 +262,7 @@ if(BUILD_TESTING)
         add_test(NAME S3.${group} COMMAND test_numeric ${id})
         set_tests_properties(S3.${group} PROPERTIES LABELS S3 TIMEOUT 30)
     endforeach()
-    add_executable(test_decoder tests/decoder/unit.cpp)
+    add_executable(test_decoder tests/native/decoder/unit.cpp)
     target_link_libraries(test_decoder PRIVATE titan_decoder Threads::Threads)
     next_target(test_decoder)
     foreach(id RANGE 1 9)
@@ -271,12 +271,12 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS content arguments errors pipe)
         add_test(NAME S3.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/decoder/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/decoder/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S3.process.${part} PROPERTIES LABELS S3 TIMEOUT 90)
     endforeach()
     foreach(unit IN ITEMS lex index bpe)
-        add_executable(test_qwen2_${unit} tests/qwen2/${unit}.cpp)
+        add_executable(test_qwen2_${unit} tests/native/qwen2/${unit}.cpp)
         target_link_libraries(test_qwen2_${unit} PRIVATE titan_tokenizer Threads::Threads)
         next_target(test_qwen2_${unit})
     endforeach()
@@ -288,12 +288,12 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior rejection isolation)
         add_test(NAME S22.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen2/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qwen2/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S22.process.${part} PROPERTIES LABELS S22 TIMEOUT 90)
     endforeach()
     foreach(unit IN ITEMS schema budget scan)
-        add_executable(test_dense_${unit} tests/dense/${unit}.cpp)
+        add_executable(test_dense_${unit} tests/native/dense/${unit}.cpp)
         target_link_libraries(test_dense_${unit} PRIVATE titan_completion Threads::Threads)
         next_target(test_dense_${unit})
     endforeach()
@@ -308,11 +308,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS plan scan rejection isolation)
         add_test(NAME S23.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/dense/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/dense/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S23.process.${part} PROPERTIES LABELS S23 TIMEOUT 90)
     endforeach()
-    add_executable(test_qcpu_raw tests/qcpu/raw.cpp)
+    add_executable(test_qcpu_raw tests/native/qcpu/raw.cpp)
     target_link_libraries(test_qcpu_raw PRIVATE titan_completion Threads::Threads)
     next_target(test_qcpu_raw)
     foreach(id RANGE 1 7)
@@ -321,25 +321,25 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS id raw reject isolate)
         add_test(NAME S24.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qcpu/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S24.process.${part} PROPERTIES LABELS S24 TIMEOUT 90)
     endforeach()
-    add_executable(test_qwen4_lex tests/qwen4/lex.cpp)
+    add_executable(test_qwen4_lex tests/native/qwen4/lex.cpp)
     target_link_libraries(test_qwen4_lex PRIVATE titan_tokenizer)
     next_target(test_qwen4_lex)
     foreach(id RANGE 1 3)
         add_test(NAME Q4V.A0${id} COMMAND test_qwen4_lex ${id})
         set_tests_properties(Q4V.A0${id} PROPERTIES LABELS Q4V TIMEOUT 20)
     endforeach()
-    add_executable(test_qwen4_index tests/qwen4/index.cpp)
+    add_executable(test_qwen4_index tests/native/qwen4/index.cpp)
     target_link_libraries(test_qwen4_index PRIVATE titan_tokenizer)
     next_target(test_qwen4_index)
     foreach(id RANGE 1 3)
         add_test(NAME Q4V.B0${id} COMMAND test_qwen4_index ${id})
         set_tests_properties(Q4V.B0${id} PROPERTIES LABELS Q4V TIMEOUT 20)
     endforeach()
-    add_executable(test_qwen4_bpe tests/qwen4/bpe.cpp)
+    add_executable(test_qwen4_bpe tests/native/qwen4/bpe.cpp)
     target_link_libraries(test_qwen4_bpe PRIVATE titan_tokenizer)
     next_target(test_qwen4_bpe)
     foreach(id RANGE 1 3)
@@ -348,11 +348,11 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior markers rejection)
         add_test(NAME Q4V.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qwen4/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qwen4/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(Q4V.process.${part} PROPERTIES LABELS Q4V TIMEOUT 90)
     endforeach()
-    add_executable(test_qwen2_chat tests/qwen2/chat.cpp)
+    add_executable(test_qwen2_chat tests/native/qwen2/chat.cpp)
     target_link_libraries(test_qwen2_chat PRIVATE titan_tokenizer)
     next_target(test_qwen2_chat)
     foreach(id RANGE 1 3)
@@ -361,7 +361,7 @@ if(BUILD_TESTING)
     endforeach()
     foreach(part IN ITEMS behavior stopping rejects)
         add_test(NAME S25.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu_text/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qcpu_text/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S25.process.${part} PROPERTIES LABELS S25 TIMEOUT 90)
     endforeach()
@@ -369,11 +369,11 @@ if(BUILD_TESTING)
     set_tests_properties(S26.projection_pair PROPERTIES LABELS S26 TIMEOUT 30)
     foreach(part IN ITEMS behavior stopping rejects parallel)
         add_test(NAME S26.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qcpu_chat/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/qcpu_chat/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S26.process.${part} PROPERTIES LABELS S26 TIMEOUT 90)
     endforeach()
-    add_executable(test_tokenizer tests/tokenizer/unit.cpp)
+    add_executable(test_tokenizer tests/native/tokenizer/unit.cpp)
     target_link_libraries(test_tokenizer PRIVATE titan_tokenizer Threads::Threads)
     next_target(test_tokenizer)
     foreach(id RANGE 1 9)
@@ -382,103 +382,103 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME S4.D10 COMMAND test_decoder 10)
     set_tests_properties(S4.D10 PROPERTIES LABELS S4 TIMEOUT 30)
-    add_executable(test_completion tests/completion/unit.cpp)
+    add_executable(test_completion tests/native/completion/unit.cpp)
     target_link_libraries(test_completion PRIVATE titan_completion)
     next_target(test_completion)
     add_test(NAME S4.C01
-        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completion/process.py"
+        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/completion/process.py"
                 "$<TARGET_FILE:test_completion>" library)
     set_tests_properties(S4.C01 PROPERTIES LABELS S4 TIMEOUT 60)
     foreach(part IN ITEMS content arguments errors pipe)
         add_test(NAME S4.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completion/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/completion/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S4.process.${part} PROPERTIES LABELS S4 TIMEOUT 90)
     endforeach()
 
-    add_executable(test_prepared tests/resident/prepared.cpp)
+    add_executable(test_prepared tests/native/resident/prepared.cpp)
     target_link_libraries(test_prepared PRIVATE titan_completion Threads::Threads)
     next_target(test_prepared)
-    add_executable(test_session_frame tests/resident/frame.cpp)
+    add_executable(test_session_frame tests/native/resident/frame.cpp)
     target_link_libraries(test_session_frame PRIVATE titan_resident)
     next_target(test_session_frame)
     foreach(id RANGE 1 4)
         add_test(NAME S5a.A0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/resident/process.py"
                     "$<TARGET_FILE:test_prepared>" library ${id})
         add_test(NAME S5a.B0${id} COMMAND test_session_frame ${id})
         set_tests_properties(S5a.A0${id} S5a.B0${id} PROPERTIES LABELS S5a TIMEOUT 45)
     endforeach()
     foreach(part IN ITEMS lifecycle opening grammar channel)
         add_test(NAME S5a.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/resident/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S5a.process.${part} PROPERTIES LABELS S5a TIMEOUT 90)
     endforeach()
 
-    add_executable(test_stream tests/stream/decoder.cpp)
+    add_executable(test_stream tests/native/stream/decoder.cpp)
     target_link_libraries(test_stream PRIVATE titan_completion Threads::Threads)
     next_target(test_stream)
-    add_executable(test_watch tests/stream/watch.cpp)
+    add_executable(test_watch tests/native/stream/watch.cpp)
     target_link_libraries(test_watch PRIVATE titan_resident)
     next_target(test_watch)
     foreach(id RANGE 1 4)
         add_test(NAME S5b.A0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/resident/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/resident/process.py"
                     "$<TARGET_FILE:test_stream>" library ${id})
         add_test(NAME S5b.B0${id} COMMAND test_watch ${id})
         set_tests_properties(S5b.A0${id} S5b.B0${id} PROPERTIES LABELS S5b TIMEOUT 45)
     endforeach()
     foreach(part IN ITEMS stream pieces rejection active)
         add_test(NAME S5b.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/stream/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S5b.process.${part} PROPERTIES LABELS S5b TIMEOUT 90)
     endforeach()
 
-    add_executable(test_prefix_rows tests/prefix/rows.cpp)
+    add_executable(test_prefix_rows tests/native/prefix/rows.cpp)
     target_link_libraries(test_prefix_rows PRIVATE titan_decoder)
     next_target(test_prefix_rows)
-    add_executable(test_prefix_owner tests/prefix/owner.cpp)
+    add_executable(test_prefix_owner tests/native/prefix/owner.cpp)
     target_link_libraries(test_prefix_owner PRIVATE titan_completion Threads::Threads)
     next_target(test_prefix_owner)
     foreach(id RANGE 1 4)
         add_test(NAME S7.A0${id} COMMAND test_prefix_rows ${id})
         add_test(NAME S7.B0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/prefix/models.py"
                     "$<TARGET_FILE:test_prefix_owner>" ${id})
         set_tests_properties(S7.A0${id} S7.B0${id} PROPERTIES LABELS S7 TIMEOUT 90)
     endforeach()
     foreach(part IN ITEMS reuse quotas rejection active)
         add_test(NAME S7.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/prefix/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S7.process.${part} PROPERTIES LABELS S7 TIMEOUT 90)
     endforeach()
 
-    add_executable(test_checkpoint_journal tests/checkpoint/journal.cpp)
+    add_executable(test_checkpoint_journal tests/native/checkpoint/journal.cpp)
     target_link_libraries(test_checkpoint_journal PRIVATE titan_decoder)
     next_target(test_checkpoint_journal)
-    add_executable(test_checkpoint_owner tests/checkpoint/owner.cpp)
+    add_executable(test_checkpoint_owner tests/native/checkpoint/owner.cpp)
     target_link_libraries(test_checkpoint_owner PRIVATE titan_completion Threads::Threads)
     next_target(test_checkpoint_owner)
     foreach(id RANGE 1 4)
         add_test(NAME S8.A0${id} COMMAND test_checkpoint_journal ${id})
         add_test(NAME S8.B0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/prefix/models.py"
                     "$<TARGET_FILE:test_checkpoint_owner>" ${id})
         set_tests_properties(S8.A0${id} S8.B0${id} PROPERTIES LABELS S8 TIMEOUT 90)
     endforeach()
     foreach(part IN ITEMS restore quotas rejection active)
         add_test(NAME S8.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/checkpoint/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/checkpoint/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S8.process.${part} PROPERTIES LABELS S8 TIMEOUT 90)
     endforeach()
-    add_executable(test_delta_archive tests/delta/archive.cpp)
+    add_executable(test_delta_archive tests/native/delta/archive.cpp)
     target_link_libraries(test_delta_archive PRIVATE titan_decoder)
     next_target(test_delta_archive)
-    add_executable(test_delta_owner tests/delta/owner.cpp)
+    add_executable(test_delta_owner tests/native/delta/owner.cpp)
     target_link_libraries(test_delta_owner PRIVATE titan_completion Threads::Threads)
     next_target(test_delta_owner)
     foreach(id RANGE 1 4)
@@ -487,20 +487,20 @@ if(BUILD_TESTING)
     endforeach()
     foreach(id RANGE 1 3)
         add_test(NAME S9.B0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/prefix/models.py"
                     "$<TARGET_FILE:test_delta_owner>" ${id})
         set_tests_properties(S9.B0${id} PROPERTIES LABELS S9 TIMEOUT 90)
     endforeach()
     foreach(part IN ITEMS restore quotas rejection active)
         add_test(NAME S9.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/delta/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/delta/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S9.process.${part} PROPERTIES LABELS S9 TIMEOUT 90)
     endforeach()
-    add_executable(test_answers_table tests/answers/table.cpp)
+    add_executable(test_answers_table tests/native/answers/table.cpp)
     target_link_libraries(test_answers_table PRIVATE titan_completion)
     next_target(test_answers_table)
-    add_executable(test_answers_owner tests/answers/owner.cpp)
+    add_executable(test_answers_owner tests/native/answers/owner.cpp)
     target_link_libraries(test_answers_owner PRIVATE titan_completion Threads::Threads)
     next_target(test_answers_owner)
     foreach(id RANGE 1 5)
@@ -509,21 +509,21 @@ if(BUILD_TESTING)
     endforeach()
     foreach(id RANGE 1 3)
         add_test(NAME S10.B0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/prefix/models.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/prefix/models.py"
                     "$<TARGET_FILE:test_answers_owner>" ${id})
         set_tests_properties(S10.B0${id} PROPERTIES LABELS S10 TIMEOUT 90)
     endforeach()
     foreach(part IN ITEMS behavior quotas rejection active)
         add_test(NAME S10.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/answers/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/answers/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S10.process.${part} PROPERTIES LABELS S10 TIMEOUT 90)
     endforeach()
 
-    add_executable(test_chat_format tests/chat/format.cpp)
+    add_executable(test_chat_format tests/native/chat/format.cpp)
     target_link_libraries(test_chat_format PRIVATE titan_completion)
     next_target(test_chat_format)
-    add_executable(test_chat_owner tests/chat/owner.cpp)
+    add_executable(test_chat_owner tests/native/chat/owner.cpp)
     target_link_libraries(test_chat_owner PRIVATE titan_completion Threads::Threads)
     next_target(test_chat_owner)
     foreach(id RANGE 1 3)
@@ -532,22 +532,22 @@ if(BUILD_TESTING)
     endforeach()
     foreach(id RANGE 1 3)
         add_test(NAME S11.B0${id}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat/models.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/chat/models.py"
                     "$<TARGET_FILE:test_chat_owner>" ${id})
         set_tests_properties(S11.B0${id} PROPERTIES LABELS S11 TIMEOUT 90)
     endforeach()
     foreach(part IN ITEMS behavior state rejection active)
         add_test(NAME S11.process.${part}
-            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat/process.py"
+            COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/chat/process.py"
                     "$<TARGET_FILE:nexus-titan>" "${part}")
         set_tests_properties(S11.process.${part} PROPERTIES LABELS S11 TIMEOUT 90)
     endforeach()
     # One decoder harness checks all admitted formats. Register distinct gates and processes.
-    add_executable(test_quant_decoder tests/quant/decoder.cpp)
+    add_executable(test_quant_decoder tests/native/quant/decoder.cpp)
     target_link_libraries(test_quant_decoder PRIVATE titan_decoder)
     next_target(test_quant_decoder)
     add_test(NAME S17.P01
-        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/decoder/process.py"
+        COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/decoder/process.py"
                 "$<TARGET_FILE:nexus-titan>" mha)
     set_tests_properties(S17.P01 PROPERTIES LABELS S17 TIMEOUT 90)
     foreach(storage IN ITEMS quant q4 q41 q5 q51 q4k q6k q5k q3k q2k)
@@ -583,7 +583,7 @@ if(BUILD_TESTING)
             set(fixture_args q2k)
         endif()
         foreach(part IN ITEMS block matrix)
-            add_executable(test_${storage}_${part} tests/${storage}/${part}.cpp)
+            add_executable(test_${storage}_${part} tests/native/${storage}/${part}.cpp)
             target_link_libraries(test_${storage}_${part} PRIVATE titan_numeric)
             next_target(test_${storage}_${part})
         endforeach()
@@ -594,13 +594,13 @@ if(BUILD_TESTING)
         endforeach()
         foreach(id RANGE 1 4)
             add_test(NAME ${stage}.C0${id}
-                COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/quant/models.py"
+                COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/quant/models.py"
                         "$<TARGET_FILE:test_quant_decoder>" ${fixture_args} ${id})
             set_tests_properties(${stage}.C0${id} PROPERTIES LABELS ${stage} TIMEOUT 90)
         endforeach()
         foreach(part IN ITEMS behavior rejection active)
             add_test(NAME ${stage}.process.${part}
-                COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/${storage}/process.py"
+                COMMAND "${Python3_EXECUTABLE}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/native/${storage}/process.py"
                         "$<TARGET_FILE:nexus-titan>" "${part}")
             set_tests_properties(${stage}.process.${part} PROPERTIES LABELS ${stage} TIMEOUT 90)
         endforeach()

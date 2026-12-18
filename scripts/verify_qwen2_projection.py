@@ -53,7 +53,7 @@ def main():
     assert pkg.is_relative_to(Path(sys.prefix).resolve()) and not pkg.is_relative_to(ROOT)
     assert args.worker.is_absolute() and args.baseline_worker.is_absolute()
     assert digest(args.worker) == args.sha256 and digest(args.baseline_worker) == BASELINE
-    source = runpy.run_path(str(ROOT / "titan_native/tests/qcpu_chat/process.py"))["fixture"]
+    source = runpy.run_path(str(ROOT / "tests/native/qcpu_chat/process.py"))["fixture"]
     eligible = os.sched_getaffinity(0)
     assert len(eligible) >= 2, "need two available CPUs for this gate"
     pair = set(sorted(eligible)[:2])

@@ -1,4 +1,21 @@
-# Nexus AI · Titan (`0.8.63`)
+# Nexus AI · Titan (`0.8.80`)
+
+## Repository Layout
+
+```text
+nexus/
+├── src/            # Python packages (nexus_simple, nexus_image, nexus_studio, nexus_f04, nexus_f05) + C++ engine (src/native/)
+├── include/        # Public C/C++ headers (titan/, nexus_next/, acsoe/)
+├── tests/          # Unified test suite (core tests, tests/image/, tests/studio/, tests/native/)
+├── scripts/        # Build, verification, diagnostics (scripts/diagnostics/), installers (scripts/install/) & native tools
+├── cmake/          # CMake module definitions (titan_modules.cmake)
+├── benchmarks/     # Benchmarks and report generators
+├── docs/           # Documentation (docs/guides/, docs/reports/, docs/native/, STABILITY.md)
+├── examples/       # Usage examples and demo apps
+├── third_party/    # Vendored/forked subprojects (nexus_llama/, patches/)
+├── CMakeLists.txt  # Native C++ engine CMake entrypoint
+└── pyproject.toml  # PEP 517 Python package configuration (src-layout)
+```
 
 > **Working branch, not a full release.** This combined Titan candidate includes
 > [F04 P4 inventory verification](docs/TITAN-F04-INVENTORY.ru.md),

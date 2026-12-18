@@ -129,7 +129,7 @@ def main():
     if args.pairs < 24 or args.pairs % 2:
         parser.error("--pairs must be an even number of at least 24")
     selector = JoinedEngine(lock=args.lock, lock_sha256=args.lock_sha256)
-    blob = runpy.run_path(str(ROOT / "titan_native/tests/completion/process.py"))["fixture"]()
+    blob = runpy.run_path(str(ROOT / "tests/native/completion/process.py"))["fixture"]()
     if hashlib.sha256(blob).hexdigest() != MODEL:
         raise RuntimeError("fixture changed; do not compare against the pinned report")
     with tempfile.TemporaryDirectory() as work:

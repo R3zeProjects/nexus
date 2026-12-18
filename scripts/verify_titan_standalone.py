@@ -75,7 +75,7 @@ def exercise(worker, pin, weights, profile, folder):
     else:
         raise AssertionError("a closed client must never restart")
 
-    data = runpy.run_path(str(ROOT / "titan_native/tests/stream/process.py"))
+    data = runpy.run_path(str(ROOT / "tests/native/stream/process.py"))
     sample = folder / "fixture.gguf"
     sample.write_bytes(data["multibyte"]())
     options["model"] = sample

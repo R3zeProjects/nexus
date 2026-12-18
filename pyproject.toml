@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nexus_simple"
-version = "0.8.79"
+version = "0.8.80"
 description = "Local-first AI suite: O(1)-VRAM infinite memory, native MoE/dense C++ engine, <5 GB VRAM Triton NF4->FP8 image generation, and multimodal studio"
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Nexus-Commercial" }
@@ -43,6 +43,7 @@ Security = "https://github.com/R3zeProjects/nexus/security/advisories/new"
 Author = "https://github.com/R3zeProjects"
 
 [tool.setuptools.packages.find]
+where = ["src"]
 include = ["nexus_simple*", "nexus_f04*", "nexus_f05*", "nexus_image*", "nexus_studio*"]
 
 [tool.setuptools.package-data]
@@ -54,7 +55,8 @@ include = ["nexus_simple*", "nexus_f04*", "nexus_f05*", "nexus_image*", "nexus_s
 [tool.ruff]
 line-length = 110
 target-version = "py310"
-exclude = ["nexus_simple/vendor"]
+exclude = ["src/nexus_simple/vendor"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]

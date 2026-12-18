@@ -130,7 +130,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         model = root / "Вес  joined.gguf"
-        model.write_bytes(runpy.run_path(str(ROOT / "titan_native/tests/completion/process.py"))["fixture"]())
+        model.write_bytes(runpy.run_path(str(ROOT / "tests/native/completion/process.py"))["fixture"]())
         assert _hash(model) == FIXTURE_SHA256
 
         # Use the installed candidate, reject bad updates, then explicitly

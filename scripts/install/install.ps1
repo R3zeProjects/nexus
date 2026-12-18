@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Repo = "R3zeProjects/nexus"
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $VenvDir = Join-Path $Root ".venv"
 $BinDir = Join-Path $Root "bin"
 $EnginePath = Join-Path $BinDir "nexus-engine.exe"

@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-INIT_PATH = ROOT / "nexus_simple" / "__init__.py"
+INIT_PATH = ROOT / "src" / "nexus_simple" / "__init__.py"
 DOC_PATH = ROOT / "docs" / "STABILITY.md"
 
 EXIT_OK = 0
