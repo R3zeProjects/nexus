@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.16] - 2026-12-18
+
+### Multi-Instance Department Mode (DAG Orchestrator, Shared Memory & Resource-Gated Pool)
+- **Department Workflow Engine (`nexus_simple/runtimes/department.py`, `nexus_simple/runtimes/__init__.py`):**
+  - Added `DepartmentNode`, `DepartmentEdge`, `DepartmentGraph` (Kahn topological waves, cycle/self-loop validation, `{{node_id}}` upstream interpolation, 3 built-in templates: `dev-hierarchy`, `research-council`, `sequential-pipeline`).
+  - Added `estimate_safe_instances()` / `ResourceBudget` computing safe concurrent model slots from live host RAM & GPU VRAM (with safety headroom reserves so multi-instance execution never OOMs the host).
+  - Added `SharedDepartmentMemory` (thread-safe blackboard + persistent O(1)-VRAM `NexusMemory` shared across all department roles) and `ModelInstancePool` (bounded warm worker pool with multi-slot concurrency and clean LRU eviction on model switch).
+  - Added event-driven `DepartmentRunner` scheduling sequential dependencies and parallel branches concurrently with live SSE-ready progress events (`dept_start`, `node_start`, `node_delta`, `node_done`, `dept_done`).
+- **Thread-Safe SQLite VectorStore (`nexus_simple/retrieval/vector_store.py`):**
+  - Enabled `check_same_thread=False` (matching `working_memory`, `tiered_store`, `intent_buffer`, and `memory_core/store`, already `RLock`-guarded) so `NexusMemory` can be safely shared across concurrent Department worker threads.
+- **Tests (`tests/test_department_graph.py`):**
+  - Added 7 unit tests verifying DAG waves, cycle rejection, RAM/VRAM resource guards, true overlapping parallel execution, shared persistent memory, `on_success` error skipping, and pool eviction.
+
 ## [0.7.15] - 2026-12-18
 
 ### BPCN Zero-Redundancy Probe Reuse, Eval Tensor Caching, Batched TieredStore & BM25 Hotpath
