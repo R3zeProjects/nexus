@@ -132,6 +132,8 @@ class WorkingMemory:
         self.max_turns = max_turns
         self._lock = RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._entities_cache: list[str] = []
+        self._topic_cache: str = ""
         try:
             configure_sqlite_conn(self._conn, db_path=db_path, synchronous="NORMAL")
             self._conn.execute(
@@ -148,14 +150,31 @@ class WorkingMemory:
                 "entities_json TEXT NOT NULL DEFAULT '[]')"
             )
             self._conn.commit()
+            self._hydrate_state_unlocked()
         except BaseException:
             self._conn.close()
             raise
 
+    def _hydrate_state_unlocked(self) -> None:
+        row = self._conn.execute(
+            "SELECT active_topic, entities_json FROM working_state WHERE namespace = ?",
+            (self.namespace,),
+        ).fetchone()
+        if not row:
+            self._topic_cache = ""
+            self._entities_cache = []
+            return
+        self._topic_cache = str(row[0] or "")
+        try:
+            data = json.loads(row[1])
+            self._entities_cache = [str(x) for x in data if isinstance(x, str)]
+        except ValueError:
+            self._entities_cache = []
+
     def _merge_entities_unlocked(self, new_entities: list[str]) -> tuple[list[str], str]:
-        old_entities = self._load_entities_unlocked()
+        old_entities = self._entities_cache
         if not new_entities:
-            return old_entities, self._load_topic_unlocked()
+            return list(old_entities), self._topic_cache
         merged = list(new_entities)
         seen = {e.casefold() for e in merged}
         for old in old_entities:
@@ -192,6 +211,8 @@ class WorkingMemory:
                     if stripped and stripped not in new_entities:
                         new_entities.insert(0, stripped)
             entities, topic = self._merge_entities_unlocked(new_entities)
+            self._entities_cache = list(entities)
+            self._topic_cache = topic
             self._conn.execute(
                 "INSERT OR REPLACE INTO working_state (namespace, active_topic, entities_json) VALUES (?, ?, ?)",
                 (self.namespace, topic, json.dumps(entities, ensure_ascii=False)),
@@ -205,6 +226,10 @@ class WorkingMemory:
             return
         with self._lock:
             merged, topic = self._merge_entities_unlocked(new_entities)
+            if merged == self._entities_cache and topic == self._topic_cache:
+                return
+            self._entities_cache = list(merged)
+            self._topic_cache = topic
             self._conn.execute(
                 "INSERT OR REPLACE INTO working_state (namespace, active_topic, entities_json) VALUES (?, ?, ?)",
                 (self.namespace, topic, json.dumps(merged, ensure_ascii=False)),
@@ -212,24 +237,10 @@ class WorkingMemory:
             self._conn.commit()
 
     def _load_entities_unlocked(self) -> list[str]:
-        row = self._conn.execute(
-            "SELECT entities_json FROM working_state WHERE namespace = ?",
-            (self.namespace,),
-        ).fetchone()
-        if not row:
-            return []
-        try:
-            data = json.loads(row[0])
-            return [str(x) for x in data if isinstance(x, str)]
-        except ValueError:
-            return []
+        return list(self._entities_cache)
 
     def _load_topic_unlocked(self) -> str:
-        row = self._conn.execute(
-            "SELECT active_topic FROM working_state WHERE namespace = ?",
-            (self.namespace,),
-        ).fetchone()
-        return row[0] if row else ""
+        return self._topic_cache
 
     def active_entities(self) -> list[str]:
         with self._lock:
@@ -283,6 +294,8 @@ class WorkingMemory:
         with self._lock:
             entities = [e for e in self._load_entities_unlocked() if not pattern.search(e)]
             topic = entities[0] if entities else ""
+            self._entities_cache = list(entities)
+            self._topic_cache = topic
             self._conn.execute(
                 "INSERT OR REPLACE INTO working_state (namespace, active_topic, entities_json) VALUES (?, ?, ?)",
                 (self.namespace, topic, json.dumps(entities, ensure_ascii=False)),
@@ -330,6 +343,8 @@ class WorkingMemory:
             self._conn.execute("DELETE FROM dialogue_turns WHERE namespace = ?", (self.namespace,))
             self._conn.execute("DELETE FROM working_state WHERE namespace = ?", (self.namespace,))
             self._conn.commit()
+            self._entities_cache.clear()
+            self._topic_cache = ""
 
     def close(self) -> None:
         with self._lock:

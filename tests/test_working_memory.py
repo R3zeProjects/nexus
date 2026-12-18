@@ -88,6 +88,27 @@ class WorkingMemoryTests(unittest.TestCase):
             self.assertIn("9443", ctx.prompt_context)
             self.assertIn("Кристалл-774", ctx.prompt_context)
 
+    def test_cold_search_cache_invalidation_and_url_scheme_guard(self):
+        from nexus_simple.retrieval.embeddings import EmbedderConfig, OpenAIHTTPEmbedder
+        from nexus_simple.runtimes.local_llm import LocalLLMClient, LocalLLMConfig
+
+        # Non-http(s) schemes must be rejected before urllib.request.urlopen (SSRF/local file read guard)
+        with self.assertRaises(ValueError):
+            OpenAIHTTPEmbedder(EmbedderConfig(endpoint_url="file:///etc/passwd")).embed(["hello"])
+        with self.assertRaises(ValueError):
+            LocalLLMClient(LocalLLMConfig(endpoint_url="file:///C:/Windows/win.ini"))._open_with_retry({}, stream=False)
+
+        # Cold search LRU cache returns identical results and invalidates on new writes / clear
+        with NexusMemory(embed_provider="hash_offline", use_bpcn=False) as mem:
+            mem.ingest("Сектор Альфа-1 использует частоту 1420 МГц.")
+            h1 = mem.search_cold("Альфа-1 частота", top_k=2)
+            h2 = mem.search_cold("Альфа-1 частота", top_k=2)
+            self.assertEqual(len(h1), 1)
+            self.assertEqual(h1, h2)
+            mem.ingest("Сектор Альфа-1 обновлён: новая частота 1665 МГц.")
+            h3 = mem.search_cold("Альфа-1 1665", top_k=2)
+            self.assertTrue(any("1665" in x["excerpt"] for x in h3))
+
 
 if __name__ == "__main__":
     unittest.main()

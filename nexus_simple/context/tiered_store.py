@@ -236,6 +236,7 @@ class HotColdContextManager:
         self._has_fts5 = False
         self._last_search_texts_read = 0
         self._probe_cache: OrderedDict[tuple[Any, ...], tuple[tuple[int, float], ...]] = OrderedDict()
+        self._cold_search_cache: OrderedDict[tuple[Any, ...], list[tuple[float, ColdRecord, str]]] = OrderedDict()
         self._parsed_meta_cache: dict[int, tuple[frozenset[str], tuple[str, ...]]] = {}
         self._stats = {
             "hot_hits": 0,
@@ -302,6 +303,7 @@ class HotColdContextManager:
         self._cold_hashes.clear()
         self._df.clear()
         self._probe_cache.clear()
+        self._cold_search_cache.clear()
         self._parsed_meta_cache.clear()
         self._cold_count = 0
 
@@ -830,7 +832,12 @@ class HotColdContextManager:
             return []
         with self._lock:
             self._stats["cold_searches"] += 1
-            return self._search_candidates_unlocked(
+            cache_key = (self._archive_rev, query, tuple(missing_terms), top_k, max_chars, exclude_text)
+            cached = self._cold_search_cache.get(cache_key)
+            if cached is not None:
+                self._cold_search_cache.move_to_end(cache_key)
+                return list(cached)
+            res = self._search_candidates_unlocked(
                 query,
                 missing_terms=missing_terms,
                 top_k=top_k,
@@ -838,6 +845,10 @@ class HotColdContextManager:
                 exclude_text=exclude_text,
                 build_excerpts=True,
             )
+            self._cold_search_cache[cache_key] = list(res)
+            if len(self._cold_search_cache) > 32:
+                self._cold_search_cache.popitem(last=False)
+            return res
 
     def assess_sufficiency(
         self,
@@ -1052,6 +1063,7 @@ class HotColdContextManager:
             self._cold_hashes.clear()
             self._df.clear()
             self._probe_cache.clear()
+            self._cold_search_cache.clear()
             self._parsed_meta_cache.clear()
             self._archive_rev += 1
             self._cold_count = 0

@@ -8,6 +8,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, TextIO
 
@@ -351,6 +352,9 @@ class LocalLLMClient:
         self.cfg = cfg or LocalLLMConfig()
 
     def _open_with_retry(self, payload: dict, *, stream: bool):
+        scheme = urllib.parse.urlparse(self.cfg.endpoint_url).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported LLM endpoint URL scheme {scheme!r}; only http/https allowed")
         raw_body = json.dumps(payload).encode("utf-8")
         retries = max(0, int(self.cfg.max_retries))
         headers = {"Content-Type": "application/json"}

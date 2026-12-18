@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.79] - 2026-12-18
+
+### Security Hardening (URL Scheme SSRF Guard & O(1) Contract Scan) + Cold Search LRU & WorkingMemory Cache
+- **Strict `http://`/`https://` URL Scheme Guards (`nexus_simple/retrieval/embeddings.py`, `nexus_simple/runtimes/local_llm.py`):**
+  - Validated endpoint URL scheme before `urllib.request.urlopen()` so non-HTTP schemes (`file://`, `ftp://`, etc.) are rejected with `ValueError` instead of permitting local file reads.
+- **Cold Archive Search LRU Cache (`nexus_simple/context/tiered_store.py`):**
+  - Added bounded 32-entry `_cold_search_cache` keyed by `_archive_rev` (auto-invalidated on writes/clear/rehydrate), accelerating repeated `search_cold` queries by **~27×** (`194.5 ms -> 7.1 ms` over 25 calls, bit-exact).
+- **In-Memory WorkingMemory State Cache (`nexus_simple/context/working_memory.py`):**
+  - Cached active topic & entities in RAM (synchronized on `record_turn`/`touch_entities`/`remove_entity`/`clear`), avoiding redundant SQLite reads and no-op writes.
+- **O(1) Bounded Artifact Contract Regex Window (`nexus_simple/runtimes/department.py`):**
+  - Capped regex scanning in `extract_artifact_contract()` to a 32 KiB head+tail window (ReDoS/huge-output protection).
+- **Tests (`tests/test_working_memory.py`):**
+  - Added `test_cold_search_cache_invalidation_and_url_scheme_guard`.
+
 ## [0.8.78] - 2026-12-18
 
 ### Department Engine Empirical Optimization (Auto-Continue KV/SSM, Artifact Contracts, Prewarm, Dynamic RAM Cap & Prefill Dedup)

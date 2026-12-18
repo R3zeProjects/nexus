@@ -645,6 +645,9 @@ def extract_artifact_contract(text: str) -> dict[str, list[str]]:
     src = (text or "").strip()
     if not src:
         return {}
+    # Bound regex scan window to 32 KiB (head 24 KiB + tail 8 KiB) for strict O(1) latency on huge outputs
+    if len(src) > 32768:
+        src = src[:24576] + "\n" + src[-8192:]
     contract: dict[str, list[str]] = {}
 
     html_ids = _dedupe_cap([f"#{m}" for m in _RE_HTML_ID.findall(src)], 36)
