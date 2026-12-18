@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import re
+import urllib.parse
 import urllib.request
 
 
@@ -46,6 +47,9 @@ class OpenAIHTTPEmbedder:
         if self.cfg.api_key:
             headers["Authorization"] = f"Bearer {self.cfg.api_key}"
         payload = {"model": self.cfg.model_name, "input": texts}
+        scheme = urllib.parse.urlparse(self.cfg.endpoint_url).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"Unsupported embeddings endpoint URL scheme {scheme!r}; only http/https allowed")
         req = urllib.request.Request(self.cfg.endpoint_url, data=json.dumps(payload).encode("utf-8"), headers=headers)
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
