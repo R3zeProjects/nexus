@@ -165,8 +165,9 @@ class ContextPipeline:
         }
 
         if self.tiered is not None and check_cold and not is_canon:
+            cold_query = search_q or question
             cov = self.tiered.assess_sufficiency(
-                question,
+                cold_query,
                 combined,
                 retrieval_mode=ctx.mode,
                 trimmed=was_trimmed,
@@ -178,7 +179,7 @@ class ContextPipeline:
                 meta["cold_checked"] = True
                 cold_budget = min(2400, max(900, int(limit * 0.55)))
                 esc = self.tiered.escalate_and_memorize(
-                    question,
+                    cold_query,
                     combined,
                     missing_terms=cov.missing_terms,
                     top_k=4,

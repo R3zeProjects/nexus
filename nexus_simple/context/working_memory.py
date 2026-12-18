@@ -10,12 +10,18 @@ from threading import RLock
 from .._sqlite import close_sqlite_conn, configure_sqlite_conn
 
 _ENTITY_RE = re.compile(
-    r"\b(?:[A-Z][A-Za-z0-9_-]{1,}(?:\s+[A-Z0-9][A-Za-z0-9_-]{0,})*|[a-z]+_[a-z0-9_]+)\b"
+    r"\b(?:"
+    r"[A-Z][A-Za-z0-9_-]{1,}(?:\s+[A-Z0-9][A-Za-z0-9_-]{0,})*"
+    r"|[А-ЯЁ][А-ЯЁа-яё0-9_-]{2,}(?:\s+[А-ЯЁ0-9][А-ЯЁа-яё0-9_-]{1,})*"
+    r"|[a-z]+_[a-z0-9_]+"
+    r")\b"
 )
 _FOLLOWUP_RE = re.compile(
-    r"\b(it|its|this|that|they|their|them|there|same|above|previous|earlier|limit|rule|"
+    r"\b(it|its|this|that|they|their|them|there|same|above|previous|earlier|limit|rule|continue|"
     r"он|она|оно|они|его|него|её|ее|неё|нее|нему|ней|ним|ними|них|им|их|"
-    r"это|этот|эта|этого|этой|этих|этом|там|туда|тут|дальше|продолжи|добавь|измени)\b",
+    r"это|этот|эта|этого|этой|этих|этом|там|туда|тут|дальше|продолжи|добавь|измени|"
+    r"исправь|почини|улучши|покажи|объясни|подробнее|почему|зачем|выше|ранее|прошл\w*|"
+    r"такой|такая|такие|таком|именно|кстати|теперь)\b",
     re.IGNORECASE | re.UNICODE,
 )
 _STOP_ENTITIES = frozenset({
@@ -27,9 +33,19 @@ _STOP_ENTITIES = frozenset({
     "Follow", "Remember", "Always", "Never", "Does", "Did", "Do", "Is", "Are", "Was", "Were",
     "Can", "Could", "Would", "Should", "May", "Might", "Will", "Answer", "Question", "Unknown",
     "UNKNOWN", "Dr", "Mr", "Mrs", "Ms", "Prof", "HTML", "HTML5", "CSS", "JSON", "SQL", "MHz",
-    "KHz", "kHz", "GHz", "Hz", "ms", "KB", "MB", "GB", "TB", "Что", "Где", "Когда", "Как",
-    "Почему", "Какой", "Какая", "Какие", "Сделай", "Создай", "Добавь", "Запомни", "Да", "Нет",
-    "Ок", "Ладно", "Привет", "Здравствуйте",
+    "KHz", "kHz", "GHz", "Hz", "ms", "KB", "MB", "GB", "TB",
+    "Что", "Где", "Когда", "Как", "Почему", "Зачем", "Какой", "Какая", "Какие", "Какое", "Какого",
+    "Сделай", "Создай", "Добавь", "Запомни", "Продолжи", "Исправь", "Почини", "Улучши", "Покажи",
+    "Объясни", "Проверь", "Запусти", "Выгрузи", "Сохрани", "Удали", "Открой", "Напиши", "Расскажи",
+    "Посмотри", "Найди", "Собери", "Выполни", "Измени", "Подключи", "Включи", "Выключи", "Убери",
+    "Да", "Нет", "Ок", "Ладно", "Привет", "Здравствуйте", "Спасибо", "Пожалуйста", "Хорошо",
+    "Также", "Кроме", "Потом", "Затем", "Теперь", "Сейчас", "Нужно", "Надо", "Можно", "Будет",
+    "Здесь", "Там", "Тут", "Вот", "Если", "Чтобы", "Пока", "После", "Перед", "Через", "Для",
+    "При", "Без", "Про", "Все", "Всё", "Этот", "Эта", "Это", "Эти", "Этом", "Этой", "Этих",
+    "Мой", "Моя", "Мои", "Моё", "Наш", "Наша", "Наши", "Наше", "Ваш", "Ваша", "Ваши",
+    "Его", "Её", "Их", "Она", "Оно", "Они", "Мы", "Вы", "Он", "Ты", "Тоже", "Только",
+    "Пользователь", "Ассистент", "Ответ", "Вопрос", "Итог", "Результат", "Ошибка", "Успешно",
+    "User", "Assistant", "System", "Result", "Error", "Summary", "Recent",
 })
 _GENERIC_SINGLE_STARTS = frozenset({
     "A", "An", "As", "At", "By", "For", "From", "In", "Into", "Of", "On", "Or", "So", "To",
@@ -38,6 +54,8 @@ _GENERIC_SINGLE_STARTS = frozenset({
     "Everything", "Nothing", "Something", "Anything", "Someone", "Anyone", "Also", "Only", "Both",
     "Each", "Every", "Many", "Most", "Some", "Such", "Very", "Much", "More", "Less", "Just",
     "Still", "Even", "Often", "Today", "Tomorrow", "Yesterday", "Alright", "Instead",
+    "Давай", "Попробуй", "Смотри", "Понял", "Ясно", "Отлично", "Готово", "Конечно", "Сначала",
+    "Далее", "Ниже", "Выше", "Ранее", "Сегодня", "Завтра", "Вчера", "Обычно", "Иногда", "Кстати",
 })
 _SENTENCE_BREAK_RE = re.compile(r"[.!?\n\r]+\s*$")
 _STOP_ENTITIES_FOLDED = frozenset(s.casefold() for s in _STOP_ENTITIES)
@@ -62,7 +80,7 @@ def _is_meaningful_entity(cand: str, prefix: str) -> bool:
         if any(c.isupper() for c in cand[1:]):
             return True
         at_sentence_start = (not prefix.strip()) or bool(_SENTENCE_BREAK_RE.search(prefix))
-        if at_sentence_start and cand in _GENERIC_SINGLE_STARTS:
+        if at_sentence_start and (cand in _GENERIC_SINGLE_STARTS or not cand.isascii()):
             return False
     return True
 
@@ -245,9 +263,15 @@ class WorkingMemory:
         if not entities and not topic:
             return cleaned
         low = cleaned.casefold()
-        primary = topic or entities[0]
-        if primary and primary.casefold() not in low:
-            return f"{cleaned} ({primary})"
+        candidates = [topic] + [e for e in entities if e != topic] if topic else list(entities)
+        add_ents: list[str] = []
+        for ent in candidates:
+            if ent and ent.casefold() not in low:
+                add_ents.append(ent)
+                if len(add_ents) >= 2:
+                    break
+        if add_ents:
+            return f"{cleaned} ({', '.join(add_ents)})"
         return cleaned
 
     def remove_entity(self, entity: str) -> int:

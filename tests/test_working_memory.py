@@ -68,6 +68,26 @@ class WorkingMemoryTests(unittest.TestCase):
                 self.assertNotIn("VSeti", wc_after["active_entities"])
                 self.assertEqual(wc_after["recent_turns"], [])
 
+    def test_cyrillic_entity_tracking_and_cold_pronoun_escalation(self):
+        with NexusMemory(embed_provider="hash_offline", use_bpcn=False) as mem:
+            mem.ingest("Проект Кристалл-774 работает на порту 9443 в кластере Байкал.")
+            mem.pipeline.record_turn("user", "Разбираем проект Кристалл-774 и его порт 9443.", turn_id=1)
+            mem.pipeline.record_turn("assistant", "Принял, Кристалл-774 использует порт 9443.", turn_id=1)
+
+            # Add intervening turns so hot vector window gets crowded, while topic stays Кристалл-774
+            for i in range(12):
+                mem.ingest(f"Обычный системный лог номер {i}: проверка датчика влажности {40 + i}%.")
+
+            wc = mem.working_context()
+            self.assertIn("Кристалл-774", wc["active_entities"])
+            for chrome in ("Разбираем", "Принял", "Обычный"):
+                self.assertNotIn(chrome, wc["active_entities"])
+
+            # Pure Russian pronoun follow-up without naming Кристалл-774 must expand AND escalate from Cold Archive!
+            ctx = mem.ask_context("Какой у него порт и продолжай настройку?", top_k=2)
+            self.assertIn("9443", ctx.prompt_context)
+            self.assertIn("Кристалл-774", ctx.prompt_context)
+
 
 if __name__ == "__main__":
     unittest.main()
