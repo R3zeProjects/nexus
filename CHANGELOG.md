@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.23] - 2026-12-18
+
+### Layer-Wise Bit Quantization + TurboQuant Engine (`nexus_simple.runtimes.turboquant`)
+- **Orthogonal Walsh-Hadamard + Exact Gaussian Lloyd-Max Quantizer (`src/nexus_simple/runtimes/turboquant.py`, `src/nexus_simple/runtimes/__init__.py`):**
+  - Added data-oblivious blockwise Rademacher-Hadamard rotation (`fwht_rotate_np` / `fwht_unrotate_np`), exact `N(0,1)` optimal Lloyd-Max 1/2/3/4-bit codebooks, tight bit-packing, rotated-domain matvec (`TurboQuantTensor.matvec()`), and optional 1-bit QJL inner-product residual (`qjl_residual=True`).
+- **Sensitivity-Driven Layer-Wise Planner (`plan_layerwise_turboquant`, `TURBOQUANT_PROFILES`):**
+  - Protects norms/routers (`16-bit`), embeddings/outer edges (`4-bit`), host-resident PLE tables (`ple_host`), promotes high-kurtosis tensors (`kurtosis > 12`), and compresses middle routed MoE experts to `2/3-bit` (fits `18 -> 33–41 / 41` Qwen4-35B-A3B MoE layers into `12 GiB` VRAM).
+- **Fused Coalesced `int32` Triton CUDA GEMV & 2/3/4-bit KV Cache (`TurboQuantLinear`, `TurboQuantKVCache`):**
+  - Column-major `[K_words, M]` `int32` fused Triton kernels for 2/3/4-bit (`1.89–2.14×` faster than cuBLAS FP16 on RTX 4060 Ti `4096×11008`, `3.76–7.11×` less VRAM) and `2/3/4-bit` KV cache (`128K×40L`: `20.00 -> 2.81–5.31 GiB`).
+- **Tests (`tests/test_turboquant.py`):**
+  - Added 25 unit tests covering FWHT orthogonality, bit-packing, outlier superiority vs naive RTN, QJL residual, layer-wise MoE planning, and PyTorch `TurboQuantLinear` + `TurboQuantKVCache`.
+
 ## [0.7.22] - 2026-12-18
 
 ### Dedicated Pinned Important Vector DB (`PinnedVectorMemory`) + Real High-Speed `performance` & `max_speed` Presets

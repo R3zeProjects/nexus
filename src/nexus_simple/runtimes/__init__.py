@@ -51,6 +51,15 @@ __all__ = [
     "format_artifact_contract",
     "estimate_safe_instances",
     "builtin_department_templates",
+    "TURBOQUANT_PROFILES",
+    "LLOYD_MAX_CENTROIDS",
+    "TurboQuantTensor",
+    "LayerBitDecision",
+    "LayerWiseTurboQuantPlan",
+    "quantize_turboquant_np",
+    "evaluate_quantization_metrics",
+    "plan_layerwise_turboquant",
+    "get_torch_turboquant",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -100,7 +109,23 @@ _DEPARTMENT_EXPORTS = frozenset({
 })
 
 
+_TURBOQUANT_EXPORTS = frozenset({
+    "TURBOQUANT_PROFILES",
+    "LLOYD_MAX_CENTROIDS",
+    "TurboQuantTensor",
+    "LayerBitDecision",
+    "LayerWiseTurboQuantPlan",
+    "quantize_turboquant_np",
+    "evaluate_quantization_metrics",
+    "plan_layerwise_turboquant",
+    "get_torch_turboquant",
+})
+
+
 def __getattr__(name: str):
+    if name in _TURBOQUANT_EXPORTS:
+        from . import turboquant
+        return getattr(turboquant, name)
     if name in _DEPARTMENT_EXPORTS:
         from . import department
         return getattr(department, name)
