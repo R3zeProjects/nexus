@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.22] - 2026-12-18
+
+### Dedicated Pinned Important Vector DB (`PinnedVectorMemory`) + Real High-Speed `performance` & `max_speed` Presets
+- **Permanent Important Context in a Separate Vector DB (`src/nexus_simple/context/pinned_store.py`, `pipeline.py`, `memory.py`, `__init__.py`, `docs/STABILITY.md`):**
+  - Added `PinnedVectorMemory`, `PinnedRecord`, and bilingual RU/EN `classify_importance()`, backed by its own dedicated SQLite vector database (`pinned_important_<namespace>.sqlite`) and always injected at the top of `ContextPipeline.build_context()`.
+  - Added `NexusMemory` API: `pin_important()`, `list_important()`, `search_important()`, `unpin_important()`.
+- **High-Speed `performance` & `max_speed` Presets (`src/nexus_simple/native_engine.py`):**
+  - Upgraded `performance` (`K=8/4`, auto `mtp_draft=2`, `q8_0` KV, dynamic live VRAM budget, warm RAM) and added `max_speed` (`K=4/3`, auto `mtp_draft=3`, `q8_0` KV, dynamic live VRAM budget, warm RAM).
+- **Tests (`tests/test_pinned_memory.py`):**
+  - Added 4 tests verifying importance classification, dedicated vector DB persistence, always-on context injection, and `performance`/`max_speed` presets.
+
 ## [0.7.21] - 2026-12-18
 
 ### Standard Repository Architecture (`src/`, `include/`, `tests/`, `scripts/`, `docs/`, `benchmarks/`, `examples/`, `third_party/`)

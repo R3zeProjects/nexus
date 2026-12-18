@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from ..memory_core.language import canonical, stem
 from ..lexical_data import LEXICAL_RULES
 from .intent_buffer import IntentBuffer, looks_like_user_intent
+from .pinned_store import PinnedVectorMemory
 from .tiered_store import HotColdContextManager, extract_focus_terms
 from .working_memory import WorkingMemory
 
@@ -84,16 +85,19 @@ class ContextPipeline:
         *,
         max_context_chars: int,
         tiered: HotColdContextManager | None = None,
+        pinned: PinnedVectorMemory | None = None,
     ) -> None:
         self.ctrl = ctrl
         self.working = working
         self.intents = intents
         self.max_context_chars = max_context_chars
         self.tiered = tiered
+        self.pinned = pinned
         self.last_context_meta: dict[str, Any] = {
             "tier": "hot",
             "cold_checked": False,
             "cold_promoted": 0,
+            "pinned_used": False,
             "coverage": 1.0,
             "reason": "init",
             "intent_overflow": 0,
@@ -126,8 +130,13 @@ class ContextPipeline:
         ctx = self.ctrl.build_context(search_q, top_k=top_k, min_score=min_score)
 
         limit = self.max_context_chars if max_chars is None else max_chars
+        pinned_block = ""
+        if self.pinned is not None and limit >= 160 and not is_canon:
+            pinned_budget = min(int(limit * 0.28), 950)
+            pinned_block = self.pinned.format_block(search_q, max_chars=pinned_budget, max_items=8, always_top=4)
+
         intent_cap = 2200 if limit >= 1800 else 800
-        intent_budget = min(int(limit * 0.42), intent_cap) if limit >= 120 else 0
+        intent_budget = min(int(limit * 0.36), intent_cap) if limit >= 120 else 0
         intent_overflow = 0
         intent_block = ""
         if intent_budget > 0:
@@ -145,7 +154,7 @@ class ContextPipeline:
         working_budget = min(int(limit * 0.22), 750) if (limit >= 200 and self.working.recent_turns(limit=1)) else 0
         working_block = self.working.format_block(max_chars=working_budget) if working_budget > 0 else ""
 
-        prefix_parts = [p for p in (intent_block, hot_block, working_block) if p]
+        prefix_parts = [p for p in (pinned_block, intent_block, hot_block, working_block) if p]
         prefix = "\n\n".join(prefix_parts)
         mem_limit = max(64, limit - len(prefix) - 2) if prefix else limit
         mem_text = ctx.prompt_context
@@ -159,6 +168,7 @@ class ContextPipeline:
             "tier": "hot",
             "cold_checked": False,
             "cold_promoted": 0,
+            "pinned_used": bool(pinned_block),
             "coverage": 1.0,
             "reason": "hot_only" if self.tiered is None else "hot_sufficient",
             "intent_overflow": intent_overflow,
@@ -212,6 +222,8 @@ class ContextPipeline:
             self.tiered.record_cold(text, source=f"{role}_turn_{turn_id}", doc_id="dialogue", rev=turn_id)
         if role == "user" and auto_pin_intent and looks_like_user_intent(text):
             self.intents.pin(text, priority=1.5, turn_id=turn_id)
+        if role == "user" and self.pinned is not None and text and text.strip():
+            self.pinned.maybe_capture(text, source="user_turn")
 
     def working_snapshot(self) -> dict:
         """Return serializable active topic, entities, and recent turns."""
@@ -225,4 +237,6 @@ class ContextPipeline:
         }
         if self.tiered is not None:
             snap["tiered_context"] = self.tiered.stats()
+        if self.pinned is not None:
+            snap["pinned_important"] = self.pinned.stats()
         return snap

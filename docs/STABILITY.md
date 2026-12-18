@@ -36,7 +36,7 @@
 | `NexusExtension`, `VectorRecord`, `RetrievalBudget`, `Chunker`, `FusionPolicy`, `ContextBudgetPolicy`, `LongQueryBackend` | Beta | контракты расширений и политик |
 | `VectorMemoryIndex`, `VectorDBConfig`, `EmbedderConfig`, `VectorHit`, `create_embedder` | Beta | векторный индекс и эмбеддеры |
 | `ContextPipeline`, `HotColdContextManager`, `HotEntry`, `ColdRecord` | Beta | конвейер контекста и hot/cold менеджер |
-| `CoverageReport`, `QARunner`, `IntentBuffer`, `IntentEntry`, `WorkingMemory`, `DialogueTurn` | Beta | метрики покрытия, буфер намерений и рабочая память |
+| `CoverageReport`, `QARunner`, `IntentBuffer`, `IntentEntry`, `PinnedRecord`, `PinnedVectorMemory`, `classify_importance`, `WorkingMemory`, `DialogueTurn` | Beta | метрики покрытия, буфер намерений, отдельная векторная БД важного постоянного контекста и рабочая память |
 | `PlanStep`, `TaskPlan`, `ToolRegistry`, `ToolSpec`, `default_memory_tools` | Beta | планирование и реестр инструментов |
 | `LocalLLMClient`, `LocalLLMConfig`, `LocalLLMReply`, `LOCAL_LLM_PRESETS` | Beta | OpenAI-совместимый клиент локальных LLM |
 | `REASONING_MODES`, `ReasoningProfile`, `ThinkingEvent`, `ConsoleThinkingObserver`, `resolve_reasoning_mode` | Beta | управление режимами рассуждений |
@@ -62,6 +62,12 @@
 | `CpuCapabilities`, `detect_cpu_capabilities` | Beta | кроссплатформенный детект CPU ISA (`avx512`/`avx2`/`avx`/`sse42`/`arm64`) и автоподбор бинарника `nexus-engine` |
 | distributed-подсистема (`python -m nexus_simple.distributed`) | Experimental | включается только явной конфигурацией |
 | ACSOE-рантайм (`native/acsoe`, `model="acsoe"`) | Experimental | без GPU, рост стоимости с длиной контекста |
+
+## Отдельный пакет Titan F05
+
+`nexus_f05.BM25Index`, `nexus_f05.BM25Hit` и `nexus_f05.BM25Evidence` —
+Experimental. [S03](TITAN-F05-BM25.ru.md) включается явно, не изменяя
+публичные символы или штатный индекс `nexus_simple`.
 
 ## Правила для сопровождающего
 
