@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.25] - 2026-12-18
+
+### Native Layer-Wise Mixed-Bit GGUF Repacker (`nexus_simple.runtimes.gguf_layerwise`)
+- Added `plan_layerwise_gguf()`, `build_layerwise_gguf()`, `find_llama_quantize_binary()`, and profiles (`lw_quality`, `lw_balanced`, `lw_max_speed`) preserving all sensitive tensors verbatim (`token_embd`, `per_layer_token_embd` `Q5_1`, `output`, `norm`, `router`, `attn_*`, `shexp`, `hc_*`, `nextn.*`, outer MoE edges) while compressing only middle routed MoE experts to `q3_K`/`q2_K`.
+- Live A/B verified on 40.88 GB Qwen4-35B-A3B (`38.07 -> 27.23 GiB`, GPU weights `23.74 -> 12.90 GiB`, `+45%` exact `K=8/8` tok/s, `-52%` TTFT, `13.92 tok/s` avg / `3.33 s` TTFT on `performance` `K=8/4`).
+- Added unit tests in `tests/test_gguf_layerwise.py`.
+
 ## [0.7.24] - 2026-12-18
 
 ### Spec 0.1 First Engineering Slice: ERPACK v0 (`P0/P1`), Isolated Formula Audit (`F01–F03`), and TriGate v0 State Cell (`S1/S2`)
