@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.18] - 2026-12-18
+
+### Infinite Context Continuity: Cyrillic WorkingMemory Tracking & Pronoun-Expanded Cold Escalation
+- **WorkingMemory Cyrillic Entity & Coreference Fix (`nexus_simple/context/working_memory.py`):**
+  - Extended `_ENTITY_RE` to extract Cyrillic proper entities & hyphenated identifiers (e.g., `Кристалл-774`, `Проект Титан`, `Байкал`) while filtering single-word sentence-start chrome so Russian conversations retain exact `active_topic` and `active_entities`.
+  - Expanded `_FOLLOWUP_RE` with Russian continuation cues (`исправь`, `почини`, `улучши`, `покажи`, `объясни`, `подробнее`, `почему`, `выше`, `ранее`, etc.) and enriched `expand_query()` to carry up to 2 active topic entities.
+- **Cold Archive Auto-Escalation Fix (`nexus_simple/context/pipeline.py`):**
+  - Pass the coreference- and bilingual-expanded `search_q` (instead of raw unexpanded `question`) into `tiered.assess_sufficiency()` and `tiered.escalate_and_memorize()` so pronominal follow-ups (`"Какой у него порт?"`, `"Продолжи"`) accurately escalate archived facts from Cold Archive across arbitrarily long dialogues.
+- **Tests (`tests/test_working_memory.py`):**
+  - Added `test_cyrillic_entity_tracking_and_cold_pronoun_escalation`.
+
 ## [0.7.17] - 2026-12-18
 
 ### Hybrid Local + Global Cloud Department Employees & Hard 2 GiB RAM / 1 GiB VRAM Safety Floor
