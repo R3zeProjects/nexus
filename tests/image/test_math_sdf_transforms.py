@@ -1,7 +1,6 @@
 """64 unit tests for 3D transforms, coordinate normalization, 2D Euclidean SDF primitives, CSG, and environment shaders."""
 from __future__ import annotations
 
-import math
 import unittest
 
 import numpy as np

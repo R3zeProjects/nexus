@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from nexus_simple.dynamic_context import (
-    classify_prompt_kind,
     needs_continuation,
     plan_dynamic_generation,
     plan_dynamic_ram_cap_mib,

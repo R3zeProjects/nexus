@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.26] - 2026-12-18
+
+### Codebase-Wide Performance Optimization & Static Lint Cleanup
+- **Vectorized Important Memory DB (`src/nexus_simple/context/pinned_store.py`):** Incremental in-memory updates (no per-insert full SQLite re-hydration), BLAS row-normalized `mat @ q_norm`, cached lowercase text, and 64-entry revision-keyed search cache (**`31.0×`** faster `search()`, **`32.3×`** faster `format_block()`, **`1.70×`** faster `pin()`).
+- **Batched Hot/Cold Context Store (`src/nexus_simple/context/tiered_store.py`):** Bounded LRU tuple cache behind `extract_focus_terms()`, RAM-indexed hot lookups, batch `executemany()` hit updates, and single-commit promotion batching (`ask_context_60`: **`-30%`** end-to-end).
+- **Exact Bit-Dictionary & Arbitrary-Width Bitpacker (`src/nexus_simple/runtimes/erpack.py`):** O(N) `np.bincount` histograms + LUT indexing, early 4K-prefix rejection, and uint64 lane packers (`Q5_1` encode **`3.56×`**, decode **`1.88×`**, 9-bit pack/unpack **`3.66×` / `5.00×`**).
+- **Fused FWHT Matrices & TriGate Rollout (`src/nexus_simple/runtimes/turboquant.py`, `trigate_state.py`):** Pre-fused `diag(s) @ H` / `H @ diag(s)`, 256-entry byte LUTs (`tq3_matvec5`: **`2.62×`** faster), validate-once `state_rollout()` (**`1.96×`** faster, bit-exact `uint32`), and `0` `F401`/`F841`/`F811`/`F821` lint errors across `src/nexus_simple/` & `tests/`.
+
 ## [0.7.25] - 2026-12-18
 
 ### Native Layer-Wise Mixed-Bit GGUF Repacker (`nexus_simple.runtimes.gguf_layerwise`)

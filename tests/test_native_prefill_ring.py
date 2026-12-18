@@ -1,7 +1,6 @@
 """Public API coverage. Use the small Qwen2.5 0.5B Q5_K_M fixture, not a 40 GB model."""
 import os
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
 

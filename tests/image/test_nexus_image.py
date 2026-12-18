@@ -13,7 +13,6 @@ from unittest.mock import patch
 from nexus_image import (
     ContourCritic,
     HookPoint,
-    MediaProExtension,
     RigLibrary,
     attach_nexus_image,
     mat4_trs_euler,

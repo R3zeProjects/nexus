@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 import heapq
 import json
@@ -85,11 +86,11 @@ class CoverageReport:
     prefetched_ids: tuple[tuple[int, float], ...] = ()
 
 
-def extract_focus_terms(query: str, *, max_terms: int = 24) -> list[str]:
-    """Extract high-signal identifiers, entities, literals, and stemmed RU/EN terms from a query."""
+@lru_cache(maxsize=512)
+def _extract_focus_terms_cached(query: str, max_terms: int) -> tuple[str, ...]:
     src = (query or "").strip()
     if not src:
-        return []
+        return ()
     out: list[str] = []
     seen: set[str] = set()
 
@@ -118,7 +119,12 @@ def extract_focus_terms(query: str, *, max_terms: int = 24) -> list[str]:
             _add(term)
         if len(out) >= max_terms:
             break
-    return out[:max_terms]
+    return tuple(out[:max_terms])
+
+
+def extract_focus_terms(query: str, *, max_terms: int = 24) -> list[str]:
+    """Extract high-signal identifiers, entities, literals, and stemmed RU/EN terms from a query."""
+    return list(_extract_focus_terms_cached(query, int(max_terms)))
 
 
 def _extract_best_window(text: str, focus_terms: Sequence[str], *, window_chars: int = 900) -> str:
@@ -229,6 +235,8 @@ class HotColdContextManager:
         self._lock = RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._hot_cache: OrderedDict[int, HotEntry] = OrderedDict()
+        self._hot_hash_to_id: dict[str, int] = {}
+        self._hot_low_by_id: dict[int, str] = {}
         self._cold_hashes: set[str] = set()
         self._df: Counter[str] = Counter()
         self._cold_count = 0
@@ -349,9 +357,14 @@ class HotColdContextManager:
             "FROM hot_entries WHERE namespace = ? ORDER BY priority DESC, hits DESC, last_hit_rev DESC, id DESC LIMIT ?",
             (self.namespace, self.hot_limit),
         ).fetchall()
+        self._hot_cache.clear()
+        self._hot_hash_to_id.clear()
+        self._hot_low_by_id.clear()
         for r in rows:
             entry = HotEntry(int(r[0]), r[1], r[2], float(r[3]), int(r[4]), int(r[5]), int(r[6]))
             self._hot_cache[entry.entry_id] = entry
+            self._hot_hash_to_id[self._hash(entry.text)] = entry.entry_id
+            self._hot_low_by_id[entry.entry_id] = entry.text.casefold()
 
     @staticmethod
     def _hash(text: str) -> str:
@@ -436,6 +449,7 @@ class HotColdContextManager:
         priority: float = 2.0,
         rev: int = 0,
         max_snippet_chars: int = 900,
+        _commit: bool = True,
     ) -> int:
         """Promote a compact verified nugget into Hot Context, evicting low-utility items if full."""
         cleaned = (text or "").strip()
@@ -445,6 +459,24 @@ class HotColdContextManager:
             cleaned = _extract_best_window(cleaned, extract_focus_terms(cleaned, max_terms=10), window_chars=max_snippet_chars)
         ch = self._hash(cleaned)
         with self._lock:
+            cached_id = self._hot_hash_to_id.get(ch)
+            cached_entry = self._hot_cache.get(cached_id) if cached_id is not None else None
+            if cached_entry is not None:
+                eid = cached_entry.entry_id
+                hits = cached_entry.hits + 1
+                new_prio = max(cached_entry.priority, float(priority))
+                self._conn.execute(
+                    "UPDATE hot_entries SET hits = ?, priority = ?, last_hit_rev = ? WHERE id = ?",
+                    (hits, new_prio, int(rev), eid),
+                )
+                if _commit:
+                    self._conn.commit()
+                entry = HotEntry(eid, source, cleaned, new_prio, hits, cached_entry.created_rev, int(rev))
+                self._hot_cache[eid] = entry
+                self._hot_cache.move_to_end(eid)
+                self._hot_low_by_id[eid] = cleaned.casefold()
+                return eid
+
             row = self._conn.execute(
                 "SELECT id, hits, priority FROM hot_entries WHERE namespace = ? AND content_hash = ?",
                 (self.namespace, ch),
@@ -457,10 +489,13 @@ class HotColdContextManager:
                     "UPDATE hot_entries SET hits = ?, priority = ?, last_hit_rev = ? WHERE id = ?",
                     (hits, new_prio, int(rev), eid),
                 )
-                self._conn.commit()
+                if _commit:
+                    self._conn.commit()
                 entry = HotEntry(eid, source, cleaned, new_prio, hits, int(rev), int(rev))
                 self._hot_cache[eid] = entry
                 self._hot_cache.move_to_end(eid)
+                self._hot_hash_to_id[ch] = eid
+                self._hot_low_by_id[eid] = cleaned.casefold()
                 return eid
 
             cur = self._conn.execute(
@@ -472,26 +507,33 @@ class HotColdContextManager:
             eid = int(cur.lastrowid)
             entry = HotEntry(eid, source or "cold_promoted", cleaned, float(priority), 1, int(rev), int(rev))
             self._hot_cache[eid] = entry
+            self._hot_hash_to_id[ch] = eid
+            self._hot_low_by_id[eid] = cleaned.casefold()
 
-            # Evict excess lowest-utility hot items back to cold-only archive.
-            rows = self._conn.execute(
-                "SELECT id, priority, hits, last_hit_rev FROM hot_entries WHERE namespace = ?",
-                (self.namespace,),
-            ).fetchall()
-            if len(rows) > self.hot_limit:
-                ranked = sorted(
-                    rows,
-                    key=lambda r: (float(r[1]) + 0.3 * math.log1p(int(r[2])), int(r[3]), int(r[0])),
-                )
-                to_remove = [int(r[0]) for r in ranked[: len(rows) - self.hot_limit] if int(r[0]) != eid]
-                if to_remove:
-                    placeholders = ",".join("?" for _ in to_remove)
-                    self._conn.execute(f"DELETE FROM hot_entries WHERE id IN ({placeholders})", to_remove)
-                    for dead_id in to_remove:
-                        self._hot_cache.pop(dead_id, None)
-                    self._stats["hot_evictions"] += len(to_remove)
+            # Evict excess lowest-utility hot items back to cold-only archive (skip SELECT when under limit in RAM!).
+            if len(self._hot_cache) > self.hot_limit:
+                rows = self._conn.execute(
+                    "SELECT id, priority, hits, last_hit_rev FROM hot_entries WHERE namespace = ?",
+                    (self.namespace,),
+                ).fetchall()
+                if len(rows) > self.hot_limit:
+                    ranked = sorted(
+                        rows,
+                        key=lambda r: (float(r[1]) + 0.3 * math.log1p(int(r[2])), int(r[3]), int(r[0])),
+                    )
+                    to_remove = [int(r[0]) for r in ranked[: len(rows) - self.hot_limit] if int(r[0]) != eid]
+                    if to_remove:
+                        placeholders = ",".join("?" for _ in to_remove)
+                        self._conn.execute(f"DELETE FROM hot_entries WHERE id IN ({placeholders})", to_remove)
+                        for dead_id in to_remove:
+                            dead_e = self._hot_cache.pop(dead_id, None)
+                            if dead_e is not None:
+                                self._hot_hash_to_id.pop(self._hash(dead_e.text), None)
+                            self._hot_low_by_id.pop(dead_id, None)
+                        self._stats["hot_evictions"] += len(to_remove)
 
-            self._conn.commit()
+            if _commit:
+                self._conn.commit()
             self._stats["promotions"] += 1
             return eid
 
@@ -505,7 +547,10 @@ class HotColdContextManager:
             q_terms = {t.casefold() for t in extract_focus_terms(query, max_terms=20)}
             scored: list[tuple[float, HotEntry]] = []
             for entry in self._hot_cache.values():
-                low = entry.text.casefold()
+                low = self._hot_low_by_id.get(entry.entry_id)
+                if low is None:
+                    low = entry.text.casefold()
+                    self._hot_low_by_id[entry.entry_id] = low
                 hits_q = sum(1 for t in q_terms if t in low) if q_terms else 0
                 overlap = hits_q / max(1, len(q_terms)) if q_terms else 0.0
                 score = entry.priority + 0.15 * min(entry.hits, 10) + 2.5 * overlap
@@ -526,14 +571,16 @@ class HotColdContextManager:
                 used += cost
             if chosen:
                 self._stats["hot_hits"] += len(chosen)
+                upd_rows: list[tuple[int, int, int]] = []
                 for e in chosen:
                     updated = HotEntry(e.entry_id, e.source, e.text, e.priority, e.hits + 1, e.created_rev, int(rev or e.last_hit_rev))
                     self._hot_cache[e.entry_id] = updated
                     self._hot_cache.move_to_end(e.entry_id)
-                    self._conn.execute(
-                        "UPDATE hot_entries SET hits = ?, last_hit_rev = ? WHERE id = ?",
-                        (updated.hits, updated.last_hit_rev, e.entry_id),
-                    )
+                    upd_rows.append((updated.hits, updated.last_hit_rev, e.entry_id))
+                self._conn.executemany(
+                    "UPDATE hot_entries SET hits = ?, last_hit_rev = ? WHERE id = ?",
+                    upd_rows,
+                )
                 self._conn.commit()
             chosen.sort(key=lambda e: (e.created_rev, e.entry_id))
             return chosen
@@ -971,36 +1018,40 @@ class HotColdContextManager:
         used = len(lines[0]) + 1
         sources: list[str] = []
         promoted = 0
-        for score, rec, excerpt in hits:
-            row_txt = f"- [{rec.source} | score={score:.1f}] {excerpt}"
-            if len(sources) > 0 and used + len(row_txt) + 1 > max_chars:
-                continue
-            if not sources and len(row_txt) + 1 > max_chars:
-                row_txt = row_txt[: max(120, max_chars - 20)] + "..."
-            lines.append(row_txt)
-            used += len(row_txt) + 1
-            sources.append(rec.source)
-            if promote:
-                self.promote_to_hot(
-                    excerpt,
-                    source=f"promoted:{rec.source}",
-                    priority=2.3,
-                    rev=rev or rec.created_rev,
-                )
-                promoted += 1
-
-        if not sources:
-            return {"used": False, "block": "", "matched": 0, "promoted": 0, "sources": []}
-
         with self._lock:
+            for score, rec, excerpt in hits:
+                row_txt = f"- [{rec.source} | score={score:.1f}] {excerpt}"
+                if len(sources) > 0 and used + len(row_txt) + 1 > max_chars:
+                    continue
+                if not sources and len(row_txt) + 1 > max_chars:
+                    row_txt = row_txt[: max(120, max_chars - 20)] + "..."
+                lines.append(row_txt)
+                used += len(row_txt) + 1
+                sources.append(rec.source)
+                if promote:
+                    self.promote_to_hot(
+                        excerpt,
+                        source=f"promoted:{rec.source}",
+                        priority=2.3,
+                        rev=rev or rec.created_rev,
+                        _commit=False,
+                    )
+                    promoted += 1
+
+            if promoted:
+                self._conn.commit()
+
+            if not sources:
+                return {"used": False, "block": "", "matched": 0, "promoted": 0, "sources": []}
+
             self._stats["cold_escalations"] += 1
-        return {
-            "used": True,
-            "block": "\n".join(lines),
-            "matched": len(sources),
-            "promoted": promoted,
-            "sources": sources,
-        }
+            return {
+                "used": True,
+                "block": "\n".join(lines),
+                "matched": len(sources),
+                "promoted": promoted,
+                "sources": sources,
+            }
 
     def forget_entity(self, entity: str) -> int:
         if not entity or not entity.strip():
@@ -1060,6 +1111,8 @@ class HotColdContextManager:
             self._conn.execute("DELETE FROM cold_records WHERE namespace = ?", (self.namespace,))
             self._conn.commit()
             self._hot_cache.clear()
+            self._hot_hash_to_id.clear()
+            self._hot_low_by_id.clear()
             self._cold_hashes.clear()
             self._df.clear()
             self._probe_cache.clear()

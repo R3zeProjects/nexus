@@ -8,6 +8,7 @@ cosine-matched important memories for the current query).
 from __future__ import annotations
 
 from array import array
+from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import math
@@ -98,6 +99,10 @@ def classify_importance(text: str) -> tuple[bool, float, str]:
     return False, 0.0, ""
 
 
+_WORD_RE = re.compile(r"\w+", re.UNICODE)
+_WS_RE = re.compile(r"\s+")
+
+
 def _pack_vec(vec: list[float]) -> bytes:
     arr = array("f", vec)
     return arr.tobytes()
@@ -143,7 +148,13 @@ class PinnedVectorMemory:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._records: list[PinnedRecord] = []
         self._vecs: list[list[float]] = []
+        self._low_texts: list[str] = []
         self._hashes: dict[str, int] = {}
+        self._rec_hashes: list[str] = []
+        self._norm_mat = None
+        self._mat_dirty: bool = True
+        self._rev: int = 0
+        self._search_cache: OrderedDict[tuple[int, str, int, float], list[tuple[float, PinnedRecord]]] = OrderedDict()
         try:
             configure_sqlite_conn(self._conn, db_path=db_path, synchronous="NORMAL")
             self._conn.execute(
@@ -170,23 +181,65 @@ class PinnedVectorMemory:
 
     @staticmethod
     def _hash_text(text: str) -> str:
-        norm = re.sub(r"\s+", " ", text.strip().casefold())
+        norm = _WS_RE.sub(" ", text.strip().casefold())
         return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:32]
 
     def _hydrate_unlocked(self) -> None:
         self._records.clear()
         self._vecs.clear()
+        self._low_texts.clear()
         self._hashes.clear()
+        self._rec_hashes.clear()
+        self._norm_mat = None
+        self._mat_dirty = True
+        self._rev += 1
+        self._search_cache.clear()
         rows = self._conn.execute(
             "SELECT id, content_hash, category, priority, source, text, vec, created_at, updated_at "
             "FROM pinned_important WHERE namespace = ? ORDER BY priority DESC, updated_at DESC, id DESC",
             (self.namespace,),
         ).fetchall()
         for rid, h, cat, prio, src, txt, blob, c_at, u_at in rows:
-            rec = PinnedRecord(int(rid), str(cat), float(prio), str(src), str(txt), float(c_at), float(u_at))
+            txt_s = str(txt)
+            h_s = str(h)
+            rec = PinnedRecord(int(rid), str(cat), float(prio), str(src), txt_s, float(c_at), float(u_at))
             self._records.append(rec)
             self._vecs.append(_unpack_vec(blob))
-            self._hashes[str(h)] = len(self._records) - 1
+            self._low_texts.append(txt_s.casefold())
+            self._rec_hashes.append(h_s)
+            self._hashes[h_s] = len(self._records) - 1
+
+    def _sort_and_reindex_unlocked(self) -> None:
+        if len(self._records) > 1:
+            order = sorted(
+                range(len(self._records)),
+                key=lambda i: (self._records[i].priority, self._records[i].updated_at, self._records[i].record_id),
+                reverse=True,
+            )
+            self._records = [self._records[i] for i in order]
+            self._vecs = [self._vecs[i] for i in order]
+            self._low_texts = [self._low_texts[i] for i in order]
+            self._rec_hashes = [self._rec_hashes[i] for i in order]
+        self._hashes = {h_s: idx for idx, h_s in enumerate(self._rec_hashes)}
+        self._mat_dirty = True
+        self._rev += 1
+        self._search_cache.clear()
+
+    def _ensure_norm_mat_unlocked(self):
+        if _np is None or not self._vecs:
+            self._norm_mat = None
+            self._mat_dirty = False
+            return None
+        if self._mat_dirty or self._norm_mat is None or int(self._norm_mat.shape[0]) != len(self._vecs):
+            dim0 = len(self._vecs[0])
+            if dim0 > 0 and all(len(v) == dim0 for v in self._vecs):
+                mat = _np.asarray(self._vecs, dtype=_np.float32)
+                norms = _np.linalg.norm(mat, axis=1, keepdims=True)
+                self._norm_mat = _np.where(norms > 1e-12, mat / _np.maximum(norms, 1e-12), 0.0)
+            else:
+                self._norm_mat = None
+            self._mat_dirty = False
+        return self._norm_mat
 
     def _embed_one(self, text: str) -> list[float]:
         vecs = self._embedder.embed([text])
@@ -202,7 +255,7 @@ class PinnedVectorMemory:
         dedup_cosine: float = 0.94,
     ) -> PinnedRecord | None:
         """Persist an important fact/rule into the dedicated vector DB (deduplicating exact & near-exact copies)."""
-        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        cleaned = _WS_RE.sub(" ", (text or "").strip())
         if not cleaned:
             return None
         cleaned = cleaned[:1000]
@@ -216,26 +269,40 @@ class PinnedVectorMemory:
         with self._lock:
             # 1) Exact content hash match -> refresh priority & timestamp
             existing_idx = self._hashes.get(h)
-            if existing_idx is None and vec and dedup_cosine < 1.0:
-                # 2) Near-duplicate semantic match inside pinned vector DB
-                for idx, old_vec in enumerate(self._vecs):
-                    if _cosine(vec, old_vec) >= dedup_cosine:
-                        existing_idx = idx
-                        break
+            if existing_idx is None and vec and dedup_cosine < 1.0 and self._records:
+                # 2) Vectorized semantic duplicate match inside pinned vector DB
+                mat = self._ensure_norm_mat_unlocked()
+                if mat is not None and len(vec) == int(mat.shape[1]):
+                    qv = _np.asarray(vec, dtype=_np.float32)
+                    qn = float(_np.linalg.norm(qv))
+                    if qn > 1e-12:
+                        sims = mat @ (qv / qn)
+                        best_i = int(_np.argmax(sims))
+                        if float(sims[best_i]) >= dedup_cosine:
+                            existing_idx = best_i
+                else:
+                    for idx, old_vec in enumerate(self._vecs):
+                        if _cosine(vec, old_vec) >= dedup_cosine:
+                            existing_idx = idx
+                            break
 
             if existing_idx is not None:
                 old = self._records[existing_idx]
                 new_prio = max(old.priority, prio)
                 new_text = cleaned if len(cleaned) >= len(old.text) else old.text
                 new_vec = vec if new_text == cleaned else self._vecs[existing_idx]
+                new_rec = PinnedRecord(old.record_id, cat, new_prio, src, new_text, old.created_at, now)
                 self._conn.execute(
                     "UPDATE pinned_important SET category = ?, priority = ?, source = ?, text = ?, vec = ?, updated_at = ? "
                     "WHERE id = ?",
                     (cat, new_prio, src, new_text, _pack_vec(new_vec), now, old.record_id),
                 )
                 self._conn.commit()
-                self._hydrate_unlocked()
-                return next((r for r in self._records if r.record_id == old.record_id), None)
+                self._records[existing_idx] = new_rec
+                self._vecs[existing_idx] = new_vec
+                self._low_texts[existing_idx] = new_text.casefold()
+                self._sort_and_reindex_unlocked()
+                return new_rec
 
             cur = self._conn.execute(
                 "INSERT INTO pinned_important (namespace, content_hash, category, priority, source, text, vec, created_at, updated_at) "
@@ -243,6 +310,7 @@ class PinnedVectorMemory:
                 (self.namespace, h, cat, prio, src, cleaned, _pack_vec(vec), now, now),
             )
             new_id = int(cur.lastrowid)
+            new_rec = PinnedRecord(new_id, cat, prio, src, cleaned, now, now)
             # Enforce bounded capacity by evicting only lowest-priority oldest items if > max_records
             if len(self._records) + 1 > self.max_records:
                 self._conn.execute(
@@ -251,9 +319,17 @@ class PinnedVectorMemory:
                     "ORDER BY priority DESC, updated_at DESC, id DESC LIMIT ?)",
                     (self.namespace, self.namespace, self.max_records),
                 )
+                self._conn.commit()
+                self._hydrate_unlocked()
+                return next((r for r in self._records if r.record_id == new_id), None)
+
             self._conn.commit()
-            self._hydrate_unlocked()
-            return next((r for r in self._records if r.record_id == new_id), None)
+            self._records.append(new_rec)
+            self._vecs.append(vec)
+            self._low_texts.append(cleaned.casefold())
+            self._rec_hashes.append(h)
+            self._sort_and_reindex_unlocked()
+            return new_rec
 
     def maybe_capture(self, text: str, *, source: str = "auto") -> PinnedRecord | None:
         """Auto-detect and store important context into the dedicated vector DB if it meets importance criteria."""
@@ -269,23 +345,43 @@ class PinnedVectorMemory:
     def search(self, query: str, *, top_k: int = 5, min_score: float = 0.05) -> list[tuple[float, PinnedRecord]]:
         """Cosine vector search inside the dedicated Important Vector DB."""
         q = (query or "").strip()
+        k = max(1, int(top_k))
         with self._lock:
             if not self._records:
                 return []
             if not q:
-                return [(r.priority, r) for r in self._records[: max(1, int(top_k))]]
+                return [(r.priority, r) for r in self._records[:k]]
+            cache_key = (self._rev, q, k, float(min_score))
+            cached = self._search_cache.get(cache_key)
+            if cached is not None:
+                self._search_cache.move_to_end(cache_key)
+                return list(cached)
+
             q_vec = self._embed_one(q)
             q_low = q.casefold()
+            q_words = tuple(w for w in _WORD_RE.findall(q_low) if len(w) >= 4)
+
+            mat = self._ensure_norm_mat_unlocked()
+            if mat is not None and q_vec and len(q_vec) == int(mat.shape[1]):
+                qv = _np.asarray(q_vec, dtype=_np.float32)
+                qn = float(_np.linalg.norm(qv))
+                cosines = (mat @ (qv / qn)).tolist() if qn > 1e-12 else [0.0] * len(self._records)
+            else:
+                cosines = [_cosine(q_vec, r_vec) for r_vec in self._vecs]
+
             scored: list[tuple[float, PinnedRecord]] = []
-            for rec, r_vec in zip(self._records, self._vecs):
-                cos = _cosine(q_vec, r_vec)
+            for rec, low_txt, cos in zip(self._records, self._low_texts, cosines):
                 # Boost exact keyword overlap for short technical identifiers/Russian stems
-                lex_bonus = 0.15 if any(len(w) >= 4 and w in rec.text.casefold() for w in re.findall(r"\w+", q_low)) else 0.0
-                score = cos + lex_bonus + 0.04 * rec.priority
+                lex_bonus = 0.15 if (q_words and any(w in low_txt for w in q_words)) else 0.0
                 if (cos + lex_bonus) >= min_score:
+                    score = cos + lex_bonus + 0.04 * rec.priority
                     scored.append((round(score, 4), rec))
             scored.sort(key=lambda item: (item[0], item[1].priority, item[1].updated_at), reverse=True)
-            return scored[: max(1, int(top_k))]
+            out = scored[:k]
+            self._search_cache[cache_key] = out
+            if len(self._search_cache) > 64:
+                self._search_cache.popitem(last=False)
+            return list(out)
 
     def format_block(
         self,
@@ -371,7 +467,13 @@ class PinnedVectorMemory:
             self._conn.commit()
             self._records.clear()
             self._vecs.clear()
+            self._low_texts.clear()
             self._hashes.clear()
+            self._rec_hashes.clear()
+            self._norm_mat = None
+            self._mat_dirty = True
+            self._rev += 1
+            self._search_cache.clear()
 
     def close(self) -> None:
         with self._lock:
