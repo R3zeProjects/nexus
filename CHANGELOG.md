@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.14] - 2026-12-18
+
+### Engine-Wide Optimization, Memory Hotpath Speedup & Monolith Refactoring
+- **Memory & Retrieval Hotpath Optimization (`working_memory.py`, `patterns.py`, `tiered_store.py`, `vector_store.py`, `embeddings.py`):**
+  - Precomputed `_STOP_ENTITIES_FOLDED` frozenset in `working_memory.py` (eliminates 83k+ `str.casefold()` calls during entity extraction).
+  - Added `lru_cache(maxsize=1024)` to `controlled_pattern` in `memory_core/patterns.py` (cuts redundant domain-grammar fullmatch passes by 3× per `NexusMemory.ingest()`).
+  - Vectorized `_prepare_add()` in `retrieval/vector_store.py` (`np.isfinite`, `np.linalg.norm`, zero-copy `tobytes()`, `np.vstack`), precompiled `_TOKEN_RE` + `math.hypot` in `retrieval/embeddings.py`, and hoisted IDF/focus/missing-term weights out of the candidate scoring loop in `context/tiered_store.py`.
+  - Measured pure-CPU `NexusMemory` speedup (`200` ingests + `50` `search_cold` queries): `ingest` **`454.6 ms → 191.8 ms` (`2.37×`)**, `search_cold` **`203.3 ms → 104.8 ms` (`1.94×`)**.
+- **Monolith Decomposition & Static Hygiene (`qa_runner.py`, `heavy_bridge.py`, `z_image_backend.py`, `generative_diffusion.py`, `nexus_image/*`, `nexus_simple/runtimes/*`):**
+  - Decomposed `QARunner.ask`, `quantize_module_to_device` (hoisting `has_fp8_tensor_cores()` out of layer walk), and `_dit_first_block_cache` into cohesive helpers without changing public APIs.
+  - Eliminated redundant full-image bilinear resize in `generative_diffusion.py` and resolved all actionable lint findings (`F401`, `F841`, `B033`, `ISC004`, `RUF012`, `FURB192`, `SIM114`, `PIE810`) across `nexus_simple` and `nexus_image` (`0` errors).
+
 ## [0.7.13] - 2026-12-17
 
 ### Engine Reliability, Windows Silent Subprocess & Offline SDXL / GGUF Text-Encoder Image Backends

@@ -11,11 +11,9 @@ Each loaded Micro-Expert runs strictly inside its semantic region mask (`sky`, `
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import io
 import json
-import math
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from .safetensors_io import extract_safetensors_projection_tensors, load_torch_or_bin_state_dict
 

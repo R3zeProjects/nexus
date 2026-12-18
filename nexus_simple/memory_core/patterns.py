@@ -5,6 +5,7 @@ No external facts, expected labels, or stored answers are used to parse writes.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 
 from nexus_simple.lexical_data import LEXICAL_RULES
@@ -74,20 +75,8 @@ def _value(s: str, rel: str) -> str:
     return cleaned
 
 
-def controlled_pattern(text: str) -> Proposal | None:
-    """Return a unique, syntactically supported candidate; abstain on ambiguity.
-
-    Confidence 1 here means syntax match, not calibrated truth probability.
-    """
-    if not isinstance(text, str) or not text.strip() or len(text) > 512 or unsafe_write(text):
-        return None
-    body = text.strip()
-    if body.endswith("."):
-        body = body[:-1].rstrip()
-    # Long prose or clauses are not handled by this grammar.
-    if any(c in body for c in (";", ":", "\n", "\r", "?", "!")) or len(body.split()) > 32:
-        return None
-
+@lru_cache(maxsize=1024)
+def _controlled_pattern_cached(body: str) -> Proposal | None:
     results: dict[tuple[str, str, str], tuple[str, str, str]] = {}
     for rel, rx in COMPILED:
         m = rx.fullmatch(body)
@@ -114,3 +103,19 @@ def controlled_pattern(text: str) -> Proposal | None:
         e, r, v = next(iter(results.values()))
         return Proposal("write", e, r, v, 1.0, "pattern")
     return None
+
+
+def controlled_pattern(text: str) -> Proposal | None:
+    """Return a unique, syntactically supported candidate; abstain on ambiguity.
+
+    Confidence 1 here means syntax match, not calibrated truth probability.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > 512 or unsafe_write(text):
+        return None
+    body = text.strip()
+    if body.endswith("."):
+        body = body[:-1].rstrip()
+    # Long prose or clauses are not handled by this grammar.
+    if any(c in body for c in (";", ":", "\n", "\r", "?", "!")) or len(body.split()) > 32:
+        return None
+    return _controlled_pattern_cached(body)

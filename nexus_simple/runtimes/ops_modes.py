@@ -392,7 +392,7 @@ def _detect_stack_and_defaults(target: Path) -> tuple[str, dict[str, Any]]:
             "test_cmd": "node --test" if (any(target.glob("*.test.ts")) or any(target.glob("*.spec.ts"))) else "",
         }
     if any(target.glob("*.js")) or any(target.glob("*.mjs")):
-        first_js = sorted(list(target.glob("*.js")) + list(target.glob("*.mjs")))[0].name
+        first_js = min(list(target.glob("*.js")) + list(target.glob("*.mjs"))).name
         return "node", {
             "build_cmd": f'node --check "{first_js}"' if shutil.which("node") else "",
             "deploy_cmd": "",
@@ -401,7 +401,7 @@ def _detect_stack_and_defaults(target: Path) -> tuple[str, dict[str, Any]]:
     if any(target.glob("*.go")):
         return "go", {"build_cmd": "go build .", "deploy_cmd": "", "test_cmd": "go test ./..."}
     if any(target.glob("*.rs")):
-        first_rs = sorted(target.glob("*.rs"))[0].name
+        first_rs = min(target.glob("*.rs")).name
         return "rust", {"build_cmd": f'rustc --emit=metadata "{first_rs}"' if shutil.which("rustc") else "", "deploy_cmd": "", "test_cmd": ""}
     if any(target.glob("*.cpp")) or any(target.glob("*.c")):
         cxx = shutil.which("g++") or shutil.which("clang++") or shutil.which("cl")

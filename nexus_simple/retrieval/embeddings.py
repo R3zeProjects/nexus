@@ -24,9 +24,13 @@ class BaseEmbedder(Protocol):
     def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
 def _normalize_vec(v: list[float]) -> list[float]:
-    norm = math.sqrt(sum(x * x for x in v)) or 1.0
-    return [x / norm for x in v]
+    norm = math.hypot(*v) or 1.0
+    inv = 1.0 / norm
+    return [x * inv for x in v]
 
 
 class OpenAIHTTPEmbedder:
@@ -104,15 +108,15 @@ class HashOfflineEmbedder:
         self.dim = dim
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        dim = self.dim
         out = []
         for t in texts:
-            v = [0.0] * self.dim
-            tokens = re.findall(r"[^\W_]+", t.casefold(), re.UNICODE)
-            for tok in tokens:
+            v = [0.0] * dim
+            for tok in _TOKEN_RE.findall(t.casefold()):
                 # Do not retain very long user-controlled tokens in the shared cache.
                 hashes = _token_hashes(tok) if len(tok) <= 64 else _token_hashes.__wrapped__(tok)
                 for h in hashes:
-                    v[h % self.dim] += 1.0
+                    v[h % dim] += 1.0
             out.append(_normalize_vec(v))
         return out
 

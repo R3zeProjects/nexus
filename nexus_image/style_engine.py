@@ -8,7 +8,7 @@ try:
 except ImportError:  # pragma: no cover
     _np = None
 
-from nexus_simple.media.math_core import TensorCanvas, clamp
+from nexus_simple.media.math_core import TensorCanvas
 
 from .generative_diffusion import sample_cascaded_diffusion
 from .neural_prior import SpectralTexturePrior

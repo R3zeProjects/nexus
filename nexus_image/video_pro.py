@@ -9,7 +9,6 @@ import time
 from typing import Any, Sequence
 
 from nexus_simple.media.math_core import ease_value, encode_apng, encode_avi_uncompressed, encode_png
-from nexus_simple.media.video_gen import VideoGenerator
 
 from .render_pro import render_frame_pro
 
@@ -53,7 +52,6 @@ def _apply_bone_motion(
 ) -> list[dict[str, Any]]:
     out = deepcopy(layers)
     by_id = {str(l.get("id") or ""): l for l in out if isinstance(l, dict)}
-    prog = t / max(1e-6, duration_s)
 
     for bone_id, cfg in bone_motions.items():
         if bone_id not in by_id or not isinstance(cfg, dict):

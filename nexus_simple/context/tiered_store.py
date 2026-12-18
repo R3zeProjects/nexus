@@ -35,7 +35,7 @@ _STOP_FOCUS = frozenset({
     "class", "function", "method", "return", "true", "false", "none", "null", "unknown",
     "complete", "self", "contained", "strictly", "matching", "every", "requirement",
     "behavior", "type", "types", "export", "exported", "pure", "engine", "ui", "component",
-    "what", "were", "have", "has", "also", "then", "than", "more", "some", "your",
+    "have", "has", "also", "then", "than", "more", "some", "your",
     "что", "как", "где", "когда", "какой", "какая", "какие", "для", "или", "это", "этот",
     "нужно", "сделай", "создай", "напиши", "проверь", "если", "при", "его", "него", "них",
 })
@@ -687,6 +687,12 @@ class HotColdContextManager:
     ) -> list[tuple[float, ColdRecord, str]]:
         n_docs = max(1, self._cold_count)
         excl_low = exclude_text.casefold() if exclude_text else ""
+        idf_map = {t: math.log(1.0 + n_docs / max(1, self._df.get(t, 1))) for t in q_stems}
+        focus_weighted = [
+            (ft, 2.4 if ("_" in ft or "." in ft or any(c.isdigit() for c in ft)) else 1.1)
+            for ft in focus_low
+        ]
+        missing_folded = [mt.casefold() for mt in missing_terms if mt]
         scored: list[tuple[float, ColdRecord, str]] = []
         for rid, src, doc_id, text, ent_json, tok_json, created_rev in rows:
             if excl_low and len(text) <= 700 and text.strip().casefold() in excl_low:
@@ -700,20 +706,16 @@ class HotColdContextManager:
                 entities = ()
 
             overlap_stems = q_stems & rec_toks
-            score = 0.0
-            for term in overlap_stems:
-                df = max(1, self._df.get(term, 1))
-                score += math.log(1.0 + n_docs / df)
+            score = sum(idf_map[term] for term in overlap_stems)
 
             focus_hits = 0
-            for ft in focus_low:
+            for ft, weight in focus_weighted:
                 if ft in low_txt:
                     focus_hits += 1
-                    weight = 2.4 if ("_" in ft or "." in ft or any(c.isdigit() for c in ft)) else 1.1
                     score += weight
             missing_hits = 0
-            for mt in missing_terms:
-                if mt and mt.casefold() in low_txt:
+            for mt_low in missing_folded:
+                if mt_low in low_txt:
                     missing_hits += 1
                     score += 2.5
 

@@ -219,8 +219,10 @@ class ToolRegistry:
             return ""
         lines = [
             "[AVAILABLE TOOLS]",
-            "If you need external/memory operations, output ONLY a JSON tool call like "
-            '{"tool": "<name>", "arguments": {...}} before finishing. Otherwise write your normal response.',
+            (
+                "If you need external/memory operations, output ONLY a JSON tool call like "
+                '{"tool": "<name>", "arguments": {...}} before finishing. Otherwise write your normal response.'
+            ),
         ]
         for spec in self._tools.values():
             params = json.dumps(spec.parameters.get("properties", {}), ensure_ascii=False)
