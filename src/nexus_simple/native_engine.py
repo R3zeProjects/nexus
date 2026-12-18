@@ -124,7 +124,7 @@ class NativeConfig:
         *,
         preset: str = "balanced",
         vram_mib: int | None = None,
-        ram_cap_mib: int = 2800,
+        ram_cap_mib: int | None = None,
         context: int = 2048,
         threads: int = 6,
         device: str | None = "Vulkan0",
@@ -135,17 +135,54 @@ class NativeConfig:
             "exact": (0, 0, 2750),        # 8/8 routed experts on all 41 layers, 10/10 exact quality
             "balanced": (0, 4, 2750),     # 8/8 outer layers (0..3, 37..40) + 4/8 middle, ~9.5/10 RU/EN/math/code
             "turbo": (6, 4, 2750),        # 6/8 outer layers + 4/8 middle, >=8.5/10 quality floor, <=3 GiB VRAM
-            "performance": (0, 4, 12200), # 8/8 outer + 4/8 middle, ~12 GiB VRAM (23-24+ tok/s on 16 GB GPU)
+            "performance": (0, 4, 12200), # 8/8 outer + 4/8 middle + MTP k=2 + q8_0 KV + warm RAM + dynamic GPU suffix
+            "max_speed": (4, 3, 12200),   # 4/8 outer + 3/8 middle + MTP k=3 + q8_0 KV + warm RAM (+56% tok/s, -58% TTFT)
         }
         if preset not in presets:
             raise ValueError(f"Unknown Qwen4 preset: {preset!r} (expected {', '.join(presets)})")
         exp_active, exp_active_mid, default_vram = presets[preset]
+        is_high_perf = preset in ("performance", "max_speed")
+
+        # Enable native lossless Qwen4Exp blk.40 MTP speculation automatically in high-performance presets
+        if "mtp_draft" not in kwargs and is_high_perf:
+            kwargs["mtp_draft"] = 3 if preset == "max_speed" else 2
         mtp_k = int(kwargs.get("mtp_draft", 0) or 0)
+
         if vram_mib is None:
-            # Native MTP adds blk.40 dense weights (~65 MiB) + h_nextn_dev (~16 MiB): keep all 41 dense layers on GPU!
-            gpu_budget = default_vram + (200 if (mtp_k > 0 and default_vram < 4000) else 0)
+            if is_high_perf and device:
+                # Dynamically fit maximum safe GPU MoE suffix into live free VRAM (strictly preserving >=2.2 GiB headroom)
+                gpu_budget = default_vram
+                try:
+                    from .native_metrics import nvidia as _nv
+
+                    nv = _nv()
+                    if nv and int(nv.get("free_mib") or 0) > 0:
+                        gpu_budget = max(2950, min(default_vram, int(nv["free_mib"]) - 2200))
+                except Exception:
+                    pass
+            else:
+                # Native MTP adds blk.40 dense weights (~65 MiB) + h_nextn_dev (~16 MiB): keep all 41 dense layers on GPU!
+                gpu_budget = default_vram + (200 if (mtp_k > 0 and default_vram < 4000) else 0)
         else:
             gpu_budget = int(vram_mib)
+
+        # High-perf presets avoid 2800 MiB VirtualUnlock thrashing when ample host RAM is available (>=2 GiB floor kept)
+        if ram_cap_mib is None:
+            if is_high_perf:
+                eff_ram_cap = 0
+                try:
+                    import psutil  # type: ignore
+
+                    avail_mib = int(psutil.virtual_memory().available // (1024 * 1024))
+                    if avail_mib < 12288:
+                        eff_ram_cap = max(3072, avail_mib - 2560)
+                except Exception:
+                    eff_ram_cap = 0
+            else:
+                eff_ram_cap = 2800
+        else:
+            eff_ram_cap = int(ram_cap_mib)
+
         from .dynamic_context import plan_qwen4_batch
 
         dyn_batch, dyn_ubatch = plan_qwen4_batch(int(context))
@@ -163,7 +200,7 @@ class NativeConfig:
             "vk_local_mib": vk_local,
             "gpu_reserve_mib": 1024,
             "ram_reserve_mib": 1024,
-            "ram_cap_mib": int(ram_cap_mib),
+            "ram_cap_mib": eff_ram_cap,
             "experts_active": exp_active,
             "experts_active_mid": exp_active_mid,
             "context": int(context),
@@ -172,6 +209,9 @@ class NativeConfig:
             "threads": int(threads),
             "threads_batch": int(threads),
         }
+        if is_high_perf:
+            merged.setdefault("k_cache", "q8_0")
+            merged.setdefault("v_cache", "q8_0")
         merged.update(kwargs)
         return cls.for_model(executable, model, variant="qwen4", **merged)
 

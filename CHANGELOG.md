@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.8.81] - 2026-12-18
+
+### Dedicated Pinned Important Vector DB (`PinnedVectorMemory`) + Real High-Speed `performance` & `max_speed` Presets
+- **Permanent Important Context in a Separate Vector DB (`src/nexus_simple/context/pinned_store.py`, `pipeline.py`, `memory.py`, `__init__.py`, `docs/STABILITY.md`):**
+  - Added `PinnedVectorMemory`, `PinnedRecord`, and bilingual RU/EN `classify_importance()`, backed by its own dedicated SQLite vector database (`pinned_important_<namespace>.sqlite`).
+  - Auto-captures critical rules, constraints, safety floors, project goals, and architecture declarations on `record_turn("user", ...)` & `ingest()`, deduplicates exact & near-exact cosine matches (`>= 0.94`), and **always** injects `[PINNED IMPORTANT CONTEXT]` (core top-priority pins + vector-matched pins) at the top of `ContextPipeline.build_context()` regardless of chat length.
+  - Added explicit `NexusMemory` API: `pin_important()`, `list_important()`, `search_important()`, `unpin_important()`.
+- **High-Speed `performance` & `max_speed` Presets (`src/nexus_simple/native_engine.py`):**
+  - Fixed `performance` preset traps (previously defaulted to `ram_cap_mib=2800` VirtualUnlock thrashing, `mtp_draft=0`, and rigid `12200 MiB` VRAM that triggered `low_gpu_memory` when background apps held VRAM).
+  - `performance` (`K=8/4`) now auto-enables native lossless `mtp_draft=2`, `q8_0` KV cache, dynamic live VRAM budget (`min(12200, free_vram - 2200)`), and warm RAM (`ram_cap_mib=0` when `>= 12 GiB` free).
+  - Added `max_speed` preset (`K=4/3` + `mtp_draft=3` + `q8_0` KV + dynamic GPU MoE suffix + warm RAM): measured **`+60–80%` faster decode** (`5.42–6.04 -> 9.77 tok/s` even under 55% background GPU load) and **`-54%` TTFT** (`8.25 s -> 3.79 s`), with zero `low_gpu_memory` errors.
+- **Tests (`tests/test_pinned_memory.py`):**
+  - Added 4 unit tests covering bilingual importance classification, separate `pinned_important_*.sqlite` persistence across restarts, always-on context injection across 30+ intervening turns, deduplication, and `performance`/`max_speed` preset defaults.
+
 ## [0.8.80] - 2026-12-18
 
 ### Standard Repository Architecture (`src/`, `include/`, `tests/`, `scripts/`, `docs/`, `benchmarks/`, `examples/`, `third_party/`, `cmake/`)

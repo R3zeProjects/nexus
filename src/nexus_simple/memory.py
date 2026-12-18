@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator, Sequence
 from .components import ComponentFactories
 from .context.chunking import chunk_text as chunk_text
 from .context.intent_buffer import IntentBuffer
+from .context.pinned_store import PinnedVectorMemory
 from .context.pipeline import ContextPipeline
 from .context.tiered_store import HotColdContextManager
 from .context.working_memory import WorkingMemory
@@ -116,12 +117,14 @@ class NexusMemory:
             intent_db_path = str(sdir / f"intents_{namespace}.db")
             working_db_path = str(sdir / f"working_{namespace}.db")
             tiered_db_path = str(sdir / f"tiered_{namespace}.db")
+            pinned_db_path = str(sdir / f"pinned_important_{namespace}.sqlite")
         else:
             fact_db_path = fact_db_path or ":memory:"
             vector_db_path = vector_db_path or ":memory:"
             intent_db_path = ":memory:"
             working_db_path = ":memory:"
             tiered_db_path = ":memory:"
+            pinned_db_path = ":memory:"
 
         cfg = SVYAZControllerConfig(
             fact_db_path=fact_db_path,
@@ -176,6 +179,12 @@ class NexusMemory:
             rollback.callback(self.working.close)
             self.tiered = HotColdContextManager(tiered_db_path, namespace=namespace, hot_limit=hot_memory_limit)
             rollback.callback(self.tiered.close)
+            self.pinned = PinnedVectorMemory(
+                pinned_db_path,
+                namespace=namespace,
+                embed_dim=min(256, max(64, int(embed_dim))),
+            )
+            rollback.callback(self.pinned.close)
             self.llm = self.components.text_client(llm_config)
             close = getattr(self.llm, "close", None)
             if close is not None:
@@ -189,6 +198,7 @@ class NexusMemory:
                 self.intents,
                 max_context_chars=max_context_chars,
                 tiered=self.tiered,
+                pinned=self.pinned,
             )
             self.qa = QARunner(self, cache_size=answer_cache_size)
             self.agent = AgentRunner(self)
@@ -292,6 +302,8 @@ class NexusMemory:
                 self.tiered.record_cold(text, source="ingest", rev=self.ctrl.turn_count)
             if trusted and len(part) <= 400:
                 self.working.touch_entities(part)
+            if trusted and text and text.strip():
+                self.pinned.maybe_capture(part, source="ingest")
             self._bump_mutation()
             return status
         statuses = self._ingest_many_impl(parts, trusted=trusted, record_cold=False)
@@ -342,6 +354,62 @@ class NexusMemory:
             self.tiered.record_cold(text, source=f"intent:{out}", doc_id="intents", rev=self.ctrl.turn_count)
             self._bump_mutation()
             return out
+
+    def pin_important(
+        self,
+        text: str,
+        *,
+        category: str = "rule",
+        priority: float = 3.0,
+        source: str = "user",
+    ) -> dict | None:
+        """Store a permanent important fact/rule into the dedicated Important Vector DB (always injected)."""
+        with self._lock:
+            rec = self.pinned.pin(text, category=category, priority=priority, source=source)
+            if rec is None:
+                return None
+            self._bump_mutation()
+            return {
+                "id": rec.record_id,
+                "category": rec.category,
+                "priority": rec.priority,
+                "source": rec.source,
+                "text": rec.text,
+            }
+
+    def list_important(self, limit: int = 32) -> list[dict]:
+        """List permanent important context records from the dedicated Important Vector DB."""
+        return [
+            {
+                "id": r.record_id,
+                "category": r.category,
+                "priority": r.priority,
+                "source": r.source,
+                "text": r.text,
+            }
+            for r in self.pinned.list_records(limit=limit)
+        ]
+
+    def search_important(self, query: str, *, top_k: int = 5) -> list[dict]:
+        """Vector search inside the dedicated Important Vector DB."""
+        return [
+            {
+                "id": r.record_id,
+                "score": score,
+                "category": r.category,
+                "priority": r.priority,
+                "text": r.text,
+            }
+            for score, r in self.pinned.search(query, top_k=top_k)
+        ]
+
+    def unpin_important(self, *, record_id: int | None = None, query: str | None = None) -> int:
+        """Remove a permanent important record by ID or substring."""
+        with self._lock:
+            removed = self.pinned.unpin(record_id=record_id, query=query)
+            if removed:
+                self._bump_mutation()
+            return removed
 
     def promote_hot(self, text: str, *, source: str = "pinned_hot", priority: float = 3.0) -> int:
         """Explicitly place or promote a compact verified nugget into the Hot Context tier."""
@@ -873,6 +941,7 @@ class NexusMemory:
             self.intents.clear()
             self.working.clear()
             self.tiered.clear()
+            self.pinned.clear()
             self.ctrl.reset()
             self._restore_records()
             self.qa.invalidate_cache()
@@ -895,6 +964,7 @@ class NexusMemory:
             "user_intents": len(self.intents.list(limit=1000)),
             "active_topic": self.working.active_topic(),
             "tiered_context": self.tiered.stats(),
+            "pinned_important": self.pinned.stats(),
             "extensions": list(self._extensions),
             "bpcn": self.bpcn_status(),
         }
@@ -955,6 +1025,7 @@ class NexusMemory:
                 if detach_fn is not None:
                     stack.callback(detach_fn)
             self._extensions.clear()
+            stack.callback(self.pinned.close)
             stack.callback(self.tiered.close)
             stack.callback(self.working.close)
             stack.callback(self.intents.close)

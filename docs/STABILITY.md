@@ -36,7 +36,7 @@
 | `NexusExtension`, `VectorRecord`, `RetrievalBudget`, `Chunker`, `FusionPolicy`, `ContextBudgetPolicy`, `LongQueryBackend` | Beta | контракты расширений и политик |
 | `VectorMemoryIndex`, `VectorDBConfig`, `EmbedderConfig`, `VectorHit`, `create_embedder` | Beta | векторный индекс и эмбеддеры |
 | `ContextPipeline`, `HotColdContextManager`, `HotEntry`, `ColdRecord` | Beta | конвейер контекста и hot/cold менеджер |
-| `CoverageReport`, `QARunner`, `IntentBuffer`, `IntentEntry`, `WorkingMemory`, `DialogueTurn` | Beta | метрики покрытия, буфер намерений и рабочая память |
+| `CoverageReport`, `QARunner`, `IntentBuffer`, `IntentEntry`, `PinnedRecord`, `PinnedVectorMemory`, `classify_importance`, `WorkingMemory`, `DialogueTurn` | Beta | метрики покрытия, буфер намерений, отдельная векторная БД важного постоянного контекста и рабочая память |
 | `PlanStep`, `TaskPlan`, `ToolRegistry`, `ToolSpec`, `default_memory_tools` | Beta | планирование и реестр инструментов |
 | `LocalLLMClient`, `LocalLLMConfig`, `LocalLLMReply`, `LOCAL_LLM_PRESETS` | Beta | OpenAI-совместимый клиент локальных LLM |
 | `REASONING_MODES`, `ReasoningProfile`, `ThinkingEvent`, `ConsoleThinkingObserver`, `resolve_reasoning_mode` | Beta | управление режимами рассуждений |

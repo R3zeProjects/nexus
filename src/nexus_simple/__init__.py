@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from .context.intent_buffer import IntentBuffer, IntentEntry
     from .context.pipeline import ContextPipeline
     from .context.tiered_store import ColdRecord, CoverageReport, HotColdContextManager, HotEntry
+    from .context.pinned_store import PinnedRecord, PinnedVectorMemory, classify_importance
     from .context.working_memory import WorkingMemory, DialogueTurn
     from .engine import NexusEngine
     from .engine_rewriting import (
@@ -117,7 +118,7 @@ if TYPE_CHECKING:
         LongQueryBackend,
     )
 
-__version__ = "0.8.80"
+__version__ = "0.8.81"
 
 __all__ = [
     "EngineError",
@@ -161,6 +162,9 @@ __all__ = [
     "QARunner",
     "IntentBuffer",
     "IntentEntry",
+    "PinnedRecord",
+    "PinnedVectorMemory",
+    "classify_importance",
     "WorkingMemory",
     "DialogueTurn",
     "NexusEngine",
@@ -297,6 +301,7 @@ _EXPORTS = {
         "context.intent_buffer": ("IntentBuffer", "IntentEntry"),
         "context.pipeline": ("ContextPipeline",),
         "context.tiered_store": ("ColdRecord", "CoverageReport", "HotColdContextManager", "HotEntry"),
+        "context.pinned_store": ("PinnedRecord", "PinnedVectorMemory", "classify_importance"),
         "context.working_memory": ("WorkingMemory", "DialogueTurn"),
         "engine": ("NexusEngine",),
         "engine_rewriting": (
