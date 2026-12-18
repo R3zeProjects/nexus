@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.76] - 2026-12-18
+
+### Hybrid Local + Global Cloud Department Employees & Hard 2 GiB RAM / 1 GiB VRAM Safety Floor
+- **Per-Node Local / Cloud Model Selection (`nexus_simple/runtimes/department.py`, `nexus_simple/runtimes/__init__.py`):**
+  - Extended `DepartmentNode` with `model_scope` (`"local"` | `"cloud"`), `cloud_provider`, `cloud_base_url`, `cloud_model_id`, and `cloud_api_key`, plus `CLOUD_PROVIDER_PRESETS` (`openai`, `deepseek`, `openrouter`, `groq`, `gemini`, `custom`) and built-in `hybrid-cloud-local` template.
+  - Upgraded `DepartmentRunner` so cloud/global employees run truly in parallel alongside local workers without consuming local RAM/VRAM slots while sharing the exact same `SharedDepartmentMemory`.
+- **Hard 2 GiB RAM / 1 GiB VRAM Protection (`MIN_SAFE_RAM_RESERVE_MIB = 2048`, `MIN_SAFE_VRAM_RESERVE_MIB = 1024`):**
+  - Enforced non-reducible `>= 2 GiB RAM` and `>= 1 GiB VRAM` reserves in `estimate_safe_instances()`, added live `check_runtime_headroom()`, and wired `can_spawn_fn` into `ModelInstancePool` so spawning extra local models evicts idle workers or waits instead of breaching the safety floor.
+- **Tests (`tests/test_department_graph.py`):**
+  - Expanded to 10 tests verifying the 2 GiB RAM / 1 GiB VRAM hard floor, live headroom guard, idle eviction, and concurrent hybrid local + cloud execution on shared memory.
+
 ## [0.8.75] - 2026-12-18
 
 ### Multi-Instance Department Mode (DAG Orchestrator, Shared Memory & Resource-Gated Pool)
