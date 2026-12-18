@@ -60,6 +60,27 @@ __all__ = [
     "evaluate_quantization_metrics",
     "plan_layerwise_turboquant",
     "get_torch_turboquant",
+    "GGML_BLOCK_SPECS",
+    "ErpackValidationError",
+    "CODEC_RAW",
+    "CODEC_FIELD_DICT",
+    "CODEC_RAW_ZLIB",
+    "CODEC_FIELD_ZLIB",
+    "ErpackWriter",
+    "ErpackReader",
+    "parse_gguf_full_spans",
+    "ExpertTraceMetrics",
+    "audit_f01_rms",
+    "audit_f02_shared_scales",
+    "audit_f03_affine_correction",
+    "StateContractError",
+    "TriGateParameters",
+    "StateCheckpoint",
+    "save_state_checkpoint",
+    "load_state_checkpoint",
+    "state_step",
+    "state_rollout",
+    "get_torch_state_cells",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -121,8 +142,47 @@ _TURBOQUANT_EXPORTS = frozenset({
     "get_torch_turboquant",
 })
 
+_ERPACK_EXPORTS = frozenset({
+    "GGML_BLOCK_SPECS",
+    "ErpackValidationError",
+    "CODEC_RAW",
+    "CODEC_FIELD_DICT",
+    "CODEC_RAW_ZLIB",
+    "CODEC_FIELD_ZLIB",
+    "ErpackWriter",
+    "ErpackReader",
+    "parse_gguf_full_spans",
+    "ExpertTraceMetrics",
+})
+
+_FORMULA_AUDIT_EXPORTS = frozenset({
+    "audit_f01_rms",
+    "audit_f02_shared_scales",
+    "audit_f03_affine_correction",
+})
+
+_TRIGATE_EXPORTS = frozenset({
+    "StateContractError",
+    "TriGateParameters",
+    "StateCheckpoint",
+    "save_state_checkpoint",
+    "load_state_checkpoint",
+    "state_step",
+    "state_rollout",
+    "get_torch_state_cells",
+})
+
 
 def __getattr__(name: str):
+    if name in _ERPACK_EXPORTS:
+        from . import erpack
+        return getattr(erpack, name)
+    if name in _FORMULA_AUDIT_EXPORTS:
+        from . import formula_audit
+        return getattr(formula_audit, name)
+    if name in _TRIGATE_EXPORTS:
+        from . import trigate_state
+        return getattr(trigate_state, name)
     if name in _TURBOQUANT_EXPORTS:
         from . import turboquant
         return getattr(turboquant, name)

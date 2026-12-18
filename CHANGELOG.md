@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.83] - 2026-12-18
+
+### Spec 0.1 First Engineering Slice: ERPACK v0 (`P0/P1`), Isolated Formula Audit (`F01–F03`), and TriGate v0 State Cell (`S1/S2`)
+- **PACK / ERPACK v0 Exact Lossless GGML Sidecar (`src/nexus_simple/runtimes/erpack.py`):**
+  - Verified exact GGML struct layouts (`Q5_1`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`) against pinned `third_party/nexus_llama/ggml/src/ggml-common.h` with reversible SoA field splitting (`split_ggml_fields` / `merge_ggml_fields`) and gapless GGUF span parser (`parse_gguf_full_spans`, preserving header & alignment padding).
+  - Implemented exact deterministic bit-word dictionary formula (`evaluate_bit_dict_decision`, `encode_field_exact` / `decode_field_exact`, never using float equality; preserves `-0.0` and NaN payloads) evaluated independently from entropy coders, with strict RAW fallback when container size does not shrink.
+  - Added `ErpackWriter` / `ErpackReader` with pre-decode header/index SHA-256, bounds/overflow/overlap/bomb checks, `read_verified()` (refuses to return or cache corrupt blocks), full byte-exact `export_verified()` SHA-256 check, and separated ACMF trace metrics (`ExpertTraceMetrics`).
+  - Measured on real **40.88 GB `Qwen4-35B-A3B-Q5_K_M.gguf`**: pure lossless `FIELD_DICT` saves **`+6.652%`** on the 14.31 GiB `Q5_1` tensor (beating `RAW_ZLIB` `+1.365%` and `FIELD_ZLIB` `+5.979%`); on `Q5_K` (`18.37 GiB`) and `Q6_K` (`4.81 GiB`), `FIELD_DICT` saves `+0.537%`/`+0.289%` and `FIELD_ZLIB` saves `+1.057%`/`+2.257%` with 100% SHA-256 verified round-trip.
+- **Isolated Formula & Scale Audit (`src/nexus_simple/runtimes/formula_audit.py`):**
+  - Added `audit_f01_rms` (control `x/r` vs reciprocal `x*(1/r)` across zeros, subnormals, extreme scales, NaN/Inf, near-tie top-k flips, ULP diff, and separate timing; confirms `strict_eligible=False` with 29.37% 1-ULP bit diffs), `audit_f02_shared_scales` (honest cost accounting including bitmask + RAW outlier scales: recovers `+10.78 dB` SNR over pure median while retaining `+6.615%` net savings), and `audit_f03_affine_correction` (held-out calibration).
+- **Candidate State Cell `TriGate v0` & S1/S2 Controls (`src/nexus_simple/runtimes/trigate_state.py`):**
+  - Implemented exact atomic `state_step(x, previous, parameters, scratch, next_state, active_mask=...)`, versioned cell-bound `StateCheckpoint` (refusing cross-cell GRU/TriGate loads), bit-exact `-0.0` preservation on `g==0` / inactive mask, NaN/Inf & aliasing rejection, zero-drift checkpoint resume across `1..1024` steps, and PyTorch controls (`TriGateCellTorch`, `DiagSigmoidCellTorch`, `DiagHardGateCellTorch`, `GRUControlTorch`).
+- **Tests (`tests/test_compression_state_spec.py`):**
+  - Added 16 comprehensive tests covering gates `P0`, `P1`, `F1`, `S1`, and `S2`.
+
 ## [0.8.82] - 2026-12-18
 
 ### Layer-Wise Bit Quantization + TurboQuant Engine (`nexus_simple.runtimes.turboquant`)
