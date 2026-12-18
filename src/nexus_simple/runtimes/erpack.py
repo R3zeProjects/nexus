@@ -153,7 +153,7 @@ GGML_BLOCK_SPECS: dict[int, GGMLBlockSpec] = {
 }
 
 # Sanity-check our GGML table definitions at import time
-for _gt, _spec in GGML_BLOCK_SPECS.items():
+for _spec in GGML_BLOCK_SPECS.values():
     assert sum(f.size for f in _spec.fields) == _spec.block_bytes, f"Bad GGML spec for {_spec.name}"
 
 
@@ -974,10 +974,12 @@ class ErpackReader:
 
     def export_verified(self, dst_path: str | Path | None = None) -> bytes:
         """Verify gapless full-file coverage and whole-file SHA-256, optionally writing reconstructed file."""
+        from contextlib import nullcontext
+
         hasher = hashlib.sha256()
         cursor = 0
-        out_fp = open(dst_path, "wb") if dst_path is not None else None
-        try:
+        ctx = open(dst_path, "wb") if dst_path is not None else nullcontext(None)
+        with ctx as out_fp:
             for i, e in enumerate(self.entries):
                 if e.src_offset != cursor:
                     raise ErpackValidationError(f"Gap before block {i}: offset {e.src_offset} != {cursor}")
@@ -986,9 +988,6 @@ class ErpackReader:
                 if out_fp is not None:
                     out_fp.write(data)
                 cursor += len(data)
-        finally:
-            if out_fp is not None:
-                out_fp.close()
 
         if cursor != self.header.src_size:
             raise ErpackValidationError(f"Incomplete export: {cursor} != src_size {self.header.src_size}")

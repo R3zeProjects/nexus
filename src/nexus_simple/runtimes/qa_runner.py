@@ -173,6 +173,7 @@ class QARunner:
         ctx: Any,
         mode: str,
         retrieve_ms: float,
+        budget_meta: dict[str, Any],
         t0: float,
         on_event: Callable[[ThinkingEvent], None] | None,
         metric_label: str,
@@ -192,6 +193,7 @@ class QARunner:
             "tok_per_sec": 0.0,
             "cache_hit": False,
             "llm_calls": 0,
+            **budget_meta,
         }
         _emit_event(on_event, "done", "metrics", metric_label, t0, mode, {"result": res})
         return res
@@ -202,6 +204,7 @@ class QARunner:
         ctx: Any,
         mode: str,
         retrieve_ms: float,
+        budget_meta: dict[str, Any],
         *,
         allow_fast_nl: bool,
         intents_n: int,
@@ -220,7 +223,7 @@ class QARunner:
         if not is_exact:
             return None
         if allow_fast_nl and not intents_n:
-            return self._make_fast_reply(ctx, mode, retrieve_ms, t0, on_event, "exact_fact_fast_path=0ms")
+            return self._make_fast_reply(ctx, mode, retrieve_ms, budget_meta, t0, on_event, "exact_fact_fast_path=0ms")
         if self.memory.literal_fact_reply and re.fullmatch(
             LEXICAL_RULES["retrieval"]["exact_lookup"], question.strip(), re.I
         ):
@@ -228,7 +231,7 @@ class QARunner:
 
             proposal = canonical(question)
             if proposal is not None and proposal.intent == "read" and proposal.route == "canonical":
-                return self._make_fast_reply(ctx, mode, retrieve_ms, t0, on_event, "literal_fast_path=0ms")
+                return self._make_fast_reply(ctx, mode, retrieve_ms, budget_meta, t0, on_event, "literal_fast_path=0ms")
         return None
 
     @staticmethod
@@ -245,20 +248,21 @@ class QARunner:
         on_think: Callable[[str], None] | None,
         on_token: Callable[[str], None] | None,
     ) -> dict[str, Any]:
-        call_kw: dict[str, Any] = {}
+        call_kw: dict[str, Any] = {
+            key: val
+            for key, val in (
+                ("stream", stream),
+                ("response_format", rf),
+                ("temperature", temperature),
+                ("max_tokens", max_tokens),
+                ("on_event", on_event),
+                ("on_think", on_think),
+                ("on_token", on_token),
+            )
+            if val is not None
+        }
         if reasoning_mode is not None or getattr(cfg, "reasoning_mode", None) is not None:
             call_kw["reasoning_mode"] = mode
-        for key, val in (
-            ("stream", stream),
-            ("response_format", rf),
-            ("temperature", temperature),
-            ("max_tokens", max_tokens),
-            ("on_event", on_event),
-            ("on_think", on_think),
-            ("on_token", on_token),
-        ):
-            if val is not None:
-                call_kw[key] = val
         return call_kw
 
     def _maybe_cold_fallback(
@@ -370,8 +374,14 @@ class QARunner:
         allow_fast_nl = getattr(mem, "fast_exact_reply", False) if fast_exact_reply is None else fast_exact_reply
 
         eff_temp = cfg.temperature if temperature is None else temperature
+        separate_budget = (
+            getattr(getattr(mem, "components", None), "retrieval_budget_provider", None) is not None
+        )
+        # The opt-in provider owns its state. We have no trustworthy revision
+        # for it in the answer cache, so do not reuse or store its answers.
         cache_enabled = (
-            (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
+            not separate_budget
+            and (getattr(mem, "enable_answer_cache", True) if use_cache is None else use_cache)
             and self._cache_size > 0
             and eff_temp == 0.0
         )
@@ -399,6 +409,14 @@ class QARunner:
         )
         retrieve_ms = (time.perf_counter() - t0) * 1000.0
         ctx = dyn["context"]
+        budget_meta = {
+            "retrieval_budget": {
+                "top_k": dyn["dynamic_top_k"],
+                "min_score": dyn["dynamic_min_score"],
+                "mem_token_budget": dyn["mem_token_budget"],
+                "gate": dyn["bpcn_gate"],
+            }
+        } if separate_budget else {}
         ctx_meta = dict(getattr(mem.pipeline, "last_context_meta", {}) or {})
         topic = mem.working.active_topic() if hasattr(mem, "working") else ""
         intents_n = len(mem.intents.list(limit=100)) if hasattr(mem, "intents") else 0
@@ -419,11 +437,13 @@ class QARunner:
                 "est_context_tokens": dyn["est_context_tokens"],
                 "active_topic": topic,
                 "intents": intents_n,
+                **budget_meta,
             },
         )
 
+        # Deterministic fast path: either canonical lookup (literal_fact_reply) or opt-in NL exact_fact bypass.
         fast_res = self._try_exact_fast_path(
-            question, ctx, mode, retrieve_ms,
+            question, ctx, mode, retrieve_ms, budget_meta,
             allow_fast_nl=allow_fast_nl, intents_n=intents_n,
             system_prompt=system_prompt, json_mode=json_mode, t0=t0, on_event=on_event,
         )
@@ -482,6 +502,7 @@ class QARunner:
             "tok_per_sec": tps,
             "cache_hit": False,
             "llm_calls": llm_calls,
+            **budget_meta,
         }
         if ckey is not None and reply.text:
             self._store_cache(ckey, result)
