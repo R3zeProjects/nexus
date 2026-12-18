@@ -45,7 +45,7 @@ cmake-build-*/
 *.gguf
 *.onnx
 *.bin
-!nexus_simple/bpcn/weights/svyaz_11_rnc.zip
+!src/nexus_simple/bpcn/weights/svyaz_11_rnc.zip
 
 # Local verification artifacts
 /artifacts/

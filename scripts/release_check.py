@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = ROOT / "pyproject.toml"
-INIT_PATH = ROOT / "nexus_simple" / "__init__.py"
+INIT_PATH = ROOT / "src" / "nexus_simple" / "__init__.py"
 CHANGELOG = ROOT / "CHANGELOG.md"
 SECURITY = ROOT / "SECURITY.md"
 STABILITY = ROOT / "docs" / "STABILITY.md"

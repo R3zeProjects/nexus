@@ -4,9 +4,9 @@ on:
   pull_request:
   push:
     branches:
-      - nexus-simple
+      - Titan
+      - hero
       - main
-      - opt/qwen4-compress-speed
     tags:
       - "v*"
   workflow_dispatch:
@@ -85,7 +85,7 @@ jobs:
           pip install mypy
       - name: mypy
         continue-on-error: true
-        run: mypy nexus_simple --ignore-missing-imports
+        run: mypy src/nexus_simple --ignore-missing-imports
 
   tests:
     name: tests-${{ matrix.python }}
@@ -125,8 +125,8 @@ jobs:
           pip install -e ".[image,studio]" pytest
       - name: pytest nexus_image & nexus_studio
         run: |
-          pytest tests_image/ -q
-          pytest tests_studio/ -q -k "not local_models_registry_and_gating and not real_dpt_midas and not voice_script_voiceover and not v040_neural_bridge"
+          pytest tests/image/ -q
+          pytest tests/studio/ -q -k "not local_models_registry_and_gating and not real_dpt_midas and not voice_script_voiceover and not v040_neural_bridge"
 
   stability:
     name: stability

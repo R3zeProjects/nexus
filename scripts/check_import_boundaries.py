@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = ROOT / "nexus_simple"
+PACKAGE = ROOT / "src" / "nexus_simple"
 
 DOMAIN_PACKAGES = ("memory_core", "retrieval", "context")
 ADAPTER_PACKAGES = ("runtimes", "media", "distributed", "bpcn")

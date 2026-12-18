@@ -168,7 +168,7 @@ def main():
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--engine", type=Path)
     args = parser.parse_args()
-    if Path(nexus_simple.__file__).resolve().parent == ROOT / "nexus_simple":
+    if Path(nexus_simple.__file__).resolve().parent == ROOT / "src" / "nexus_simple":
         raise RuntimeError("use a non-editable installation outside the checkout")
     with tempfile.TemporaryDirectory() as work:
         if args.contracts:

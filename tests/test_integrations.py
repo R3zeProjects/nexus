@@ -64,7 +64,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(Path(second["checkpoint"]).is_dir())
 
     def test_compressed_core_matches_budget_gate(self):
-        archive = Path(__file__).parents[1] / "nexus_simple" / "bpcn" / "weights" / "svyaz_11_rnc.zip"
+        archive = Path(__file__).parents[1] / "src" / "nexus_simple" / "bpcn" / "weights" / "svyaz_11_rnc.zip"
         engine = BPCNEngine(seed=11, compressed_path=archive)
         engine.step("Reactor A is online", write=True)
         recommendation = engine.recommend_budget("Reactor A status?")

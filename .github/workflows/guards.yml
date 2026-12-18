@@ -4,7 +4,8 @@ on:
   pull_request:
   push:
     branches:
-      - nexus-simple
+      - Titan
+      - hero
       - main
   workflow_dispatch:
 

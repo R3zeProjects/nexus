@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.21] - 2026-12-18
+
+### Standard Repository Architecture (`src/`, `include/`, `tests/`, `scripts/`, `docs/`, `benchmarks/`, `examples/`, `third_party/`)
+- **PEP 517 `src/` Layout & C/C++ `include/` Layout:**
+  - Moved Python packages (`nexus_simple`, `nexus_image`, `nexus_studio`) into `src/` and configured `pyproject.toml` (`where = ["src"]`, `pythonpath = ["src"]`).
+  - Promoted public C++ ACSOE headers into root `include/acsoe/`.
+- **Unified `tests/`, `scripts/`, `benchmarks/`, `docs/`, `examples/`, `third_party/`:**
+  - Consolidated `tests_image/` -> `tests/image/` and `tests_studio/` -> `tests/studio/`.
+  - Moved loose root scripts into `scripts/install/`, `scripts/diagnostics/`, and `benchmarks/`; moved loose root guides/reports into `docs/guides/` and `docs/reports/`; moved `local_telegram_analog/` -> `examples/local_telegram_analog/` and `nexus_llama/` + `patches/` -> `third_party/`.
+- **Updated Tooling & CI:**
+  - Updated `scripts/check_import_boundaries.py`, `scripts/check_stability_coverage.py`, `scripts/release_check.py`, `scripts/release_smoke.py`, `.github/workflows/{guards,quality}.yml`, `.gitignore`, and test path references.
+
 ## [0.7.20] - 2026-12-18
 
 ### Security Hardening (URL Scheme SSRF Guard & O(1) Contract Scan) + Cold Search LRU & WorkingMemory Cache
