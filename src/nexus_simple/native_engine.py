@@ -148,18 +148,23 @@ class NativeConfig:
             kwargs["mtp_draft"] = 3 if preset == "max_speed" else 2
         mtp_k = int(kwargs.get("mtp_draft", 0) or 0)
 
+        ctx_val = max(256, int(context))
+        ctx_extra_mib = max(0, (ctx_val - 2048 + 2047) // 2048) * 160
+
         if vram_mib is None:
             if is_high_perf and device:
-                # Dynamically fit maximum safe GPU MoE suffix into live free VRAM (strictly preserving >=2.2 GiB headroom)
-                gpu_budget = default_vram
+                # Dynamically fit maximum safe GPU MoE suffix into live free VRAM (strictly preserving >=2.6 GiB + ctx headroom)
+                max_weights = max(2650, default_vram - ctx_extra_mib)
+                gpu_budget = max_weights
                 try:
                     from .native_metrics import nvidia as _nv
 
                     nv = _nv()
                     if nv and int(nv.get("free_mib") or 0) > 0:
-                        gpu_budget = max(2950, min(default_vram, int(nv["free_mib"]) - 2200))
-                except Exception:
-                    pass
+                        safe_reserve = 2600 + ctx_extra_mib
+                        gpu_budget = max(2650, min(max_weights, int(nv["free_mib"]) - safe_reserve))
+                except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+                    gpu_budget = max_weights
             else:
                 # Native MTP adds blk.40 dense weights (~65 MiB) + h_nextn_dev (~16 MiB): keep all 41 dense layers on GPU!
                 gpu_budget = default_vram + (200 if (mtp_k > 0 and default_vram < 4000) else 0)
@@ -176,7 +181,7 @@ class NativeConfig:
                     avail_mib = int(psutil.virtual_memory().available // (1024 * 1024))
                     if avail_mib < 12288:
                         eff_ram_cap = max(3072, avail_mib - 2560)
-                except Exception:
+                except (ImportError, OSError, RuntimeError, ValueError, TypeError):
                     eff_ram_cap = 0
             else:
                 eff_ram_cap = 2800
@@ -185,8 +190,9 @@ class NativeConfig:
 
         from .dynamic_context import plan_qwen4_batch
 
-        dyn_batch, dyn_ubatch = plan_qwen4_batch(int(context))
-        vk_local = max(gpu_budget + 520, 3456) if mtp_k > 0 else (gpu_budget + 320)
+        dyn_batch, dyn_ubatch = plan_qwen4_batch(ctx_val)
+        base_vk_pad = 520 if mtp_k > 0 else 320
+        vk_local = max(gpu_budget + base_vk_pad + ctx_extra_mib, 3456 if mtp_k > 0 else 0)
         merged = {
             "weight_only": "off",
             "repack": False,

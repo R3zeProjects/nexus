@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -37,10 +38,16 @@ def test_qwen4_budget_presets_build_expected_cli(tmp_path: Path) -> None:
     assert turbo.experts_active_mid == 4
     assert turbo.gpu_mib == 2750
 
-    perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance")
+    with patch("nexus_simple.native_metrics.nvidia", return_value=None):
+        perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance")
     assert perf.experts_active == 0
     assert perf.experts_active_mid == 4
     assert perf.gpu_mib == 12200
+
+    with patch("nexus_simple.native_metrics.nvidia", return_value={"free_mib": 14000}):
+        perf_16k = NativeConfig.for_qwen4_budget(exe, model, preset="performance", context=16384)
+    assert perf_16k.gpu_mib < 11000
+    assert (perf_16k.vk_local_mib - perf_16k.gpu_mib) >= 1500
 
 
 def test_qwen4_budget_preset_rejects_unknown(tmp_path: Path) -> None:

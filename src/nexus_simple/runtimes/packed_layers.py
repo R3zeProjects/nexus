@@ -650,14 +650,14 @@ def parse_spec(spec: str | ResourceProfile = "zero", **overrides) -> ResourcePro
                 patch["vae_slicing"] = True
                 if cap <= 4.5:
                     patch["stream_blocks"] = True
-            except ValueError:
-                raise ValueError(f"Invalid VRAM cap token {tok!r} in {spec!r}")
+            except ValueError as exc:
+                raise ValueError(f"Invalid VRAM cap token {tok!r} in {spec!r}") from exc
         elif tok.startswith(("ram", "r")) and tok.endswith("g"):
             num = tok[3:-1] if tok.startswith("ram") else tok[1:-1]
             try:
                 patch["max_ram_gb"] = float(num)
-            except ValueError:
-                raise ValueError(f"Invalid RAM cap token {tok!r} in {spec!r}")
+            except ValueError as exc:
+                raise ValueError(f"Invalid RAM cap token {tok!r} in {spec!r}") from exc
         elif tok.endswith("g"):
             try:
                 cap = float(tok[:-1])

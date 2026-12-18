@@ -248,20 +248,21 @@ class QARunner:
         on_think: Callable[[str], None] | None,
         on_token: Callable[[str], None] | None,
     ) -> dict[str, Any]:
-        call_kw: dict[str, Any] = {}
+        call_kw: dict[str, Any] = {
+            key: val
+            for key, val in (
+                ("stream", stream),
+                ("response_format", rf),
+                ("temperature", temperature),
+                ("max_tokens", max_tokens),
+                ("on_event", on_event),
+                ("on_think", on_think),
+                ("on_token", on_token),
+            )
+            if val is not None
+        }
         if reasoning_mode is not None or getattr(cfg, "reasoning_mode", None) is not None:
             call_kw["reasoning_mode"] = mode
-        for key, val in (
-            ("stream", stream),
-            ("response_format", rf),
-            ("temperature", temperature),
-            ("max_tokens", max_tokens),
-            ("on_event", on_event),
-            ("on_think", on_think),
-            ("on_token", on_token),
-        ):
-            if val is not None:
-                call_kw[key] = val
         return call_kw
 
     def _maybe_cold_fallback(

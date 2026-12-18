@@ -79,8 +79,16 @@ def test_qwen4_preset_mtp_draft_bounds_and_vram_headroom(tmp_path: Path) -> None
     cmd = cfg_mtp.command(cancel)
     assert "--mtp-draft" in cmd and cmd[cmd.index("--mtp-draft") + 1] == "2"
 
-    cfg_perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance", context=2048, mtp_draft=2)
+    from unittest.mock import patch
+
+    with patch("nexus_simple.native_metrics.nvidia", return_value=None):
+        cfg_perf = NativeConfig.for_qwen4_budget(exe, model, preset="performance", context=2048, mtp_draft=2)
     assert cfg_perf.gpu_mib == 12200
+
+    with patch("nexus_simple.native_metrics.nvidia", return_value={"free_mib": 14000}):
+        cfg_perf_16k = NativeConfig.for_qwen4_budget(exe, model, preset="performance", context=16384, mtp_draft=2)
+    assert cfg_perf_16k.gpu_mib < 11000
+    assert (cfg_perf_16k.vk_local_mib - cfg_perf_16k.gpu_mib) >= 1500
 
     with pytest.raises(ValueError):
         NativeConfig.for_qwen4_budget(exe, model, preset="balanced", mtp_draft=9)
