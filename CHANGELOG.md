@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.24] - 2026-12-18
+
+### Spec 0.1 First Engineering Slice: ERPACK v0 (`P0/P1`), Isolated Formula Audit (`F01–F03`), and TriGate v0 State Cell (`S1/S2`)
+- **PACK / ERPACK v0 (`src/nexus_simple/runtimes/erpack.py`):** Exact GGML struct layouts (`Q5_1`, `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`), reversible SoA field splitting, deterministic bit-word dictionary (strict RAW fallback, no float equality), strictly validated `ErpackWriter` / `ErpackReader` (`read_verified`, full SHA-256 `export_verified`), gapless GGUF span parser, and separated ACMF `ExpertTraceMetrics`.
+- **Isolated Formula & Scale Audit (`src/nexus_simple/runtimes/formula_audit.py`):** `audit_f01_rms`, `audit_f02_shared_scales` (true cost accounting including bitmask + RAW outlier scales), and `audit_f03_affine_correction`.
+- **Candidate State Cell `TriGate v0` (`src/nexus_simple/runtimes/trigate_state.py`):** Exact atomic `state_step`, versioned cell-bound `StateCheckpoint`, bit-exact `-0.0` preservation on `g==0`/inactive mask, zero-drift `1..1024`-step resume, and PyTorch controls (`TriGateCellTorch`, `DiagSigmoidCellTorch`, `DiagHardGateCellTorch`, `GRUControlTorch`).
+- **Tests (`tests/test_compression_state_spec.py`):** 16 tests covering gates `P0`, `P1`, `F1`, `S1`, and `S2`.
+
 ## [0.7.23] - 2026-12-18
 
 ### Layer-Wise Bit Quantization + TurboQuant Engine (`nexus_simple.runtimes.turboquant`)
