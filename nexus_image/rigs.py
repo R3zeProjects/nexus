@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from nexus_image.contracts import ExtensionContext
 
@@ -275,7 +275,7 @@ def _build_owl_rig(width: int, height: int, params: dict[str, Any]) -> dict[str,
 class RigLibrary:
     """Curated commercial-safe library of hierarchical 3D parametric rigs."""
 
-    RIG_DESCRIPTIONS: dict[str, str] = {
+    RIG_DESCRIPTIONS: ClassVar[dict[str, str]] = {
         "cat_sitting": "Sitting cat with parent->child head/ears/eyes/nose/whiskers, 3-joint tail, tabby stripes, optional collar",
         "fox_sitting": "Sitting fox with pointy ears, darker socks/ear tips, white belly and bushy white-tipped tail",
         "owl_perched": "Perched woodland owl with barred feather plumage, ear tufts, facial discs, glowing amber eyes & branch",

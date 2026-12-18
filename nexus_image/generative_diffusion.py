@@ -262,13 +262,16 @@ def sample_cascaded_diffusion(
 
     global_step = 0
     for scale_idx, (sw, sh, n_sub, t_hi, t_lo) in enumerate(scales):
+        c_rgb = _bilinear_resize_np(cond_rgb_full, sw, sh)
         if x_cur.shape[1] != sw or x_cur.shape[0] != sh:
             x_cur = _bilinear_resize_np(x_cur, sw, sh)
             ab_hi = _cosine_alpha_bar(t_hi)
             eps_up = rng.normal(0.0, 0.055 * t_hi, size=(sh, sw, 3)).astype(_np.float32)
-            x_cur = _np.clip(math.sqrt(ab_hi) * x_cur + math.sqrt(max(0.0, 1.0 - ab_hi)) * (c_rgb_prev := _bilinear_resize_np(cond_rgb_full, sw, sh) * 0.92 + 0.04 + eps_up), 0.0, 1.0)
-
-        c_rgb = _bilinear_resize_np(cond_rgb_full, sw, sh)
+            x_cur = _np.clip(
+                math.sqrt(ab_hi) * x_cur + math.sqrt(max(0.0, 1.0 - ab_hi)) * (c_rgb * 0.92 + 0.04 + eps_up),
+                0.0,
+                1.0,
+            )
         c_edge = _bilinear_resize_np(contour_mask, sw, sh) if contour_mask is not None else None
         c_depth = _bilinear_resize_np(depth_map, sw, sh) if depth_map is not None else None
         c_norm = _bilinear_resize_np(normals, sw, sh) if normals is not None else None

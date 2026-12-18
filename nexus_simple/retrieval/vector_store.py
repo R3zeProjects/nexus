@@ -183,8 +183,11 @@ class VectorMemoryIndex:
         if batch_size < 1:
             raise ValueError("batch_size must be >= 1")
         expected_dim = self._vector_dim()
-        prepared_vecs = []
-        kind = "f" if _np is not None else "d"
+        prepared_vecs: list[array] = []
+        np_rows = []
+        use_np = _np is not None
+        normalize = self.db_cfg.normalize_vectors
+        kind = "f" if use_np else "d"
         for i in range(0, len(items), batch_size):
             chunk = items[i : i + batch_size]
             batch_texts = [t[:2000] for _, _, t in chunk]
@@ -193,37 +196,50 @@ class VectorMemoryIndex:
                 got = 0 if batch is None else len(batch)
                 raise ValueError(f"Embedder batch count mismatch: expected {len(chunk)}, got {got}")
             for raw_vec in batch:
-                vals = [float(x) for x in raw_vec]
-                if not vals:
-                    raise ValueError("Embedder returned an empty vector")
-                if not all(math.isfinite(x) for x in vals):
-                    raise ValueError("Embedder returned non-finite vector values")
-                dim = len(vals)
-                if expected_dim is None:
-                    expected_dim = dim
-                elif dim != expected_dim:
-                    raise ValueError(f"Embedding dimension mismatch: expected {expected_dim}, got {dim}")
-                if self.db_cfg.normalize_vectors:
-                    vals = _l2_normalize_vec(vals)
-                if _np is not None:
-                    # Quantize once to FP32 so memory, sqlite BLOB, FAISS, and compact() share exact values.
-                    vec_arr = array("f", _np.asarray(vals, dtype=_np.float32).tolist())
+                if use_np:
+                    arr64 = _np.asarray(raw_vec, dtype=_np.float64)
+                    if arr64.ndim != 1 or arr64.size == 0:
+                        raise ValueError("Embedder returned an empty vector")
+                    if not bool(_np.isfinite(arr64).all()):
+                        raise ValueError("Embedder returned non-finite vector values")
+                    dim = int(arr64.size)
+                    if expected_dim is None:
+                        expected_dim = dim
+                    elif dim != expected_dim:
+                        raise ValueError(f"Embedding dimension mismatch: expected {expected_dim}, got {dim}")
+                    if normalize:
+                        norm = float(_np.linalg.norm(arr64))
+                        if norm > 1e-12:
+                            arr64 = arr64 * (1.0 / norm)
+                    arr32 = _np.ascontiguousarray(arr64, dtype=_np.float32)
+                    vec_arr = array("f")
+                    vec_arr.frombytes(arr32.tobytes())
+                    prepared_vecs.append(vec_arr)
+                    np_rows.append(arr32)
                 else:
-                    vec_arr = array(kind, vals)
-                prepared_vecs.append(vec_arr)
+                    vals = [float(x) for x in raw_vec]
+                    if not vals:
+                        raise ValueError("Embedder returned an empty vector")
+                    if not all(math.isfinite(x) for x in vals):
+                        raise ValueError("Embedder returned non-finite vector values")
+                    dim = len(vals)
+                    if expected_dim is None:
+                        expected_dim = dim
+                    elif dim != expected_dim:
+                        raise ValueError(f"Embedding dimension mismatch: expected {expected_dim}, got {dim}")
+                    if normalize:
+                        vals = _l2_normalize_vec(vals)
+                    prepared_vecs.append(array(kind, vals))
 
         sql_rows = []
         new_items: list[tuple[int, str, str, array]] = []
-        new_vecs_for_mat: list[list[float]] = []
         for (tid, src, txt), vec_arr in zip(items, prepared_vecs):
             new_items.append((tid, src, txt, vec_arr))
-            as_list = list(vec_arr)
-            new_vecs_for_mat.append(as_list)
             if self.conn is not None:
                 blob = vec_arr.tobytes() if vec_arr.typecode == "f" else array("f", vec_arr).tobytes()
                 sql_rows.append((tid, src, txt, _encode_sqlite_blob(blob, self.db_cfg.sqlite_compression)))
 
-        mat_chunk = _np.asarray(new_vecs_for_mat, dtype=_np.float32) if (_np is not None and new_vecs_for_mat) else None
+        mat_chunk = _np.vstack(np_rows) if (use_np and np_rows) else None
         return {"items": new_items, "sql_rows": sql_rows, "mat_chunk": mat_chunk}
 
     def _commit_prepared(self, prepared) -> None:

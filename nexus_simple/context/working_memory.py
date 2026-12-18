@@ -40,6 +40,7 @@ _GENERIC_SINGLE_STARTS = frozenset({
     "Still", "Even", "Often", "Today", "Tomorrow", "Yesterday", "Alright", "Instead",
 })
 _SENTENCE_BREAK_RE = re.compile(r"[.!?\n\r]+\s*$")
+_STOP_ENTITIES_FOLDED = frozenset(s.casefold() for s in _STOP_ENTITIES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +54,7 @@ class DialogueTurn:
 
 def _is_meaningful_entity(cand: str, prefix: str) -> bool:
     """Return True if candidate looks like a genuine entity or identifier rather than sentence chrome."""
-    if len(cand) < 2 or cand in _STOP_ENTITIES or cand.casefold() in {s.casefold() for s in _STOP_ENTITIES}:
+    if len(cand) < 2 or cand in _STOP_ENTITIES or cand.casefold() in _STOP_ENTITIES_FOLDED:
         return False
     if " " not in cand:
         if any(c.isdigit() or c in "-_" for c in cand):

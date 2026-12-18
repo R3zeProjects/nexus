@@ -11,8 +11,6 @@ from nexus_simple.media.runner import _recover_truncated_blueprint, _sanitize_js
 from nexus_simple.runtimes.agent_modes import ToolSpec
 
 from .ai_composer import (
-    AI_COMPOSER_SYS_PROMPT,
-    PREFAB_EXPANDERS,
     detect_environment_from_prompt,
     detect_prefabs_from_prompt,
     expand_ai_scene_spec,
@@ -21,7 +19,6 @@ from .continuity import (
     SceneAnchor,
     edit_image_region,
     extend_canvas_seamless,
-    generate_micro_delta_series,
     generate_variant_frame,
     load_anchor_from_memory,
     refine_external_image,

@@ -17,7 +17,6 @@ from nexus_simple.media.math_core import TensorCanvas, encode_png, parse_color
 
 from .contracts import CriticReport, LayerRole, MaterialSpec, SceneBuffers
 from .critic import ContourCritic
-from .generative_diffusion import sample_cascaded_diffusion
 from .lighting import apply_pbr_and_soft_shadows, apply_water_reflections_np, compute_shadow_value_map, diffuse_edge_locked_np
 from .materials import apply_procedural_materials_np
 from .micro_experts import MicroExpertRegistry

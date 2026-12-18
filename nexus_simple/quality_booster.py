@@ -195,7 +195,7 @@ def check_constraints(output: str, constraints: list[DetectedConstraint]) -> lis
             try:
                 raw = _strip_json_fences(t)
                 # Ensure no stray prose outside fenced JSON if not fenced
-                if not (t.startswith("{") or t.startswith("[") or t.startswith("```")):
+                if not t.startswith(("{", "[", "```")):
                     raise ValueError("stray prose before JSON")
                 if t.startswith("```") and not t.rstrip().endswith("```"):
                     raise ValueError("stray prose after JSON fence")

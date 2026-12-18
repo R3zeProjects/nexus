@@ -40,7 +40,6 @@ from .heavy_bridge import (
     NexusPromptEmbedCache,
     load_packed_module_slab,
     quantize_module_to_device,
-    recommended_quant_bits,
     resolve_resource_profile,
     save_packed_module_slab,
 )
@@ -213,6 +212,97 @@ def _round_dim16(v: int) -> int:
     return max(256, int(round(v / 16.0)) * 16)
 
 
+def _clear_fp8_cache_safe() -> None:
+    try:
+        from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
+
+        clear_fp8_activation_cache()
+    except Exception:
+        pass
+
+
+def _restore_layer_tensors(snap: list[tuple[Any, bool, str, Any]], packed_mods: list[Any]) -> None:
+    for m, is_param, name, orig_t in snap:
+        if is_param:
+            m._parameters[name] = orig_t
+        else:
+            m._buffers[name] = orig_t
+    for pm in packed_mods:
+        if hasattr(pm, "clear_runtime_cache"):
+            pm.clear_runtime_cache()
+        else:
+            pm._cached_dt = pm._cached_scale = pm._cached_scale_factor = pm._cached_bias = None
+            pm._cached_fp8_sb = pm._cached_fp8_inv = pm._cached_w_fp8_t = None
+            pm._fast_path = -1
+
+
+def _capture_dit_streaming_plan(
+    orig_layers: Any,
+    *,
+    max_vram_gb: float | None,
+    vae_offload: bool,
+    headroom_override_gb: float | None,
+) -> tuple[list[list[tuple[Any, bool, str, Any]]], list[list[Any]], set[int]]:
+    """Capture CPU pinned snapshots of DiT blocks and promote prefix blocks to GPU within live VRAM budget."""
+    import torch.nn as _nn
+    from nexus_simple.runtimes.packed_layers import PackedLinear
+
+    headroom_gb = float(headroom_override_gb) if headroom_override_gb is not None else (1.75 if vae_offload else 2.2)
+    eff_vram_cap = float(max_vram_gb) if (max_vram_gb is not None and float(max_vram_gb) >= 2.2) else 0.0
+    if eff_vram_cap > 0.0:
+        try:
+            from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
+
+            live_bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)
+            if live_bud.get("safe_vram_budget_gb", 0.0) > 0.0:
+                eff_vram_cap = min(eff_vram_cap, float(live_bud["safe_vram_budget_gb"]))
+        except Exception:
+            pass
+    res_budget_b = int(max(0.0, eff_vram_cap - headroom_gb) * (1024**3)) if eff_vram_cap > headroom_gb else 0
+    res_used_b = 0
+
+    pinned_snapshots: list[list[tuple[Any, bool, str, Any]]] = []
+    packed_mods_per_layer: list[list[Any]] = []
+    resident_indices: set[int] = set()
+    for idx_l, layer in enumerate(orig_layers):
+        snap: list[tuple[Any, bool, str, Any]] = []
+        pmods: list[Any] = []
+        layer_b = 0
+        for m in layer.modules():
+            if isinstance(m, PackedLinear):
+                pmods.append(m)
+            for pname, p in list(m._parameters.items()):
+                if p is not None:
+                    snap.append((m, True, pname, p))
+                    layer_b += p.numel() * p.element_size()
+            for bname, b in list(m._buffers.items()):
+                if b is not None:
+                    snap.append((m, False, bname, b))
+                    layer_b += b.numel() * b.element_size()
+        pinned_snapshots.append(snap)
+        packed_mods_per_layer.append(pmods)
+        if res_budget_b > 0 and (res_used_b + layer_b) <= res_budget_b:
+            for m, is_param, name, t in snap:
+                gt = t.to("cuda", non_blocking=True)
+                if is_param:
+                    m._parameters[name] = _nn.Parameter(gt, requires_grad=False)
+                else:
+                    m._buffers[name] = gt
+            resident_indices.add(idx_l)
+            res_used_b += layer_b
+    return pinned_snapshots, packed_mods_per_layer, resident_indices
+
+
+def _predict_taylorseer_residual(cached_deep: Any, prev_deep: Any, prev2_deep: Any) -> Any:
+    if prev_deep is not None and prev_deep.shape == cached_deep.shape:
+        d1 = cached_deep - prev_deep
+        if prev2_deep is not None and prev2_deep.shape == cached_deep.shape:
+            d2 = d1 - (prev_deep - prev2_deep)
+            return cached_deep + 0.45 * d1 + 0.15 * d2
+        return cached_deep + 0.45 * d1
+    return cached_deep
+
+
 @contextmanager
 def _dit_first_block_cache(
     transformer: Any,
@@ -224,7 +314,7 @@ def _dit_first_block_cache(
     vae_offload: bool = False,
     headroom_override_gb: float | None = None,
 ):
-    """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Hybrid Resident/Double-Buffered Block Streamer (v0.5.7)."""
+    """Unified DiT First-Block TaylorSeer Cache + O(1)-VRAM Hybrid Resident/Double-Buffered Block Streamer."""
     import torch
     import torch.nn as _nn
 
@@ -235,12 +325,7 @@ def _dit_first_block_cache(
         try:
             yield stats
         finally:
-            try:
-                from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
-
-                clear_fp8_activation_cache()
-            except Exception:
-                pass
+            _clear_fp8_cache_safe()
         return
 
     orig_layers = transformer.layers
@@ -258,76 +343,29 @@ def _dit_first_block_cache(
         "step_r0": None,
     }
 
-    # Pre-capture pinned CPU tensor snapshots for O(1)-VRAM double-buffered async streaming
-    pinned_snapshots: list[list[tuple[Any, bool, str, Any]]] = []
-    packed_mods_per_layer: list[list[Any]] = []
     prefetch_stream = torch.cuda.Stream() if do_stream else None
     gpu_slots: dict[int, tuple[list[Any], Any]] = {}
-    resident_indices: set[int] = set()
-
     if do_stream:
-        from nexus_simple.runtimes.packed_layers import PackedLinear
-
-        # v0.6.3: Dynamic hybrid resident packing — when vae_offload=True, VAE is on CPU during DiT so 1.75 GB
-        # activation + allocator headroom suffices (fits ~25/30 blocks inside < 3.65 GB VRAM!) while clamping to live free VRAM - 2.0 GB.
-        headroom_gb = (
-            float(headroom_override_gb)
-            if headroom_override_gb is not None
-            else (1.75 if vae_offload else 2.2)
+        pinned_snapshots, packed_mods_per_layer, resident_indices = _capture_dit_streaming_plan(
+            orig_layers,
+            max_vram_gb=max_vram_gb,
+            vae_offload=vae_offload,
+            headroom_override_gb=headroom_override_gb,
         )
-        eff_vram_cap = float(max_vram_gb) if (max_vram_gb is not None and float(max_vram_gb) >= 2.2) else 0.0
-        if eff_vram_cap > 0.0:
-            try:
-                from nexus_simple.runtimes.bus_io import get_safe_memory_budgets
-
-                live_bud = get_safe_memory_budgets(reserve_vram_gb=2.0, reserve_ram_gb=4.0)
-                if live_bud.get("safe_vram_budget_gb", 0.0) > 0.0:
-                    eff_vram_cap = min(eff_vram_cap, float(live_bud["safe_vram_budget_gb"]))
-            except Exception:
-                pass
-        res_budget_b = int(max(0.0, eff_vram_cap - headroom_gb) * (1024 ** 3)) if eff_vram_cap > headroom_gb else 0
-        res_used_b = 0
-
-        for idx_l, layer in enumerate(orig_layers):
-            snap: list[tuple[Any, bool, str, Any]] = []
-            pmods: list[Any] = []
-            layer_b = 0
-            for m in layer.modules():
-                if isinstance(m, PackedLinear):
-                    pmods.append(m)
-                for pname, p in list(m._parameters.items()):
-                    if p is not None:
-                        snap.append((m, True, pname, p))
-                        layer_b += p.numel() * p.element_size()
-                for bname, b in list(m._buffers.items()):
-                    if b is not None:
-                        snap.append((m, False, bname, b))
-                        layer_b += b.numel() * b.element_size()
-            pinned_snapshots.append(snap)
-            packed_mods_per_layer.append(pmods)
-            if res_budget_b > 0 and (res_used_b + layer_b) <= res_budget_b:
-                for m, is_param, name, t in snap:
-                    gt = t.to("cuda", non_blocking=True)
-                    if is_param:
-                        m._parameters[name] = _nn.Parameter(gt, requires_grad=False)
-                    else:
-                        m._buffers[name] = gt
-                resident_indices.add(idx_l)
-                res_used_b += layer_b
         stats["blocks_resident"] = len(resident_indices)
         first_stream_idx = next((i for i in range(num_layers) if i not in resident_indices), -1)
     else:
-        first_stream_idx = -1
+        pinned_snapshots, packed_mods_per_layer, resident_indices, first_stream_idx = [], [], set(), -1
 
     def _prefetch_block(idx: int) -> None:
         if not do_stream or idx < 0 or idx >= num_layers or idx in gpu_slots or idx in resident_indices:
             return
         assert prefetch_stream is not None
-        gpu_tensors: list[Any] = []
         with torch.cuda.stream(prefetch_stream):
-            for _, is_param, _, t in pinned_snapshots[idx]:
-                gt = t.to("cuda", non_blocking=True)
-                gpu_tensors.append(_nn.Parameter(gt, requires_grad=False) if is_param else gt)
+            gpu_tensors = [
+                _nn.Parameter(t.to("cuda", non_blocking=True), requires_grad=False) if is_p else t.to("cuda", non_blocking=True)
+                for _, is_p, _, t in pinned_snapshots[idx]
+            ]
             ev = torch.cuda.Event()
             ev.record(prefetch_stream)
         gpu_slots[idx] = (gpu_tensors, ev)
@@ -351,23 +389,7 @@ def _dit_first_block_cache(
     def _release_block(idx: int) -> None:
         if not do_stream or idx in resident_indices:
             return
-        for m, is_param, name, orig_t in pinned_snapshots[idx]:
-            if is_param:
-                m._parameters[name] = orig_t
-            else:
-                m._buffers[name] = orig_t
-        for pm in packed_mods_per_layer[idx]:
-            if hasattr(pm, "clear_runtime_cache"):
-                pm.clear_runtime_cache()
-            else:
-                pm._cached_dt = None
-                pm._cached_scale = None
-                pm._cached_scale_factor = None
-                pm._cached_bias = None
-                pm._cached_fp8_sb = None
-                pm._cached_fp8_inv = None
-                pm._cached_w_fp8_t = None
-                pm._fast_path = -1
+        _restore_layer_tensors(pinned_snapshots[idx], packed_mods_per_layer[idx])
         gpu_slots.pop(idx, None)
 
     def _identity_layer(unified: Any, *args: Any, **kwargs: Any) -> Any:
@@ -377,14 +399,12 @@ def _dit_first_block_cache(
         step_idx = int(state["step_idx"])
         can_skip = (
             threshold > 0.0
-            and step_idx >= min_skip_step
-            and step_idx < max(2, int(total_steps) - 1)
+            and min_skip_step <= step_idx < max(2, int(total_steps) - 1)
             and int(state["consec_skips"]) == 0
             and state["prev_r0"] is not None
             and state["cached_deep"] is not None
         )
         _activate_block(0)
-        # v0.6.4: Overlap PCIe prefetch of the first non-resident block (e.g. block 25) with all 25 resident blocks!
         if do_stream and not can_skip:
             _prefetch_block(first_stream_idx if first_stream_idx >= 0 else 1)
         h0 = orig_layers[0](unified, *args, **kwargs)
@@ -392,39 +412,20 @@ def _dit_first_block_cache(
         r0 = h0 - unified
         stats["steps_total"] += 1
         state["step_idx"] = step_idx + 1
-        prev_r0 = state["prev_r0"]
-        cached_deep = state["cached_deep"]
-        if (
-            can_skip
-            and prev_r0 is not None
-            and cached_deep is not None
-            and r0.shape == prev_r0.shape
-            and h0.shape == cached_deep.shape
-        ):
+        prev_r0, cached_deep = state["prev_r0"], state["cached_deep"]
+        if can_skip and r0.shape == prev_r0.shape and h0.shape == cached_deep.shape:
             rel = float(((r0 - prev_r0).abs().mean() / prev_r0.abs().mean().clamp_min(1e-6)).item())
             if rel <= float(threshold):
                 state["skip"] = True
                 state["consec_skips"] = int(state["consec_skips"]) + 1
                 stats["steps_cached"] += 1
-                prev_deep = state["prev_cached_deep"]
-                prev2_deep = state["prev_prev_cached_deep"]
-                if prev_deep is not None and prev_deep.shape == cached_deep.shape:
-                    d1 = cached_deep - prev_deep
-                    if prev2_deep is not None and prev2_deep.shape == cached_deep.shape:
-                        # v0.6.5: 2nd-order TaylorSeer polynomial compensation (d1 + 0.15*d2)
-                        d2 = d1 - (prev_deep - prev2_deep)
-                        pred_deep = cached_deep + 0.45 * d1 + 0.15 * d2
-                    else:
-                        pred_deep = cached_deep + 0.45 * d1
-                else:
-                    pred_deep = cached_deep
+                pred_deep = _predict_taylorseer_residual(cached_deep, state["prev_cached_deep"], state["prev_prev_cached_deep"])
                 if do_stream and (step_idx + 1) < int(total_steps):
                     _prefetch_block(0)
                 return h0 + pred_deep
         state["skip"] = False
         state["consec_skips"] = 0
-        state["step_h0"] = h0
-        state["step_r0"] = r0
+        state["step_h0"], state["step_r0"] = h0, r0
         if do_stream:
             _prefetch_block(1)
         return h0
@@ -448,7 +449,6 @@ def _dit_first_block_cache(
             return unified
         if do_stream:
             _activate_block(num_layers - 1)
-            # v0.5.0: Overlap PCIe prefetch of block 0 for next step with final block compute of current step!
             if int(state["step_idx"]) < int(total_steps):
                 _prefetch_block(0)
         h_end = orig_layers[num_layers - 1](unified, *args, **kwargs)
@@ -456,46 +456,27 @@ def _dit_first_block_cache(
             _release_block(num_layers - 1)
         if state["step_h0"] is not None and h_end.shape == state["step_h0"].shape:
             if int(state["step_idx"]) >= int(total_steps):
-                # v0.6.7: Free TaylorSeer latent history + FP8 act cache BEFORE VAE decode starts (-150..250 MB VRAM!)
-                state["prev_prev_cached_deep"] = None
-                state["prev_cached_deep"] = None
-                state["cached_deep"] = None
-                state["prev_r0"] = None
-                try:
-                    from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
-
-                    clear_fp8_activation_cache()
-                except Exception:
-                    pass
+                state["prev_prev_cached_deep"] = state["prev_cached_deep"] = state["cached_deep"] = state["prev_r0"] = None
+                _clear_fp8_cache_safe()
             else:
                 state["prev_prev_cached_deep"] = state["prev_cached_deep"]
                 state["prev_cached_deep"] = state["cached_deep"]
                 state["cached_deep"] = (h_end - state["step_h0"]).detach()
                 state["prev_r0"] = state["step_r0"].detach()
-        state["step_h0"] = None
-        state["step_r0"] = None
+        state["step_h0"] = state["step_r0"] = None
         return h_end
 
     def _reset_step_state() -> None:
-        state["step_idx"] = 0
-        state["consec_skips"] = 0
-        state["skip"] = False
-        state["prev_r0"] = None
-        state["cached_deep"] = None
-        state["prev_cached_deep"] = None
-        state["prev_prev_cached_deep"] = None
-        state["step_h0"] = None
-        state["step_r0"] = None
+        state.update(
+            step_idx=0, consec_skips=0, skip=False, prev_r0=None,
+            cached_deep=None, prev_cached_deep=None, prev_prev_cached_deep=None,
+            step_h0=None, step_r0=None,
+        )
         if do_stream:
-            for idx in list(gpu_slots.keys()):
+            for idx in list(gpu_slots):
                 _release_block(idx)
             gpu_slots.clear()
-        try:
-            from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
-
-            clear_fp8_activation_cache()
-        except Exception:
-            pass
+        _clear_fp8_cache_safe()
         if do_stream:
             _prefetch_block(0)
 
@@ -528,28 +509,16 @@ def _dit_first_block_cache(
         yield stats
     finally:
         if do_stream:
-            for idx in list(gpu_slots.keys()):
+            for idx in list(gpu_slots):
                 _release_block(idx)
             gpu_slots.clear()
             for idx in list(resident_indices):
-                for m, is_param, name, orig_t in pinned_snapshots[idx]:
-                    if is_param:
-                        m._parameters[name] = orig_t
-                    else:
-                        m._buffers[name] = orig_t
-                for pm in packed_mods_per_layer[idx]:
-                    if hasattr(pm, "clear_runtime_cache"):
-                        pm.clear_runtime_cache()
+                _restore_layer_tensors(pinned_snapshots[idx], packed_mods_per_layer[idx])
             resident_indices.clear()
         transformer._modules["layers"] = orig_layers
         stats.pop("reset_step", None)
         state.clear()
-        try:
-            from nexus_simple.runtimes.packed_layers import clear_fp8_activation_cache
-
-            clear_fp8_activation_cache()
-        except Exception:
-            pass
+        _clear_fp8_cache_safe()
 
 
 class HeavyZImageSession:

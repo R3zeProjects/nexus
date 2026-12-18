@@ -125,6 +125,72 @@ def _set_submodule(root: Any, dotted_path: str, new_mod: Any) -> None:
     setattr(parent, parts[-1], new_mod)
 
 
+_FIXED_MODE_BITS = {"fp8": 8, "int8": 8, "int4": 4, "int3": 3, "int2": 2}
+
+
+def _select_layer_quant_spec(
+    full_name: str,
+    weight: Any,
+    *,
+    q_mode: str,
+    bits: int,
+    sensitive_bits: int,
+    sensitive_patterns: tuple[str, ...],
+    adaptive_sensitivity: bool,
+    sensitivity_threshold: float,
+    quant_scheme: str,
+    allow_fp8_mixed: bool,
+) -> tuple[int, str, bool]:
+    """Choose `(layer_bits, layer_scheme, promoted)` for one heavyweight nn.Linear layer."""
+    promoted = False
+    if q_mode == "mixed":
+        lowered = full_name.lower()
+        if any(p in lowered for p in sensitive_patterns):
+            layer_bits = sensitive_bits
+        elif adaptive_sensitivity and sensitive_bits > bits and weight_outlier_ratio(weight) >= sensitivity_threshold:
+            layer_bits = sensitive_bits
+            promoted = True
+        else:
+            layer_bits = bits
+    else:
+        layer_bits = _FIXED_MODE_BITS.get(q_mode, bits)
+
+    if layer_bits == 8:
+        use_fp8 = q_mode == "fp8" or quant_scheme == "fp8" or (q_mode == "mixed" and allow_fp8_mixed)
+        layer_scheme = "fp8" if use_fp8 else "int8"
+    elif layer_bits == 2:
+        layer_scheme = quant_scheme if quant_scheme in ("ternary5", "ternary") else "nf2"
+    elif layer_bits == 3:
+        layer_scheme = "nf3"
+    else:
+        layer_scheme = "nf4" if quant_scheme in ("nf2", "ternary", "ternary5", "nf3", "fp8") else quant_scheme
+    return layer_bits, layer_scheme, promoted
+
+
+def _align_non_packed_tensors(module: Any, target_dev: Any, dtype_obj: Any) -> None:
+    """Move lightweight non-packed norms/convs/embeddings and align floating dtypes."""
+    if module is None:
+        return
+    for _, sub in list(module.named_children()):
+        if not isinstance(sub, PackedLinear):
+            sub.to(device=target_dev)
+    for mod in module.modules():
+        if isinstance(mod, PackedLinear):
+            continue
+        for _, param in list(mod.named_parameters(recurse=False)):
+            if param.is_floating_point() and (param.dtype != dtype_obj or param.device != target_dev):
+                param.data = param.data.to(device=target_dev, dtype=dtype_obj)
+            elif param.device != target_dev:
+                param.data = param.data.to(device=target_dev)
+        for _, buf in list(mod.named_buffers(recurse=False)):
+            if buf is None:
+                continue
+            if buf.is_floating_point() and (buf.dtype != dtype_obj or buf.device != target_dev):
+                buf.data = buf.data.to(device=target_dev, dtype=dtype_obj)
+            elif buf.device != target_dev:
+                buf.data = buf.data.to(device=target_dev)
+
+
 def quantize_module_to_device(
     module: Any,
     *,
@@ -152,70 +218,41 @@ def quantize_module_to_device(
         raise ValueError("bits must be 2, 3, 4, or 8")
     q_mode = (quant_mode or "auto").strip().lower()
     if q_mode == "auto":
-        q_mode = "mixed" if bits in (2, 3, 4) and sensitive_bits > bits else (f"int{bits}")
+        q_mode = "mixed" if bits in (2, 3, 4) and sensitive_bits > bits else f"int{bits}"
 
     t0 = time.perf_counter()
     raw_bytes = int(module_tensor_bytes(module))
     has_cuda = bool(torch.cuda.is_available())
-    if quant_device == "auto":
-        q_dev = torch.device("cuda") if has_cuda else torch.device("cpu")
-    else:
-        q_dev = torch.device(quant_device)
-    if target_device == "auto":
-        t_dev = torch.device("cuda") if has_cuda else torch.device("cpu")
-    else:
-        t_dev = torch.device(target_device)
+    q_dev = (torch.device("cuda") if has_cuda else torch.device("cpu")) if quant_device == "auto" else torch.device(quant_device)
+    t_dev = (torch.device("cuda") if has_cuda else torch.device("cpu")) if target_device == "auto" else torch.device(target_device)
+    allow_fp8_mixed = bool(fp8_compute and t_dev.type == "cuda" and has_fp8_tensor_cores())
 
     dtype_obj = getattr(torch, keep_dtype)
+    counts = {8: 0, 4: 0, 3: 0, 2: 0}
     replaced = 0
-    replaced_8 = 0
-    replaced_4 = 0
-    replaced_3 = 0
-    replaced_2 = 0
     adaptive_promoted = 0
 
     def _walk(mod: Any, prefix: str = "") -> None:
-        nonlocal replaced, replaced_8, replaced_4, replaced_3, replaced_2, adaptive_promoted
+        nonlocal replaced, adaptive_promoted
         for name, child in list(mod.named_children()):
             full_name = f"{prefix}.{name}" if prefix else name
             if isinstance(child, nn.Linear) and child.weight.numel() >= min_numel:
                 if child.weight.device != q_dev:
                     child = child.to(q_dev)
-                if q_mode == "mixed":
-                    lowered = full_name.lower()
-                    is_pattern_sensitive = any(p in lowered for p in sensitive_patterns)
-                    if is_pattern_sensitive:
-                        layer_bits = sensitive_bits
-                    elif adaptive_sensitivity and sensitive_bits > bits and weight_outlier_ratio(child.weight) >= sensitivity_threshold:
-                        layer_bits = sensitive_bits
-                        adaptive_promoted += 1
-                    else:
-                        layer_bits = bits
-                elif q_mode == "fp8":
-                    layer_bits = 8
-                elif q_mode == "int8":
-                    layer_bits = 8
-                elif q_mode == "int4":
-                    layer_bits = 4
-                elif q_mode == "int3":
-                    layer_bits = 3
-                elif q_mode == "int2":
-                    layer_bits = 2
-                else:
-                    layer_bits = bits
-                if layer_bits == 8:
-                    use_fp8_layer = (
-                        q_mode == "fp8"
-                        or quant_scheme == "fp8"
-                        or (q_mode == "mixed" and fp8_compute and t_dev.type == "cuda" and has_fp8_tensor_cores())
-                    )
-                    layer_scheme = "fp8" if use_fp8_layer else "int8"
-                elif layer_bits == 2:
-                    layer_scheme = "ternary5" if quant_scheme == "ternary5" else ("ternary" if quant_scheme == "ternary" else "nf2")
-                elif layer_bits == 3:
-                    layer_scheme = "nf3"
-                else:
-                    layer_scheme = "nf4" if quant_scheme in ("nf2", "ternary", "ternary5", "nf3", "fp8") else quant_scheme
+                layer_bits, layer_scheme, promoted = _select_layer_quant_spec(
+                    full_name,
+                    child.weight,
+                    q_mode=q_mode,
+                    bits=bits,
+                    sensitive_bits=sensitive_bits,
+                    sensitive_patterns=sensitive_patterns,
+                    adaptive_sensitivity=adaptive_sensitivity,
+                    sensitivity_threshold=sensitivity_threshold,
+                    quant_scheme=quant_scheme,
+                    allow_fp8_mixed=allow_fp8_mixed,
+                )
+                if promoted:
+                    adaptive_promoted += 1
                 packed = PackedLinear.from_linear(
                     child,
                     bits=layer_bits,
@@ -231,39 +268,14 @@ def quantize_module_to_device(
                 setattr(mod, name, packed)
                 del child
                 replaced += 1
+                counts[layer_bits] = counts.get(layer_bits, 0) + 1
                 if t_dev.type == "cpu" and has_cuda and (replaced & 31) == 0:
                     torch.cuda.empty_cache()
-                if layer_bits == 8:
-                    replaced_8 += 1
-                elif layer_bits == 4:
-                    replaced_4 += 1
-                elif layer_bits == 3:
-                    replaced_3 += 1
-                else:
-                    replaced_2 += 1
             else:
                 _walk(child, full_name)
 
     _walk(module)
-    if module is not None:
-        # Move remaining lightweight norms/convs/embeddings cleanly
-        for name, sub in list(module.named_children()):
-            if not isinstance(sub, PackedLinear):
-                sub.to(device=t_dev)
-        # Ensure floating non-packed tensors follow target dtype
-        for mod in module.modules():
-            if not isinstance(mod, PackedLinear):
-                for pname, param in list(mod.named_parameters(recurse=False)):
-                    if param.is_floating_point() and (param.dtype != dtype_obj or param.device != t_dev):
-                        param.data = param.data.to(device=t_dev, dtype=dtype_obj)
-                    elif param.device != t_dev:
-                        param.data = param.data.to(device=t_dev)
-                for bname, buf in list(mod.named_buffers(recurse=False)):
-                    if buf is not None:
-                        if buf.is_floating_point() and (buf.dtype != dtype_obj or buf.device != t_dev):
-                            buf.data = buf.data.to(device=t_dev, dtype=dtype_obj)
-                        elif buf.device != t_dev:
-                            buf.data = buf.data.to(device=t_dev)
+    _align_non_packed_tensors(module, t_dev, dtype_obj)
 
     gc.collect()
     if has_cuda:
@@ -275,10 +287,10 @@ def quantize_module_to_device(
         "bits": int(bits),
         "quant_mode": q_mode,
         "quantized_layers": replaced,
-        "quantized_8bit": replaced_8,
-        "quantized_4bit": replaced_4,
-        "quantized_3bit": replaced_3,
-        "quantized_2bit": replaced_2,
+        "quantized_8bit": counts[8],
+        "quantized_4bit": counts[4],
+        "quantized_3bit": counts[3],
+        "quantized_2bit": counts[2],
         "outlier_cols": int(outlier_cols),
         "adaptive_promoted": adaptive_promoted,
         "double_quant": bool(double_quant),

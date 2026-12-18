@@ -105,6 +105,238 @@ class QARunner:
         sys_hash = hashlib.blake2b(sys_p.encode("utf-8"), digest_size=8).hexdigest()
         return (mem_rev, question.strip(), mode, sys_hash, rf_key, fast_exact)
 
+    def _full_cache_key(
+        self,
+        question: str,
+        mode: str,
+        sys_p: str,
+        rf: dict | None,
+        allow_fast_nl: bool,
+        ctx_limit: int,
+        max_tokens: int | None,
+        enable_cold_fallback: bool,
+        cold_retry_policy: str,
+        model: Any,
+    ) -> tuple[Any, ...]:
+        return self._cache_key(question, mode, sys_p, rf, allow_fast_nl) + (
+            ctx_limit,
+            max_tokens,
+            enable_cold_fallback,
+            cold_retry_policy,
+            model,
+        )
+
+    def _lookup_cache(
+        self,
+        ckey: tuple[Any, ...],
+        t0: float,
+        mode: str,
+        on_event: Callable[[ThinkingEvent], None] | None,
+        on_think: Callable[[str], None] | None,
+        on_token: Callable[[str], None] | None,
+    ) -> dict[str, Any] | None:
+        with self._cache_lock:
+            cached = self._cache.get(ckey)
+            if cached is None:
+                self.cache_misses += 1
+                return None
+            self._cache.move_to_end(ckey)
+            self.cache_hits += 1
+            hit_res = {
+                **cached,
+                "cache_hit": True,
+                "wall_ms": 0.0,
+                "retrieve_ms": 0.0,
+                "ttft_ms": 0.0,
+                "llm_calls": 0,
+            }
+        _emit_event(on_event, "context", "status", f"cache_hit mode={hit_res['mode']}", t0, mode)
+        if hit_res.get("thinking"):
+            if on_think is not None:
+                on_think(hit_res["thinking"])
+            _emit_event(on_event, "thinking", "think_delta", hit_res["thinking"], t0, mode)
+        if hit_res.get("answer"):
+            if on_token is not None:
+                on_token(hit_res["answer"])
+            _emit_event(on_event, "answer", "answer_delta", hit_res["answer"], t0, mode)
+        _emit_event(on_event, "done", "metrics", "cache_hit=True (0.0ms)", t0, mode, {"result": hit_res})
+        return hit_res
+
+    def _store_cache(self, ckey: tuple[Any, ...], result: dict[str, Any]) -> None:
+        with self._cache_lock:
+            self._cache[ckey] = result
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+
+    @staticmethod
+    def _make_fast_reply(
+        ctx: Any,
+        mode: str,
+        retrieve_ms: float,
+        budget_meta: dict[str, Any],
+        t0: float,
+        on_event: Callable[[ThinkingEvent], None] | None,
+        metric_label: str,
+    ) -> dict[str, Any]:
+        _emit_event(on_event, "answer", "answer_delta", ctx.retrieved_value, t0, mode)
+        res = {
+            "answer": ctx.retrieved_value,
+            "thinking": "",
+            "mode": ctx.mode,
+            "reasoning_mode": mode,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "reasoning_tokens": 0,
+            "retrieve_ms": round(retrieve_ms, 2),
+            "wall_ms": 0.0,
+            "ttft_ms": 0.0,
+            "tok_per_sec": 0.0,
+            "cache_hit": False,
+            "llm_calls": 0,
+            **budget_meta,
+        }
+        _emit_event(on_event, "done", "metrics", metric_label, t0, mode, {"result": res})
+        return res
+
+    def _try_exact_fast_path(
+        self,
+        question: str,
+        ctx: Any,
+        mode: str,
+        retrieve_ms: float,
+        budget_meta: dict[str, Any],
+        *,
+        allow_fast_nl: bool,
+        intents_n: int,
+        system_prompt: str | None,
+        json_mode: bool,
+        t0: float,
+        on_event: Callable[[ThinkingEvent], None] | None,
+    ) -> dict[str, Any] | None:
+        is_exact = (
+            ctx.mode == "exact_fact"
+            and ctx.retrieved_value is not None
+            and system_prompt is None
+            and not json_mode
+            and len(question) <= 600
+        )
+        if not is_exact:
+            return None
+        if allow_fast_nl and not intents_n:
+            return self._make_fast_reply(ctx, mode, retrieve_ms, budget_meta, t0, on_event, "exact_fact_fast_path=0ms")
+        if self.memory.literal_fact_reply and re.fullmatch(
+            LEXICAL_RULES["retrieval"]["exact_lookup"], question.strip(), re.I
+        ):
+            from ..memory_core.language import canonical
+
+            proposal = canonical(question)
+            if proposal is not None and proposal.intent == "read" and proposal.route == "canonical":
+                return self._make_fast_reply(ctx, mode, retrieve_ms, budget_meta, t0, on_event, "literal_fast_path=0ms")
+        return None
+
+    @staticmethod
+    def _build_chat_kwargs(
+        cfg: Any,
+        mode: str,
+        *,
+        reasoning_mode: str | None,
+        stream: bool | None,
+        rf: dict | None,
+        temperature: float | None,
+        max_tokens: int | None,
+        on_event: Callable[[ThinkingEvent], None] | None,
+        on_think: Callable[[str], None] | None,
+        on_token: Callable[[str], None] | None,
+    ) -> dict[str, Any]:
+        call_kw: dict[str, Any] = {}
+        if reasoning_mode is not None or getattr(cfg, "reasoning_mode", None) is not None:
+            call_kw["reasoning_mode"] = mode
+        for key, val in (
+            ("stream", stream),
+            ("response_format", rf),
+            ("temperature", temperature),
+            ("max_tokens", max_tokens),
+            ("on_event", on_event),
+            ("on_think", on_think),
+            ("on_token", on_token),
+        ):
+            if val is not None:
+                call_kw[key] = val
+        return call_kw
+
+    def _maybe_cold_fallback(
+        self,
+        question: str,
+        ctx: Any,
+        ctx_meta: dict[str, Any],
+        reply: Any,
+        sys_p: str,
+        call_kw: dict[str, Any],
+        *,
+        mode: str,
+        t0: float,
+        enable_cold_fallback: bool,
+        cold_retry_policy: str,
+        json_mode: bool,
+        on_event: Callable[[ThinkingEvent], None] | None,
+    ) -> Any | None:
+        tiered = getattr(self.memory, "tiered", None)
+        if not enable_cold_fallback or tiered is None or json_mode or ctx.mode == "exact_fact":
+            return None
+        need_match = _NEED_COLD_RE.search(reply.text or "")
+        looks_unresolved = bool(need_match) or bool(_UNRESOLVED_REPLY_RE.match((reply.text or "").strip()))
+        may_retry = cold_retry_policy == "allow" or (
+            cold_retry_policy == "new_terms" and (need_match is not None or not ctx_meta.get("cold_checked", False))
+        )
+        if not (may_retry and looks_unresolved):
+            return None
+        extra_terms = [need_match.group(1).strip()] if need_match else []
+        esc = tiered.escalate_and_memorize(
+            f"{question} {' '.join(extra_terms)}".strip(),
+            ctx.prompt_context,
+            missing_terms=extra_terms,
+            top_k=4,
+            max_chars=2200,
+            rev=ctx.revision or 0,
+            promote=True,
+        )
+        ctx_meta["cold_checked"] = True
+        if not esc["used"]:
+            return None
+        ctx_meta["tier"] = "hot+cold_fallback"
+        ctx_meta["cold_promoted"] = ctx_meta.get("cold_promoted", 0) + esc["promoted"]
+        _emit_event(
+            on_event,
+            "memory",
+            "status",
+            f"cold_fallback -> promoted {esc['promoted']} item(s) from cold archive; retrying",
+            t0,
+            mode,
+        )
+        retry_ctx = f"{ctx.prompt_context}\n\n{esc['block']}"
+        return self.memory.llm.chat(sys_p, f"{retry_ctx}\n\nQuestion: {question}", **call_kw)
+
+    @staticmethod
+    def _emit_nonstream_callbacks(
+        thinking: str,
+        answer: str,
+        t0: float,
+        r_mode: str,
+        on_think: Callable[[str], None] | None,
+        on_token: Callable[[str], None] | None,
+        on_event: Callable[[ThinkingEvent], None] | None,
+    ) -> None:
+        if thinking:
+            if on_think is not None:
+                on_think(thinking)
+            if on_event is not None:
+                _emit_event(on_event, "thinking", "think_delta", thinking, t0, r_mode)
+        if answer:
+            if on_token is not None:
+                on_token(answer)
+            if on_event is not None:
+                _emit_event(on_event, "answer", "answer_delta", answer, t0, r_mode)
+
     def ask(
         self,
         question: str,
@@ -154,33 +386,18 @@ class QARunner:
         )
 
         t0 = time.perf_counter()
-        if cache_enabled:
-            ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl) + (
-                ctx_limit,
-                max_tokens,
-                enable_cold_fallback,
-                cold_retry_policy,
-                getattr(cfg, "model", None),
+        ckey = (
+            self._full_cache_key(
+                question, mode, sys_p, rf, allow_fast_nl,
+                ctx_limit, max_tokens, enable_cold_fallback, cold_retry_policy, getattr(cfg, "model", None),
             )
-            with self._cache_lock:
-                cached = self._cache.get(ckey)
-                if cached is not None:
-                    self._cache.move_to_end(ckey)
-                    self.cache_hits += 1
-                    hit_res = {**cached, "cache_hit": True, "wall_ms": 0.0, "retrieve_ms": 0.0, "ttft_ms": 0.0}
-                    hit_res["llm_calls"] = 0
-                    _emit_event(on_event, "context", "status", f"cache_hit mode={hit_res['mode']}", t0, mode)
-                    if hit_res.get("thinking"):
-                        if on_think is not None:
-                            on_think(hit_res["thinking"])
-                        _emit_event(on_event, "thinking", "think_delta", hit_res["thinking"], t0, mode)
-                    if hit_res.get("answer"):
-                        if on_token is not None:
-                            on_token(hit_res["answer"])
-                        _emit_event(on_event, "answer", "answer_delta", hit_res["answer"], t0, mode)
-                    _emit_event(on_event, "done", "metrics", "cache_hit=True (0.0ms)", t0, mode, {"result": hit_res})
-                    return hit_res
-            self.cache_misses += 1
+            if cache_enabled
+            else None
+        )
+        if ckey is not None:
+            hit = self._lookup_cache(ckey, t0, mode, on_event, on_think, on_token)
+            if hit is not None:
+                return hit
 
         max_mem_toks = 2200 if profile.deep_context else (1600 if ctx_limit >= 6144 else 1200)
         dyn = mem.ask_context_dynamic(
@@ -224,76 +441,19 @@ class QARunner:
         )
 
         # Deterministic fast path: either canonical lookup (literal_fact_reply) or opt-in NL exact_fact bypass.
-        is_exact = ctx.mode == "exact_fact" and ctx.retrieved_value is not None and system_prompt is None and not json_mode
-        if is_exact and allow_fast_nl and not intents_n and len(question) <= 600:
-            _emit_event(on_event, "answer", "answer_delta", ctx.retrieved_value, t0, mode)
-            res = {
-                "answer": ctx.retrieved_value,
-                "thinking": "",
-                "mode": ctx.mode,
-                "reasoning_mode": mode,
-                "prompt_tokens": 0,
-                "completion_tokens": 0,
-                "reasoning_tokens": 0,
-                "retrieve_ms": round(retrieve_ms, 2),
-                "wall_ms": 0.0,
-                "ttft_ms": 0.0,
-                "tok_per_sec": 0.0,
-                "cache_hit": False,
-                "llm_calls": 0,
-                **budget_meta,
-            }
-            _emit_event(on_event, "done", "metrics", "exact_fact_fast_path=0ms", t0, mode, {"result": res})
-            return res
+        fast_res = self._try_exact_fast_path(
+            question, ctx, mode, retrieve_ms, budget_meta,
+            allow_fast_nl=allow_fast_nl, intents_n=intents_n,
+            system_prompt=system_prompt, json_mode=json_mode, t0=t0, on_event=on_event,
+        )
+        if fast_res is not None:
+            return fast_res
 
-        if (
-            mem.literal_fact_reply
-            and is_exact
-            and len(question) <= 600
-            and re.fullmatch(LEXICAL_RULES["retrieval"]["exact_lookup"], question.strip(), re.I)
-        ):
-            from ..memory_core.language import canonical
-
-            proposal = canonical(question)
-            if proposal is not None and proposal.intent == "read" and proposal.route == "canonical":
-                _emit_event(on_event, "answer", "answer_delta", ctx.retrieved_value, t0, mode)
-                res = {
-                    "answer": ctx.retrieved_value,
-                    "thinking": "",
-                    "mode": ctx.mode,
-                    "reasoning_mode": mode,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "reasoning_tokens": 0,
-                    "retrieve_ms": round(retrieve_ms, 2),
-                    "wall_ms": 0.0,
-                    "ttft_ms": 0.0,
-                    "tok_per_sec": 0.0,
-                    "cache_hit": False,
-                    "llm_calls": 0,
-                    **budget_meta,
-                }
-                _emit_event(on_event, "done", "metrics", "literal_fast_path=0ms", t0, mode, {"result": res})
-                return res
-
-        call_kw: dict[str, Any] = {}
-        if reasoning_mode is not None or getattr(cfg, "reasoning_mode", None) is not None:
-            call_kw["reasoning_mode"] = mode
-        if stream is not None:
-            call_kw["stream"] = stream
-        if rf is not None:
-            call_kw["response_format"] = rf
-        if temperature is not None:
-            call_kw["temperature"] = temperature
-        if max_tokens is not None:
-            call_kw["max_tokens"] = max_tokens
-        if on_event is not None:
-            call_kw["on_event"] = on_event
-        if on_think is not None:
-            call_kw["on_think"] = on_think
-        if on_token is not None:
-            call_kw["on_token"] = on_token
-
+        call_kw = self._build_chat_kwargs(
+            cfg, mode, reasoning_mode=reasoning_mode, stream=stream, rf=rf,
+            temperature=temperature, max_tokens=max_tokens,
+            on_event=on_event, on_think=on_think, on_token=on_token,
+        )
         reply = mem.llm.chat(sys_p, f"{ctx.prompt_context}\n\nQuestion: {question}", **call_kw)
         llm_calls = 1
         total_prompt = reply.prompt_tokens
@@ -305,64 +465,24 @@ class QARunner:
         ttft_ms = getattr(reply, "ttft_ms", 0.0)
         tps = getattr(reply, "tok_per_sec", 0.0)
 
-        # Runtime Cold Fallback: if Hot context left the model unsure and Cold Archive holds unseen matches,
-        # promote them into Hot Memory and perform one grounded recovery pass.
-        tiered = getattr(mem, "tiered", None)
-        need_match = _NEED_COLD_RE.search(reply.text or "")
-        looks_unresolved = bool(need_match) or bool(_UNRESOLVED_REPLY_RE.match((reply.text or "").strip()))
-        may_retry = cold_retry_policy == "allow" or (
-            cold_retry_policy == "new_terms" and (need_match is not None or not ctx_meta.get("cold_checked", False))
+        retry_reply = self._maybe_cold_fallback(
+            question, ctx, ctx_meta, reply, sys_p, call_kw,
+            mode=mode, t0=t0, enable_cold_fallback=enable_cold_fallback,
+            cold_retry_policy=cold_retry_policy, json_mode=json_mode, on_event=on_event,
         )
-        if (
-            enable_cold_fallback
-            and tiered is not None
-            and not json_mode
-            and may_retry
-            and looks_unresolved
-            and ctx.mode != "exact_fact"
-        ):
-            extra_terms = [need_match.group(1).strip()] if need_match else []
-            esc = tiered.escalate_and_memorize(
-                f"{question} {' '.join(extra_terms)}".strip(),
-                ctx.prompt_context,
-                missing_terms=extra_terms,
-                top_k=4,
-                max_chars=2200,
-                rev=ctx.revision or 0,
-                promote=True,
-            )
-            ctx_meta["cold_checked"] = True
-            if esc["used"]:
-                ctx_meta["tier"] = "hot+cold_fallback"
-                ctx_meta["cold_promoted"] = ctx_meta.get("cold_promoted", 0) + esc["promoted"]
-                _emit_event(
-                    on_event,
-                    "memory",
-                    "status",
-                    f"cold_fallback -> promoted {esc['promoted']} item(s) from cold archive; retrying",
-                    t0,
-                    mode,
-                )
-                retry_ctx = f"{ctx.prompt_context}\n\n{esc['block']}"
-                reply = mem.llm.chat(sys_p, f"{retry_ctx}\n\nQuestion: {question}", **call_kw)
-                llm_calls += 1
-                total_prompt += reply.prompt_tokens
-                total_completion += reply.completion_tokens
-                total_reasoning += getattr(reply, "reasoning_tokens", 0)
-                total_wall = round(total_wall + reply.wall_ms, 2)
-                if getattr(reply, "thinking", ""):
-                    thinking = (thinking + "\n\n---\n\n" + reply.thinking).strip()
-                r_mode = getattr(reply, "reasoning_mode", mode)
+        if retry_reply is not None:
+            reply = retry_reply
+            llm_calls += 1
+            total_prompt += reply.prompt_tokens
+            total_completion += reply.completion_tokens
+            total_reasoning += getattr(reply, "reasoning_tokens", 0)
+            total_wall = round(total_wall + reply.wall_ms, 2)
+            if getattr(reply, "thinking", ""):
+                thinking = (thinking + "\n\n---\n\n" + reply.thinking).strip()
+            r_mode = getattr(reply, "reasoning_mode", mode)
 
         if stream is False:
-            if thinking and on_think is not None:
-                on_think(thinking)
-            if thinking and on_event is not None:
-                _emit_event(on_event, "thinking", "think_delta", thinking, t0, r_mode)
-            if reply.text and on_token is not None:
-                on_token(reply.text)
-            if reply.text and on_event is not None:
-                _emit_event(on_event, "answer", "answer_delta", reply.text, t0, r_mode)
+            self._emit_nonstream_callbacks(thinking, reply.text, t0, r_mode, on_think, on_token, on_event)
 
         result = {
             "answer": reply.text,
@@ -383,18 +503,8 @@ class QARunner:
             "llm_calls": llm_calls,
             **budget_meta,
         }
-        if cache_enabled and reply.text:
-            with self._cache_lock:
-                ckey = self._cache_key(question, mode, sys_p, rf, allow_fast_nl) + (
-                    ctx_limit,
-                    max_tokens,
-                    enable_cold_fallback,
-                    cold_retry_policy,
-                    getattr(cfg, "model", None),
-                )
-                self._cache[ckey] = result
-                while len(self._cache) > self._cache_size:
-                    self._cache.popitem(last=False)
+        if ckey is not None and reply.text:
+            self._store_cache(ckey, result)
 
         _emit_event(
             on_event,
