@@ -10,6 +10,7 @@ from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -50,6 +51,8 @@ class DepartmentNode:
     temperature: float = 0.2
     x: int = 80
     y: int = 80
+    auto_continue: bool = True
+    max_continuations: int = 2
 
     @property
     def is_cloud(self) -> bool:
@@ -82,6 +85,11 @@ class DepartmentNode:
             temperature=max(0.0, min(2.0, float(raw.get("temperature", 0.2)))),
             x=int(raw.get("x", 80) or 80),
             y=int(raw.get("y", 80) or 80),
+            auto_continue=bool(raw.get("auto_continue", True)),
+            max_continuations=max(
+                0,
+                min(6, int(raw.get("max_continuations", 2) if raw.get("max_continuations") is not None else 2)),
+            ),
         )
 
 
@@ -379,6 +387,352 @@ def check_runtime_headroom(
     return True, "ok"
 
 
+def compute_slot_ram_cap_mib(
+    avail_ram_mib: int | None = None,
+    effective_workers: int = 1,
+    *,
+    ram_reserve_mib: int = MIN_SAFE_RAM_RESERVE_MIB,
+    min_cap_mib: int = 2560,
+    max_cap_mib: int = 6144,
+    overhead_per_slot_mib: int = 512,
+) -> int:
+    """Choose a per-slot RAM cap that avoids VirtualUnlock thrashing while preserving >=2 GiB RAM free."""
+    eff_res = max(MIN_SAFE_RAM_RESERVE_MIB, int(ram_reserve_mib))
+    workers = max(1, int(effective_workers))
+    if avail_ram_mib is None:
+        _, avail, _, _ = _probe_host_memory()
+    else:
+        avail = int(avail_ram_mib)
+    usable = max(0, avail - eff_res - workers * max(0, int(overhead_per_slot_mib)))
+    per_slot = usable // workers
+    aligned = (per_slot // 256) * 256
+    lo = max(1536, int(min_cap_mib))
+    hi = max(lo, int(max_cap_mib))
+    if aligned >= lo:
+        return min(hi, aligned)
+    return max(1536, aligned)
+
+
+def recommended_department_timeout(max_tokens: int, max_continuations: int = 2) -> float:
+    """Return safe request timeout (seconds) for long / auto-continued Department code-gen turns."""
+    total_budget = max(64, int(max_tokens)) * (1 + max(0, int(max_continuations)))
+    return float(max(420.0, min(1800.0, round(120.0 + total_budget * 0.16, 1))))
+
+
+def _trim_continuation_overlap(existing: str, addition: str, *, max_check: int = 160) -> str:
+    """Strip accidental duplicate prefix at a text-fallback continuation seam."""
+    if not existing or not addition:
+        return addition
+    tail = existing[-max_check:]
+    lim = min(len(tail), len(addition))
+    for k in range(lim, 7, -1):
+        if tail.endswith(addition[:k]):
+            return addition[k:]
+    return addition
+
+
+def generate_with_auto_continue(
+    session: Any,
+    user_prompt: str,
+    *,
+    system_prompt: str = "",
+    max_tokens: int = 1024,
+    reasoning_effort: str = "off",
+    auto_continue: bool = True,
+    max_continuations: int = 2,
+    cache: bool = True,
+    on_token: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Run native session.generate with context-fit guard & zero-prefill KV/SSM auto-continuation."""
+    chunk_tokens = max(32, int(max_tokens))
+    cfg = getattr(session, "config", None)
+    ctx_limit = int(getattr(cfg, "context", 0) or 0)
+    eff_user_prompt = user_prompt
+
+    # Proactive context-fit guard: prevent context_exceeded on multi-parent DAG waves while preserving contracts
+    if ctx_limit >= 512:
+        min_out_reserve = min(chunk_tokens, max(256, ctx_limit // 3))
+        max_prompt_tokens = max(256, ctx_limit - min_out_reserve - 64)
+        # Conservative ~2.05 chars/token budget for mixed Cyrillic + code punctuation
+        max_total_chars = int(max_prompt_tokens * 2.05)
+        avail_user_chars = max(512, max_total_chars - len(system_prompt))
+        if len(eff_user_prompt) > avail_user_chars:
+            eff_user_prompt = _compact_upstream_output(eff_user_prompt, max_chars=avail_user_chars)
+
+    try:
+        res = session.generate(
+            eff_user_prompt,
+            max_tokens=chunk_tokens,
+            chat=True,
+            system=system_prompt,
+            reasoning_effort=reasoning_effort,
+            reset=True,
+            reuse=True,
+            cache=cache,
+            on_token=on_token,
+        )
+    except Exception as exc:
+        if "context_exceeded" not in str(exc).lower() or len(eff_user_prompt) <= 600:
+            raise
+        # One-shot compaction fallback if dense code punctuation still crossed context window
+        eff_user_prompt = _compact_upstream_output(eff_user_prompt, max_chars=max(512, int(len(eff_user_prompt) * 0.62)))
+        res = session.generate(
+            eff_user_prompt,
+            max_tokens=chunk_tokens,
+            chat=True,
+            system=system_prompt,
+            reasoning_effort=reasoning_effort,
+            reset=True,
+            reuse=True,
+            cache=False,
+            on_token=on_token,
+        )
+
+    parts: list[str] = [str(res.get("output") or "")]
+    input_tokens = int(res.get("input_tokens") or 0)
+    total_gen = int(res.get("generated_tokens") or 0)
+    total_decode_ms = float(res.get("decode_ms") or 0.0)
+    first_ttft_ms = float(res.get("ttft_ms") or 0.0)
+    peak_ws = int(res.get("host_peak_ws_bytes") or 0)
+    finish = str(res.get("finish_reason") or "stop")
+    rounds = 0
+    kv_continue_used = False
+
+    ready = getattr(session, "ready", None)
+    can_kv_continue = bool(
+        getattr(cfg, "reuse", True)
+        and isinstance(ready, dict)
+        and ready.get("kv_continue_v1") is True
+    )
+    max_cont = max(0, int(max_continuations)) if auto_continue else 0
+
+    while finish == "length" and rounds < max_cont:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        next_max = chunk_tokens
+        if ctx_limit > 0:
+            ctx_rem = ctx_limit - (input_tokens + total_gen) - 24
+            if ctx_rem < 32:
+                break
+            next_max = min(chunk_tokens, ctx_rem)
+        rounds += 1
+        if can_kv_continue:
+            nxt = session.generate(
+                eff_user_prompt,
+                max_tokens=next_max,
+                chat=True,
+                system=system_prompt,
+                reasoning_effort=reasoning_effort,
+                reset=False,
+                reuse=True,
+                cache=False,
+                continue_last=True,
+                on_token=on_token,
+            )
+            kv_continue_used = True
+            add = str(nxt.get("output") or "")
+        else:
+            so_far = "".join(parts)
+            cont_prompt = (
+                f"{eff_user_prompt}\n\n"
+                f"### Уже написанный фрагмент (НЕ повторяй его!)\n{so_far[-1800:]}\n\n"
+                "Продолжи строго с места обрыва до логического завершения. Ничего не повторяй заново."
+            )
+            nxt = session.generate(
+                cont_prompt,
+                max_tokens=next_max,
+                chat=True,
+                system=system_prompt,
+                reasoning_effort=reasoning_effort,
+                reset=True,
+                reuse=False,
+                cache=False,
+                on_token=on_token,
+            )
+            add = _trim_continuation_overlap(so_far, str(nxt.get("output") or ""))
+
+        if add:
+            parts.append(add)
+        gen_delta = int(nxt.get("generated_tokens") or 0)
+        total_gen += gen_delta
+        total_decode_ms += float(nxt.get("decode_ms") or 0.0)
+        peak_ws = max(peak_ws, int(nxt.get("host_peak_ws_bytes") or 0))
+        finish = str(nxt.get("finish_reason") or "stop")
+        if gen_delta == 0:
+            break
+
+    tps = round((total_gen - 1) / (total_decode_ms / 1000.0), 2) if (total_gen >= 2 and total_decode_ms > 0) else 0.0
+    return {
+        "output": "".join(parts),
+        "metrics": {
+            "tps": tps,
+            "ttft_ms": round(first_ttft_ms, 1),
+            "generated_tokens": total_gen,
+            "input_tokens": input_tokens,
+            "peak_ws_gib": round(peak_ws / (1024**3), 2),
+            "finish_reason": finish,
+            "continuations_used": rounds,
+            "kv_continue_used": kv_continue_used,
+            "backend": "nexus-native",
+            "model_scope": "local",
+        },
+    }
+
+
+_RE_HTML_ID = re.compile(r"""\bid\s*=\s*["']([A-Za-z_][\w-]*)["']""")
+_RE_HTML_CLASS = re.compile(r"""\bclass\s*=\s*["']([^"']+)["']""")
+_RE_VALID_CLASS = re.compile(r"^[A-Za-z_][\w-]*$")
+_RE_JS_GLOBAL = re.compile(r"""\b(?:window|globalThis)\.([A-Za-z_$][\w$]*)\s*=""")
+_RE_JS_FUNC = re.compile(r"""^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)""", re.MULTILINE)
+_RE_JS_CONST = re.compile(r"""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=""", re.MULTILINE)
+_RE_DATA_KEY = re.compile(r"""(?:^|[\{,\s])["']?([A-Za-z_][\w]{1,28})["']?\s*:\s*(?:["'\[\{0-9]|true\b|false\b|null\b)""")
+_RE_CSS_SEL = re.compile(r"""(?:^|[\s,}])([#.][A-Za-z_][\w-]*)(?=[\s,:{.#\[])""", re.MULTILINE)
+_RE_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+_RE_PY_SYM = re.compile(r"""^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)""", re.MULTILINE)
+
+_CONTRACT_NOISE_KEYS = frozenset(
+    {
+        "http",
+        "https",
+        "color",
+        "background",
+        "display",
+        "padding",
+        "margin",
+        "border",
+        "width",
+        "height",
+        "position",
+        "font",
+        "flex",
+        "grid",
+        "gap",
+        "top",
+        "left",
+        "right",
+        "bottom",
+        "opacity",
+        "cursor",
+        "overflow",
+        "transition",
+        "transform",
+        "content",
+        "outline",
+        "inset",
+        "align",
+        "justify",
+        "stroke",
+        "fill",
+    }
+)
+
+
+def _dedupe_cap(items: list[str], limit: int) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            out.append(it)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def extract_artifact_contract(text: str) -> dict[str, list[str]]:
+    """Extract cross-node interface contract (HTML #ids/.classes, JS globals/fields, CSS selectors, Python defs)."""
+    src = (text or "").strip()
+    if not src:
+        return {}
+    contract: dict[str, list[str]] = {}
+
+    html_ids = _dedupe_cap([f"#{m}" for m in _RE_HTML_ID.findall(src)], 36)
+    if html_ids:
+        contract["html_ids"] = html_ids
+
+    raw_classes: list[str] = []
+    for grp in _RE_HTML_CLASS.findall(src):
+        for tok in grp.split():
+            if _RE_VALID_CLASS.match(tok):
+                raw_classes.append(f".{tok}")
+    html_classes = _dedupe_cap(raw_classes, 44)
+    if html_classes:
+        contract["html_classes"] = html_classes
+
+    js_syms: list[str] = []
+    for m in _RE_JS_GLOBAL.findall(src):
+        js_syms.append(f"window.{m}")
+    for m in _RE_JS_FUNC.findall(src):
+        js_syms.append(f"{m}()")
+    for m in _RE_JS_CONST.findall(src):
+        if m.isupper() or len(m) >= 4:
+            js_syms.append(m)
+    js_symbols = _dedupe_cap(js_syms, 28)
+    if js_symbols:
+        contract["js_symbols"] = js_symbols
+
+    # Only collect data keys when JS/JSON object structure is present (avoids false positives on plain CSS/prose)
+    if "{" in src and (":" in src) and (
+        bool(js_symbols) or ("[" in src and "]" in src) or ('":' in src) or ("':" in src)
+    ):
+        dkeys = [k for k in _RE_DATA_KEY.findall(src) if k.lower() not in _CONTRACT_NOISE_KEYS]
+        data_keys = _dedupe_cap(dkeys, 28)
+        if data_keys:
+            contract["data_keys"] = data_keys
+
+    if "{" in src and (":" in src) and (";" in src):
+        css_sels = [s for s in _RE_CSS_SEL.findall(src) if not _RE_HEX_COLOR.match(s)]
+        css_selectors = _dedupe_cap(css_sels, 36)
+        if css_selectors and not (html_ids and "<style" not in src.lower()):
+            contract["css_selectors"] = css_selectors
+
+    py_symbols = _dedupe_cap(_RE_PY_SYM.findall(src), 28)
+    if py_symbols:
+        contract["py_symbols"] = py_symbols
+
+    return contract
+
+
+def format_artifact_contract(contract: dict[str, list[str]], *, max_chars: int = 900) -> str:
+    """Format an extracted artifact contract into a compact prompt header for downstream nodes."""
+    if not contract:
+        return ""
+    labels = (
+        ("html_ids", "HTML #id"),
+        ("html_classes", "HTML .class"),
+        ("js_symbols", "JS символы"),
+        ("data_keys", "Поля данных"),
+        ("css_selectors", "CSS селекторы"),
+        ("py_symbols", "Python символы"),
+    )
+    lines: list[str] = []
+    used = 0
+    for key, label in labels:
+        vals = contract.get(key)
+        if not vals:
+            continue
+        line = f"- {label}: {', '.join(vals)}"
+        if used + len(line) > max_chars and lines:
+            rem = max(0, max_chars - used - 4)
+            if rem > len(label) + 12:
+                lines.append(line[:rem].rstrip(", ") + "...")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+def _compact_upstream_output(text: str, *, max_chars: int = 3600) -> str:
+    """Bound large upstream artifacts while keeping both opening declarations and closing structure."""
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    head_len = int(max_chars * 0.62)
+    tail_len = max(200, max_chars - head_len - 80)
+    omitted = max(0, len(text) - head_len - tail_len)
+    return f"{text[:head_len].rstrip()}\n\n... [сжато {omitted} символов; точные имена см. в Авто-контракте выше] ...\n\n{text[-tail_len:].lstrip()}"
+
+
 class SharedDepartmentMemory:
     """Thread-safe shared blackboard + persistent O(1)-VRAM ``NexusMemory`` for all agents in a Department."""
 
@@ -431,6 +785,9 @@ class SharedDepartmentMemory:
             return
         with self._lock:
             self.outputs[node_id] = cleaned
+            contract = extract_artifact_contract(cleaned)
+            if contract:
+                self.blackboard[f"contract:{node_id}"] = contract
             entry = {
                 "run_id": run_id,
                 "node_id": node_id,
@@ -443,26 +800,41 @@ class SharedDepartmentMemory:
             if len(self._notes) > 64:
                 self._notes = self._notes[-64:]
             if self._mem is not None:
-                header = f"[dept:{run_id or 'live'} | {node_name} ({role or node_id})]"
-                self._mem.ingest(f"{header} {cleaned[:2800]}")
+                header = f"[dept:{run_id or 'live'} | node:{node_id} | {node_name} ({role or node_id})]"
+                c_txt = format_artifact_contract(contract, max_chars=500)
+                body = f"{c_txt}\n{cleaned[:2300]}" if c_txt else cleaned[:2800]
+                self._mem.ingest(f"{header} {body}")
 
-    def recall(self, query: str, *, top_k: int = 4, max_chars: int = 1600) -> str:
+    def recall(
+        self,
+        query: str,
+        *,
+        top_k: int = 4,
+        max_chars: int = 1600,
+        exclude_node_ids: set[str] | None = None,
+    ) -> str:
+        skip = {str(x) for x in (exclude_node_ids or ()) if x}
         with self._lock:
             parts: list[str] = []
             used = 0
             if self._mem is not None and (query or "").strip():
-                hits = self._mem.search_cold(query, top_k=top_k, max_chars=max_chars)
+                hits = self._mem.search_cold(query, top_k=top_k + len(skip), max_chars=max_chars * 2)
                 for h in hits:
                     ex = str(h.get("excerpt") or "").strip()
                     if not ex:
+                        continue
+                    if skip and any(f"| node:{nid} |" in ex for nid in skip):
                         continue
                     line = f"- {ex}"
                     if used + len(line) > max_chars and parts:
                         break
                     parts.append(line)
                     used += len(line) + 1
+                    if len(parts) >= top_k:
+                        break
             if not parts and self._notes:
-                for n in self._notes[-min(top_k, 4) :]:
+                candidates = [n for n in self._notes if n.get("node_id") not in skip]
+                for n in candidates[-min(top_k, 4) :]:
                     line = f"- [{n['name']}] {n['snippet']}"
                     if used + len(line) > max_chars and parts:
                         break
@@ -529,6 +901,7 @@ class ModelInstancePool:
         self._idle_by_key: dict[str, deque[tuple[int, Any]]] = {}
         self._next_slot_id = 1
         self._active_count = 0
+        self._spawning_count = 0
         self._closed = False
 
     def _total_idle_locked(self) -> int:
@@ -567,13 +940,18 @@ class ModelInstancePool:
                         return slot_id, worker
 
                     # Check live RAM/VRAM safety headroom before spawning an additional local worker
-                    need_evict = (self._active_count + self._total_idle_locked()) >= self.max_instances
-                    if not need_evict and self._can_spawn_fn is not None and (self._active_count + self._total_idle_locked()) >= 1:
+                    total_slots = self._active_count + self._total_idle_locked() + self._spawning_count
+                    need_evict = total_slots >= self.max_instances
+                    if need_evict and self._total_idle_locked() == 0 and self._spawning_count > 0:
+                        # A background prewarm slot is finishing right now — wait briefly to reuse it!
+                        self._cond.wait(timeout=0.5)
+                        continue
+                    if not need_evict and self._can_spawn_fn is not None and total_slots >= 1:
                         ok_spawn, _ = self._can_spawn_fn(model_key)
                         if not ok_spawn:
                             if self._total_idle_locked() > 0:
                                 need_evict = True
-                            elif self._active_count > 0:
+                            elif self._active_count > 0 or self._spawning_count > 0:
                                 # Wait for an active local instance to finish instead of violating the 2 GiB RAM / 1 GiB VRAM floor!
                                 self._cond.wait(timeout=1.5)
                                 continue
@@ -611,6 +989,46 @@ class ModelInstancePool:
         self._sem.release()
         if should_close:
             self._close_quietly(worker)
+
+    def prewarm_async(self, model_key: str, target_slots: int = 2) -> list[threading.Thread]:
+        """Pre-warm additional idle worker slots in background (strictly gated by RAM/VRAM guard)."""
+        goal = min(max(1, int(target_slots)), self.max_instances)
+        threads: list[threading.Thread] = []
+
+        def _warm_one(slot_id: int) -> None:
+            worker = None
+            try:
+                worker = self._factory(slot_id, model_key)
+            except Exception:
+                worker = None
+            should_close = False
+            with self._cond:
+                self._spawning_count = max(0, self._spawning_count - 1)
+                if worker is not None:
+                    if self._closed or (self._active_count + self._total_idle_locked()) >= self.max_instances:
+                        should_close = True
+                    else:
+                        self._idle_by_key.setdefault(model_key, deque()).append((slot_id, worker))
+                self._cond.notify_all()
+            if should_close:
+                self._close_quietly(worker)
+
+        with self._cond:
+            if self._closed:
+                return threads
+            while (self._active_count + self._total_idle_locked() + self._spawning_count) < goal:
+                total_now = self._active_count + self._total_idle_locked() + self._spawning_count
+                if self._can_spawn_fn is not None and total_now >= 1:
+                    ok_spawn, _ = self._can_spawn_fn(model_key)
+                    if not ok_spawn:
+                        break
+                slot_id = self._next_slot_id
+                self._next_slot_id += 1
+                self._spawning_count += 1
+                t = threading.Thread(target=_warm_one, args=(slot_id,), daemon=True, name=f"nexus-prewarm-{slot_id}")
+                t.start()
+                threads.append(t)
+        return threads
 
     def close_all(self) -> None:
         to_close: list[Any] = []
@@ -684,8 +1102,11 @@ def _build_node_prompts(
     task: str,
     upstream_results: list[tuple[DepartmentNode, NodeExecutionResult]],
     shared_recall: str,
+    *,
+    upstream_contracts: dict[str, dict[str, list[str]]] | None = None,
+    max_total_upstream_chars: int = 2800,
 ) -> tuple[str, str]:
-    """Assemble focused system & user prompts with upstream outputs and shared department memory."""
+    """Assemble focused system & user prompts with upstream contracts, bounded total budget & shared memory."""
     role_hdr = f" ({node.role})" if node.role else ""
     instructions = (node.instructions or "").strip()
     # Support explicit {{node_id}} interpolation inside node instructions
@@ -694,7 +1115,7 @@ def _build_node_prompts(
 
     sys_parts = [
         f"Ты участник отдела Nexus: **{node.name}**{role_hdr}.",
-        "Выполни строго свою часть работы чётко, конкретно и без воды, опираясь на задачу, данные предыдущих этапов и общую память отдела.",
+        "Выполни строго свою часть работы чётко, конкретно и без воды, опираясь на задачу, контракты предыдущих этапов и общую память отдела.",
     ]
     if instructions:
         sys_parts.append(f"Инструкции роли:\n{instructions}")
@@ -703,9 +1124,23 @@ def _build_node_prompts(
     user_parts = [f"### Общая задача отдела\n{task.strip()}"]
     if upstream_results:
         blocks = []
+        contracts_map = upstream_contracts or {}
+        per_parent_cap = max(650, int(max_total_upstream_chars) // max(1, len(upstream_results)))
         for parent_node, parent_res in upstream_results:
             p_role = f" ({parent_node.role})" if parent_node.role else ""
-            blocks.append(f"#### От «{parent_node.name}»{p_role} [{parent_node.id}]\n{parent_res.output}")
+            contract = contracts_map.get(parent_node.id)
+            if contract is None:
+                contract = extract_artifact_contract(parent_res.output)
+            contract_txt = format_artifact_contract(contract, max_chars=650)
+            body = _compact_upstream_output(parent_res.output, max_chars=per_parent_cap)
+            if contract_txt:
+                blocks.append(
+                    f"#### От «{parent_node.name}»{p_role} [{parent_node.id}]\n"
+                    f"[Авто-контракт артефакта — используй строго эти ID, классы, ключи и имена]\n{contract_txt}\n\n"
+                    f"{body}"
+                )
+            else:
+                blocks.append(f"#### От «{parent_node.name}»{p_role} [{parent_node.id}]\n{body}")
         user_parts.append("### Входные результаты предыдущих узлов\n" + "\n\n".join(blocks))
     if shared_recall:
         user_parts.append(f"### Общая память отдела (NexusMemory)\n{shared_recall}")
@@ -822,9 +1257,23 @@ class DepartmentRunner:
                 shared_recall = ""
                 if mem is not None and graph.shared_memory_enabled and node.use_shared_memory:
                     q_text = f"{task} {node.role} {node.instructions[:200]}".strip()
-                    shared_recall = mem.recall(q_text, top_k=4, max_chars=1600)
+                    direct_ids = {p_node.id for p_node, _ in upstream_pairs}
+                    shared_recall = mem.recall(q_text, top_k=3, max_chars=900, exclude_node_ids=direct_ids)
 
-                sys_p, usr_p = _build_node_prompts(node, task, upstream_pairs, shared_recall)
+                upstream_contracts: dict[str, dict[str, list[str]]] = {}
+                if mem is not None:
+                    for p_node, _ in upstream_pairs:
+                        c = mem.get_fact(f"contract:{p_node.id}")
+                        if isinstance(c, dict) and c:
+                            upstream_contracts[p_node.id] = c
+
+                sys_p, usr_p = _build_node_prompts(
+                    node,
+                    task,
+                    upstream_pairs,
+                    shared_recall,
+                    upstream_contracts=upstream_contracts,
+                )
                 ctx_info = {
                     "run_id": run_id,
                     "graph_id": graph.id,

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.78] - 2026-12-18
+
+### Department Engine Empirical Optimization (Auto-Continue KV/SSM, Artifact Contracts, Prewarm, Dynamic RAM Cap & Prefill Dedup)
+- **Zero-Prefill KV/SSM Auto-Continuation & Context Guard (`nexus_simple/runtimes/department.py`, `nexus_simple/runtimes/__init__.py`):**
+  - Added `auto_continue` & `max_continuations` fields to `DepartmentNode` and `generate_with_auto_continue()`, seamlessly continuing `finish_reason == "length"` turns via native `kv_continue_v1` (`continue_last=True, reset=False`) with zero re-prefill and zero merge-seam duplication (plus overlap-trimming text fallback for non-KV backends).
+  - Added proactive context-window budgeting and 1-shot `context_exceeded` recovery so multi-parent DAG waves stay safely within `config.context`.
+  - Added `recommended_department_timeout()` so long multi-pass code-gen turns never hit premature 180s request timeouts.
+- **Cross-Node Artifact Contracts & Recall Deduplication (`nexus_simple/runtimes/department.py`):**
+  - Added `extract_artifact_contract()` and `format_artifact_contract()` (extracting HTML `#ids`/`.classes`, JS `window.*`/functions/data schema keys, CSS selectors, Python symbols), auto-persisted into `SharedDepartmentMemory` under `contract:{node_id}` and injected into downstream node prompts.
+  - Added `exclude_node_ids` deduplication to `SharedDepartmentMemory.recall()` and a bounded total upstream budget in `_build_node_prompts()`, eliminating duplicate parent prefill (`-28%` to `-55%` prompt size, `-33%` TTFT).
+- **Dynamic Safe RAM Cap & Background Pool Pre-warming (`nexus_simple/runtimes/department.py`):**
+  - Added `compute_slot_ram_cap_mib()` to avoid `VirtualUnlock` thrashing when abundant RAM is free (up to `6144 MiB`/slot) while strictly enforcing the `>= 2 GiB RAM` hard safety floor.
+  - Added `ModelInstancePool.prewarm_async()` (gated by `can_spawn_fn` and leak-free on `close_all()`), reducing Wave 2/3 parallel slot acquire wait from `6–11 s` to `0.0 s`.
+- **Tests (`tests/test_department_graph.py`):**
+  - Expanded to 15 tests covering dynamic slot RAM caps, timeout scaling, artifact contract extraction/injection, zero-prefill KV auto-continuation & fallback, recall deduplication, `context_exceeded` resilience, and guarded async pool pre-warming.
+
 ## [0.8.77] - 2026-12-18
 
 ### Infinite Context Continuity: Cyrillic WorkingMemory Tracking & Pronoun-Expanded Cold Escalation

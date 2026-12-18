@@ -18,7 +18,12 @@ from nexus_simple.runtimes import (
     SharedDepartmentMemory,
     builtin_department_templates,
     check_runtime_headroom,
+    compute_slot_ram_cap_mib,
     estimate_safe_instances,
+    extract_artifact_contract,
+    format_artifact_contract,
+    generate_with_auto_continue,
+    recommended_department_timeout,
 )
 
 
@@ -320,6 +325,240 @@ class DepartmentGraphTests(unittest.TestCase):
         pool.release("model_b", s2, w2)
         pool.close_all()
         self.assertEqual(len(closed), 2)
+
+    def test_compute_slot_ram_cap_and_recommended_timeout(self) -> None:
+        # Abundant RAM (22 GiB free) with 2 workers -> lifts cap to 6144 MiB (eliminates VirtualUnlock thrashing)
+        self.assertEqual(compute_slot_ram_cap_mib(22528, effective_workers=2), 6144)
+        # Medium RAM (11 GiB free) with 2 workers -> (11264 - 2048 - 1024) // 2 = 4096 MiB
+        self.assertEqual(compute_slot_ram_cap_mib(11264, effective_workers=2), 4096)
+        # Tight RAM (6 GiB free) with 2 workers -> respects >=2048 MiB floor
+        self.assertLessEqual(compute_slot_ram_cap_mib(6144, effective_workers=2), 2560)
+        # Even if caller passes ram_reserve_mib=0, 2048 MiB floor still applies!
+        self.assertEqual(compute_slot_ram_cap_mib(7168, effective_workers=1, ram_reserve_mib=0), 4608)
+        # Safe timeouts for long code-gen turns
+        self.assertGreaterEqual(recommended_department_timeout(1024, 2), 420.0)
+        self.assertGreater(recommended_department_timeout(2048, 3), recommended_department_timeout(512, 1))
+
+    def test_extract_artifact_contract_and_runner_injection(self) -> None:
+        html_out = (
+            '<div id="catalogGrid" class="grid catalog-grid">'
+            '<aside id="cartDrawer" class="cart-drawer open"></aside>'
+            '<div id="profileModal" class="modal hidden"></div></div>'
+        )
+        js_out = (
+            'window.CATALOG_DATA = [{ id: "g1", title: "Cyber", price: 1490, sampleKey: "CYBR-1234" }];\n'
+            'function renderCart() { return true; }\n'
+        )
+        css_out = "#cartDrawer, .cart-drawer { background: #0d1117; color: #ffffff; }\n.modal.open { display: flex; }"
+        py_out = "class StoreEngine:\n    pass\ndef build_index():\n    return 1\n"
+
+        c_html = extract_artifact_contract(html_out)
+        self.assertIn("#catalogGrid", c_html["html_ids"])
+        self.assertIn("#cartDrawer", c_html["html_ids"])
+        self.assertIn(".cart-drawer", c_html["html_classes"])
+        self.assertIn(".modal", c_html["html_classes"])
+
+        c_js = extract_artifact_contract(js_out)
+        self.assertIn("window.CATALOG_DATA", c_js["js_symbols"])
+        self.assertIn("renderCart()", c_js["js_symbols"])
+        self.assertIn("sampleKey", c_js["data_keys"])
+
+        c_css = extract_artifact_contract(css_out)
+        self.assertIn("#cartDrawer", c_css["css_selectors"])
+        self.assertIn(".cart-drawer", c_css["css_selectors"])
+        self.assertNotIn("#0d1117", c_css["css_selectors"])
+
+        c_py = extract_artifact_contract(py_out)
+        self.assertEqual(c_py["py_symbols"], ["StoreEngine", "build_index"])
+        self.assertIn("HTML #id:", format_artifact_contract(c_html))
+
+        # Verify DepartmentRunner auto-records contract:{id} and injects it + compresses huge upstream
+        g = DepartmentGraph(
+            id="contract_dag",
+            name="Contract Test",
+            nodes=[
+                DepartmentNode(id="html_node", name="HTML"),
+                DepartmentNode(id="css_node", name="CSS"),
+            ],
+            edges=[DepartmentEdge(source="html_node", target="css_node")],
+        )
+        seen_css_prompt = ""
+        huge_html = html_out + ("\n<!-- pad -->" * 500) + '\n<footer id="siteFooter"></footer>'
+
+        def exec_fn(node: DepartmentNode, user_p: str, _sys_p: str, _slot: int, _ctx: dict) -> str:
+            nonlocal seen_css_prompt
+            if node.id == "html_node":
+                return huge_html
+            seen_css_prompt = user_p
+            return ".cart-drawer { display: block; }"
+
+        mem = SharedDepartmentMemory(save_dir=None, namespace="contract_mem")
+        try:
+            res = DepartmentRunner().run(g, "Build site", executor_fn=exec_fn, shared_memory=mem, max_workers=1)
+            self.assertEqual(res.status, "done")
+            stored_contract = mem.get_fact("contract:html_node")
+            self.assertIsInstance(stored_contract, dict)
+            self.assertIn("#siteFooter", stored_contract["html_ids"])
+            self.assertIn("Авто-контракт артефакта", seen_css_prompt)
+            self.assertIn(".cart-drawer", seen_css_prompt)
+            self.assertIn("сжато", seen_css_prompt)
+            self.assertLess(len(seen_css_prompt), len(huge_html))
+        finally:
+            mem.close()
+
+    def test_generate_with_auto_continue_kv_and_fallback(self) -> None:
+        class FakeKVSession:
+            ready = {"kv_continue_v1": True}
+            config = type("Cfg", (), {"context": 4096, "reuse": True})()
+
+            def __init__(self) -> None:
+                self.calls: list[dict] = []
+
+            def generate(self, prompt: str, **kw):
+                self.calls.append({"prompt": prompt, **kw})
+                idx = len(self.calls)
+                if idx == 1:
+                    return {
+                        "output": "part1-",
+                        "input_tokens": 200,
+                        "generated_tokens": 100,
+                        "decode_ms": 5000.0,
+                        "ttft_ms": 400.0,
+                        "host_peak_ws_bytes": 3 * 1024**3,
+                        "finish_reason": "length",
+                    }
+                if idx == 2:
+                    return {
+                        "output": "part2-",
+                        "input_tokens": 1,
+                        "generated_tokens": 100,
+                        "decode_ms": 5000.0,
+                        "ttft_ms": 20.0,
+                        "host_peak_ws_bytes": 3 * 1024**3,
+                        "finish_reason": "length",
+                    }
+                return {
+                    "output": "part3-END",
+                    "input_tokens": 1,
+                    "generated_tokens": 50,
+                    "decode_ms": 2500.0,
+                    "ttft_ms": 20.0,
+                    "host_peak_ws_bytes": 3 * 1024**3,
+                    "finish_reason": "stop",
+                }
+
+        kv_sess = FakeKVSession()
+        out = generate_with_auto_continue(kv_sess, "Write full app", max_tokens=100, max_continuations=3)
+        self.assertEqual(out["output"], "part1-part2-part3-END")
+        self.assertEqual(len(kv_sess.calls), 3)
+        self.assertTrue(kv_sess.calls[1]["continue_last"])
+        self.assertFalse(kv_sess.calls[1]["reset"])
+        self.assertTrue(kv_sess.calls[2]["continue_last"])
+        self.assertEqual(out["metrics"]["continuations_used"], 2)
+        self.assertTrue(out["metrics"]["kv_continue_used"])
+        self.assertEqual(out["metrics"]["finish_reason"], "stop")
+        self.assertEqual(out["metrics"]["generated_tokens"], 250)
+
+        # Fallback session without kv_continue_v1 trims duplicate seam overlap
+        class FakePlainSession:
+            ready = {}
+            config = type("Cfg", (), {"context": 4096, "reuse": False})()
+
+            def __init__(self) -> None:
+                self.n = 0
+
+            def generate(self, prompt: str, **kw):
+                self.n += 1
+                if self.n == 1:
+                    return {"output": "function renderCart() { const x = 1;", "generated_tokens": 20, "decode_ms": 1000.0, "finish_reason": "length"}
+                return {"output": "const x = 1; return x; }", "generated_tokens": 10, "decode_ms": 500.0, "finish_reason": "stop"}
+
+        fb = generate_with_auto_continue(FakePlainSession(), "Write JS", max_tokens=64, max_continuations=2)
+        self.assertEqual(fb["output"], "function renderCart() { const x = 1; return x; }")
+        self.assertFalse(fb["metrics"]["kv_continue_used"])
+        self.assertEqual(fb["metrics"]["continuations_used"], 1)
+
+    def test_pool_prewarm_async_and_guard(self) -> None:
+        created: list[int] = []
+        closed: list[int] = []
+
+        def factory(sid: int, _key: str):
+            time.sleep(0.03)
+            created.append(sid)
+            return sid
+
+        pool = ModelInstancePool(max_instances=2, factory=factory, closer=lambda w: closed.append(w))
+        threads = pool.prewarm_async("qwen4", target_slots=2)
+        self.assertEqual(len(threads), 2)
+        for t in threads:
+            t.join(timeout=2.0)
+        self.assertEqual(len(created), 2)
+
+        # Both acquisitions hit already-warm slots (no extra spawns!)
+        s1, w1 = pool.acquire("qwen4")
+        s2, w2 = pool.acquire("qwen4")
+        self.assertEqual(len(created), 2)
+        pool.release("qwen4", s1, w1)
+        pool.release("qwen4", s2, w2)
+        pool.close_all()
+        self.assertEqual(len(closed), 2)
+
+        # Guarded prewarm must NEVER exceed safe RAM/VRAM floor
+        created2: list[int] = []
+        pool_guarded = ModelInstancePool(
+            max_instances=3,
+            factory=lambda sid, _k: (created2.append(sid) or sid),
+            can_spawn_fn=lambda _k: (False, "RAM guard"),
+        )
+        t_list = pool_guarded.prewarm_async("qwen4", target_slots=3)
+        for t in t_list:
+            t.join(timeout=2.0)
+        self.assertEqual(len(created2), 1)
+        pool_guarded.close_all()
+
+        # Node auto_continue round-trip
+        n = DepartmentNode.from_dict({"id": "c1", "name": "Coder", "auto_continue": False, "max_continuations": 4})
+        self.assertFalse(n.auto_continue)
+        self.assertEqual(n.max_continuations, 4)
+
+    def test_recall_dedup_and_context_exceeded_resilience(self) -> None:
+        mem = SharedDepartmentMemory(save_dir=None, namespace="dedup_mem")
+        try:
+            mem.record("p1", "Catalog", "Data", "window.CATALOG_DATA = [{ id: 'g1', sampleKey: 'AAA' }];", run_id="r1")
+            mem.record("p2", "Other", "Note", "Дополнительный факт о доставке за 5 секунд.", run_id="r1")
+            r_all = mem.recall("CATALOG_DATA доставка", top_k=4)
+            self.assertIn("CATALOG_DATA", r_all)
+            r_dedup = mem.recall("CATALOG_DATA доставка", top_k=4, exclude_node_ids={"p1"})
+            self.assertNotIn("node:p1", r_dedup)
+            self.assertIn("доставке", r_dedup)
+        finally:
+            mem.close()
+
+        # Verify generate_with_auto_continue proactively compacts huge prompt & survives context_exceeded
+        class TightCtxSession:
+            def __init__(self) -> None:
+                self.ready = {"kv_continue_v1": True}
+                self.config = type("Cfg", (), {"context": 1024, "reuse": True})()
+                self.calls = 0
+
+            def generate(self, prompt: str, **kw):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("EngineError: context_exceeded")
+                return {
+                    "output": f"OK_LEN={len(prompt)}",
+                    "input_tokens": 300,
+                    "generated_tokens": 12,
+                    "decode_ms": 600.0,
+                    "finish_reason": "stop",
+                }
+
+        sess = TightCtxSession()
+        huge_prompt = "HEADER " + ("x" * 12000) + " TAIL"
+        out = generate_with_auto_continue(sess, huge_prompt, max_tokens=256)
+        self.assertEqual(sess.calls, 2)
+        self.assertTrue(out["output"].startswith("OK_LEN="))
+        self.assertLess(int(out["output"].split("=")[1]), 2000)
 
 
 if __name__ == "__main__":

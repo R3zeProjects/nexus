@@ -44,6 +44,11 @@ __all__ = [
     "MIN_SAFE_VRAM_RESERVE_MIB",
     "CLOUD_PROVIDER_PRESETS",
     "check_runtime_headroom",
+    "compute_slot_ram_cap_mib",
+    "recommended_department_timeout",
+    "generate_with_auto_continue",
+    "extract_artifact_contract",
+    "format_artifact_contract",
     "estimate_safe_instances",
     "builtin_department_templates",
 ]
@@ -85,6 +90,11 @@ _DEPARTMENT_EXPORTS = frozenset({
     "MIN_SAFE_VRAM_RESERVE_MIB",
     "CLOUD_PROVIDER_PRESETS",
     "check_runtime_headroom",
+    "compute_slot_ram_cap_mib",
+    "recommended_department_timeout",
+    "generate_with_auto_continue",
+    "extract_artifact_contract",
+    "format_artifact_contract",
     "estimate_safe_instances",
     "builtin_department_templates",
 })
