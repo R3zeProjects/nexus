@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -26,6 +27,7 @@ _IDENT_RE = re.compile(
 )
 _QUOTED_RE = re.compile(r"['\"`]([^'\"`\n]{2,64})['\"`]")
 _NUMBER_UNIT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:MHz|kHz|Hz|ms|s|K|KB|MB|GB|TB|%|px)?\b", re.I)
+_ALNUM_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+")
 
 _STOP_FOCUS = frozenset({
     "the", "and", "for", "with", "from", "that", "this", "what", "which", "when", "where",
@@ -234,6 +236,7 @@ class HotColdContextManager:
         self._has_fts5 = False
         self._last_search_texts_read = 0
         self._probe_cache: OrderedDict[tuple[Any, ...], tuple[tuple[int, float], ...]] = OrderedDict()
+        self._parsed_meta_cache: dict[int, tuple[frozenset[str], tuple[str, ...]]] = {}
         self._stats = {
             "hot_hits": 0,
             "cold_searches": 0,
@@ -299,6 +302,7 @@ class HotColdContextManager:
         self._cold_hashes.clear()
         self._df.clear()
         self._probe_cache.clear()
+        self._parsed_meta_cache.clear()
         self._cold_count = 0
 
         _r3.hydrate_stats(self)
@@ -577,7 +581,7 @@ class HotColdContextManager:
                     lookup_terms.add(w)
             for m in _COMPOUND_IDENT_RE.finditer(src):
                 lookup_terms.add(m.group(0).casefold())
-            for tok in re.findall(r"[A-Za-zА-Яа-яЁё0-9]+", src):
+            for tok in _ALNUM_WORD_RE.findall(src):
                 parts = _CAMEL_PART_RE.findall(tok)
                 if len(parts) > 1:
                     for part in parts:
@@ -610,7 +614,11 @@ class HotColdContextManager:
         sql_limit = max(candidate_cap * 2, 64)
         for i in range(0, len(term_items), 150):
             chunk = term_items[i : i + 150]
-            rows = _r3.exact_shortcut(self._conn, self.namespace, chunk, sql_limit, self._df, self._cold_count)
+            rows = (
+                _r3.exact_shortcut(self._conn, self.namespace, chunk, sql_limit, self._df, self._cold_count)
+                if (len(chunk) == 1 or self._cold_count > 1000)
+                else None
+            )
             if rows is None:
                 values_sql = ",".join("(?,?)" for _ in chunk)
                 params: list[Any] = []
@@ -633,20 +641,34 @@ class HotColdContextManager:
 
         # Substring safety net via FTS5 trigram for focus/missing fragments >=3 chars not directly matched in postings.
         if self._has_fts5:
-            fts_probes: list[str] = []
+            uniq_cands: list[str] = []
+            seen_cands: set[str] = set()
+            plain_cands: list[str] = []
             for ft in [*missing_low, *focus_low]:
                 clean_ft = ft.strip()
-                if len(clean_ft) < 3:
+                if len(clean_ft) < 3 or clean_ft in seen_cands:
                     continue
-                if "_" in clean_ft or "." in clean_ft or "-" in clean_ft:
-                    fts_probes.append(clean_ft)
-                    continue
-                has_exact = self._conn.execute(
-                    "SELECT 1 FROM cold_postings WHERE namespace = ? AND term = ? LIMIT 1",
-                    (self.namespace, clean_ft),
-                ).fetchone()
-                if has_exact is None:
-                    fts_probes.append(clean_ft)
+                seen_cands.add(clean_ft)
+                uniq_cands.append(clean_ft)
+                if "_" not in clean_ft and "." not in clean_ft and "-" not in clean_ft:
+                    plain_cands.append(clean_ft)
+
+            found_exact: set[str] = set()
+            if plain_cands:
+                ph = ",".join("?" * len(plain_cands))
+                found_exact = {
+                    row[0]
+                    for row in self._conn.execute(
+                        f"SELECT DISTINCT term FROM cold_postings WHERE namespace = ? AND term IN ({ph})",
+                        [self.namespace, *plain_cands],
+                    )
+                }
+
+            fts_probes = [
+                ft
+                for ft in uniq_cands
+                if ("_" in ft or "." in ft or "-" in ft) or (ft not in found_exact)
+            ]
             for ft in fts_probes[:8]:
                 phrase = '"' + ft.replace('"', '""') + '"'
                 try:
@@ -666,12 +688,12 @@ class HotColdContextManager:
         if not cand_scores:
             return []
 
-        ranked = sorted(
-            cand_scores.keys(),
-            key=lambda rid: (cand_scores[rid], cand_hits.get(rid, 0), rid),
-            reverse=True,
+        top_pairs = heapq.nlargest(
+            candidate_cap,
+            cand_scores.items(),
+            key=lambda kv: (kv[1], cand_hits.get(kv[0], 0), kv[0]),
         )
-        return ranked[:candidate_cap]
+        return [rid for rid, _ in top_pairs]
 
     def _score_cold_rows_unlocked(
         self,
@@ -698,12 +720,20 @@ class HotColdContextManager:
             if excl_low and len(text) <= 700 and text.strip().casefold() in excl_low:
                 continue
             low_txt = text.casefold()
-            try:
-                rec_toks = set(json.loads(tok_json))
-                entities = tuple(str(e) for e in json.loads(ent_json))
-            except ValueError:
-                rec_toks = set(_lang_terms(text))
-                entities = ()
+            rid_i = int(rid)
+            cached_meta = self._parsed_meta_cache.get(rid_i)
+            if cached_meta is not None:
+                rec_toks, entities = cached_meta
+            else:
+                try:
+                    rec_toks = frozenset(json.loads(tok_json))
+                    entities = tuple(str(e) for e in json.loads(ent_json))
+                except ValueError:
+                    rec_toks = frozenset(_lang_terms(text))
+                    entities = ()
+                if len(self._parsed_meta_cache) >= 4096:
+                    self._parsed_meta_cache.clear()
+                self._parsed_meta_cache[rid_i] = (rec_toks, entities)
 
             overlap_stems = q_stems & rec_toks
             score = sum(idf_map[term] for term in overlap_stems)
@@ -1022,6 +1052,7 @@ class HotColdContextManager:
             self._cold_hashes.clear()
             self._df.clear()
             self._probe_cache.clear()
+            self._parsed_meta_cache.clear()
             self._archive_rev += 1
             self._cold_count = 0
 

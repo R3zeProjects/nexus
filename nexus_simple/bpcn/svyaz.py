@@ -94,24 +94,63 @@ class MergeCore(FullISB):
                 h,p,st,a=self.execute(inp,MergeState(*ss));return h,p,*st,a
             h,p,*ss,a=checkpoint(f,xx,*s,use_reentrant=False);s=MergeState(*ss);hs.append(h);ps.append(p);aux=aux+a
         return torch.cat(hs,1),torch.cat(ps,1),s,aux
+    def _eval_cached_tensors(self, packed):
+        """Return cached eval-only (w, in_w, rates_h, rates_m, group_eq1), invalidated on any mutation."""
+        cache = getattr(self, "_eval_cache", None)
+        w_key = (
+            ("packed", id(packed))
+            if packed is not None
+            else (id(self.w), getattr(self.w, "_version", -1), id(self.mask), getattr(self.mask, "_version", -1))
+        )
+        in_w_t = self.input.weight
+        key = (
+            w_key,
+            id(in_w_t),
+            getattr(in_w_t, "_version", -1),
+            id(self.input_route),
+            getattr(self.input_route, "_version", -1),
+            id(self.rate_logits),
+            getattr(self.rate_logits, "_version", -1),
+            id(self.group),
+            getattr(self.group, "_version", -1),
+        )
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        w = packed if packed is not None else (self.w * self.mask)
+        in_w = in_w_t * self.input_route
+        rates_h, rates_m = self.rates()
+        group_eq1 = self.group == 1
+        val = (w, in_w, rates_h, rates_m, group_eq1)
+        self._eval_cache = (key, val)
+        return val
+
     def execute(self,x,state=None):
         flags=self.train_flags;state=self.initial_state(x) if state is None else state;h,m,mem,longmem,started=state;b,t,_=x.shape
         packed=getattr(self,'_packed_w',None)
         if packed is not None:
             if torch.is_grad_enabled() or self.training or x.device.type!='cpu' or x.dtype!=torch.float32:
                 raise RuntimeError('compact BPCN requires CPU FP32 eval without gradients')
-            w=packed
-        else:w=self.w*self.mask
+        if not self.training and not torch.is_grad_enabled():
+            w,in_w,rates_h,rates_m,group_eq1=self._eval_cached_tensors(packed)
+        else:
+            w=packed if packed is not None else self.w*self.mask
+            in_w=self.input.weight*self.input_route
+            rates_h,rates_m=self.rates()
+            group_eq1=self.group==1
         if 'P' in flags:
-            mods=[self.input,self.write,self.role,self.key,self.value,self.mem_gate];pw=torch.cat([self.input.weight*self.input_route]+[m.weight for m in mods[1:]]);pb=torch.cat([m.bias for m in mods]);u,gw,gr,key,val,gate=F.linear(x,pw,pb).split([m.out_features for m in mods],-1);key=F.normalize(key,dim=-1,eps=1e-6);val=val.tanh()
-        else:u=F.linear(x,self.input.weight*self.input_route,self.input.bias);gw=self.write(x);gr=self.role(x);key=F.normalize(self.key(x),dim=-1,eps=1e-6);val=self.value(x).tanh();gate=self.mem_gate(x)
+            mods=[self.input,self.write,self.role,self.key,self.value,self.mem_gate];pw=torch.cat([in_w]+[m.weight for m in mods[1:]]);pb=torch.cat([m.bias for m in mods]);u,gw,gr,key,val,gate=F.linear(x,pw,pb).split([m.out_features for m in mods],-1);key=F.normalize(key,dim=-1,eps=1e-6);val=val.tanh()
+        else:u=F.linear(x,in_w,self.input.bias);gw=self.write(x);gr=self.role(x);key=F.normalize(self.key(x),dim=-1,eps=1e-6);val=self.value(x).tanh();gate=self.mem_gate(x)
         gate=gate+5.*x[:,:,8:9]-5.*(1.-x[:,:,8:9]);aux=x.new_zeros(());h0,h1=self.hip;b0,b1=self.bg;c0,c1=self.cb
+        ev=[x[:,:,11:12],torch.maximum(x[:,:,21:22],x[:,:,22:23])];idle=[(~v.bool().any(0).squeeze(-1)).tolist() for v in ev]
         prepared=[]
         for q,(a,end,i0,i1) in enumerate(self.ranges):
+            if all(idle[q]):
+                prepared.append(None)
+                continue
             c=x[:,:,i0:i1];cell=self.cells[q]
             if isinstance(cell,Transition):prepared.append(cell.prepare(c))
             else:prepared.append((cell.inp(c),cell.selector(c).softmax(-1),F.linear(c,cell.gate.weight[:,:c.shape[-1]],cell.gate.bias),cell.gate.weight[:,c.shape[-1]:]))
-        rates_h,rates_m=self.rates();ev=[x[:,:,11:12],torch.maximum(x[:,:,21:22],x[:,:,22:23])];idle=[(~v.bool().any(0).squeeze(-1)).tolist() for v in ev];hs=[]
+        hs=[]
         for j in range(t):
             recurrent=torch.sparse.mm(w,h.T).T if packed is not None else F.linear(h,w)
             drive=u[:,j]+recurrent+.5*m;k=key[:,j];g=torch.sigmoid(gate[:,j]+self.bg_gate(h[:,b0:b1]))
@@ -140,7 +179,7 @@ class MergeCore(FullISB):
                 parts.extend((hnew[:,last:a],hn));mp.extend((mnew[:,last:a],mn));last=end
             hn=torch.cat((*parts,hnew[:,last:]),1);mn=torch.cat((*mp,mnew[:,last:]),1)
             if self.heterogeneous:
-                h=torch.where(self.group==1,hn,h+rates_h*(hn-h));m=torch.where(self.group==1,mn,m+rates_m*(mn-m))
+                h=torch.where(group_eq1,hn,h+rates_h*(hn-h));m=torch.where(group_eq1,mn,m+rates_m*(mn-m))
             else:h,m=hn,mn
             hs.append(h)
         hs=torch.stack(hs,1);logits=torch.cat((self.output(hs),*(head(hs[:,:,a:z]) for head,(a,z,_,_) in zip(self.heads,self.ranges))),-1)

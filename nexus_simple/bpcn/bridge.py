@@ -2,11 +2,14 @@
 from __future__ import annotations
 from functools import lru_cache
 import hashlib
+import math
 import re
 from typing import Any, Sequence
 
 from .legacy import load_continuous
 from .svyaz import BANKS
+
+_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 @lru_cache(maxsize=16384)
@@ -41,24 +44,28 @@ class BPCNEngine:
         self.steps = 0
         self.writes = 0
         self.reads = 0
+        self._last_probe: tuple[str, int, int, Any, Any] | None = None
         # Compute exact neuron slice ranges for each of the 10 BPCN banks
         self._bank_slices: list[tuple[str, int, int, str]] = []
         pos = 0
         for name, width, role in BANKS:
             self._bank_slices.append((name, pos, pos + width, role))
             pos += width
+        self._cached_weight_bytes = self.weight_bytes()
 
     def _encode_vec(self, text: str, *, write: bool) -> list[float]:
         """Deterministic 24-dim continuous feature encoding + explicit channel-8 write gate."""
         vec = [0.0] * 24
-        tokens = re.findall(r"[^\W_]+", text.casefold(), re.UNICODE)
+        tokens = _TOKEN_RE.findall(text.casefold())
         for tok in tokens[:64]:
             idx, sign = _token_bucket(tok)
             vec[idx] += sign * 0.25
         # Normalize semantic channels [0..7] into tanh-friendly range
-        norm = sum(v * v for v in vec[:8]) ** 0.5 or 1.0
+        norm = math.hypot(*vec[:8]) or 1.0
+        inv_norm = 1.0 / norm
         for i in range(8):
-            vec[i] = max(-1.0, min(1.0, vec[i] / norm))
+            v = vec[i] * inv_norm
+            vec[i] = -1.0 if v < -1.0 else (1.0 if v > 1.0 else v)
         # Channel 8 is the explicit authorized write gate; FPN event channels stay 0.
         vec[8] = 1.0 if write else 0.0
         return vec
@@ -67,18 +74,31 @@ class BPCNEngine:
         vec = self._encode_vec(text, write=write)
         return self._torch.tensor(vec, dtype=self._torch.float32).view(1, 1, 24)
 
+    def _bank_norms(self, h: Any, *, digits: int | None = None) -> dict[str, float]:
+        h_sq = (h * h).tolist()
+        if digits is None:
+            return {name: math.sqrt(sum(h_sq[s:e])) for name, s, e, _ in self._bank_slices}
+        return {name: round(math.sqrt(sum(h_sq[s:e])), digits) for name, s, e, _ in self._bank_slices}
+
     def step(self, text: str, *, write: bool = False) -> dict[str, Any]:
         """Advance BPCN MergeCore by one turn/query tick."""
-        x = self._encode_text(text, write=write)
-        with self._torch.no_grad():
-            hs, _, new_state, _ = self.core(x, self.state)
-        self.state = new_state.detach()
+        probe = self._last_probe
+        self._last_probe = None
+        if not write and probe is not None and probe[0] == text and probe[1] == id(self.state) and probe[2] == self.steps:
+            h_last, new_state = probe[3], probe[4]
+        else:
+            x = self._encode_text(text, write=write)
+            with self._torch.no_grad():
+                hs, _, new_state, _ = self.core.execute(x, self.state)
+            h_last = hs[0, -1]
+            new_state = new_state.detach()
+        self.state = new_state
         self.steps += 1
         if write:
             self.writes += 1
         else:
             self.reads += 1
-        return self.telemetry(hs[0, -1])
+        return self.telemetry(h_last)
 
     def step_many(self, items: Sequence[tuple[str, bool]]) -> dict[str, Any]:
         """Advance BPCN MergeCore across a sequence in one fused PyTorch forward pass."""
@@ -87,10 +107,11 @@ class BPCNEngine:
         if len(items) == 1:
             txt, wr = items[0]
             return self.step(txt, write=wr)
+        self._last_probe = None
         rows = [self._encode_vec(txt, write=wr) for txt, wr in items]
         x = self._torch.tensor(rows, dtype=self._torch.float32).unsqueeze(0)  # [1, T, 24]
         with self._torch.no_grad():
-            hs, _, new_state, _ = self.core(x, self.state)
+            hs, _, new_state, _ = self.core.execute(x, self.state)
         self.state = new_state.detach()
         self.steps += len(items)
         writes_count = sum(1 for _, wr in items if wr)
@@ -102,12 +123,10 @@ class BPCNEngine:
         """Read-only BPCN probe to guide context compression (top_k, min_score, budget_scale)."""
         x = self._encode_text(question, write=False)
         with self._torch.no_grad():
-            hs, _, probe_state, _ = self.core(x, self.state)
-        h = hs[0, -1]
-        bank_norms = {
-            name: float(h[s:e].norm().item())
-            for name, s, e, _ in self._bank_slices
-        }
+            hs, _, probe_state, _ = self.core.execute(x, self.state)
+        h_last = hs[0, -1]
+        self._last_probe = (question, id(self.state), self.steps, h_last, probe_state.detach())
+        bank_norms = self._bank_norms(h_last)
         salience = bank_norms.get("salience", 0.0)
         attention = bank_norms.get("attention", 0.0)
         hippo = bank_norms.get("hippocampus", 0.0)
@@ -150,7 +169,7 @@ class BPCNEngine:
                 "seed": self.seed,
                 "neurons": 512,
                 "banks": len(BANKS),
-                "weight_bytes": self.weight_bytes(),
+                "weight_bytes": self._cached_weight_bytes,
                 "steps": 0,
                 "writes": 0,
                 "reads": 0,
@@ -158,22 +177,18 @@ class BPCNEngine:
                 "long_norm": 0.0,
             }
         h = h_vec if h_vec is not None else self.state.h[0]
-        bank_norms = {
-            name: round(float(h[s:e].norm().item()), 4)
-            for name, s, e, _ in self._bank_slices
-        }
         return {
             "enabled": True,
             "seed": self.seed,
             "neurons": 512,
             "banks": len(BANKS),
-            "weight_bytes": self.weight_bytes(),
+            "weight_bytes": self._cached_weight_bytes,
             "steps": self.steps,
             "writes": self.writes,
             "reads": self.reads,
             "fast_norm": round(float(self.state.fast.norm().item()), 4),
             "long_norm": round(float(self.state.long.norm().item()), 4),
-            "bank_norms": bank_norms,
+            "bank_norms": self._bank_norms(h, digits=4),
         }
 
     def reset(self):
@@ -181,3 +196,4 @@ class BPCNEngine:
         self.steps = 0
         self.writes = 0
         self.reads = 0
+        self._last_probe = None

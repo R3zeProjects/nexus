@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.15] - 2026-12-18
+
+### BPCN Zero-Redundancy Probe Reuse, Eval Tensor Caching, Batched TieredStore & BM25 Hotpath
+- **BPCN MergeCore & Bridge (`nexus_simple/bpcn/svyaz.py`, `nexus_simple/bpcn/bridge.py`):**
+  - Skip dead FPN cell `prepare()` projections whenever `all(idle[q])` (eliminates 8 unused linear/softmax layers per normal text turn with 100% bit-exact parity).
+  - Version-checked (`id` + `._version`) eval-only caching of `w * mask`, `input.weight * input_route`, `rates()`, and `group == 1`, plus cached `_cached_weight_bytes` and single-transfer `_bank_norms()`.
+  - 1-slot probe handoff between `recommend_budget(question)` and `step(question, write=False)` eliminating the duplicate PyTorch forward pass inside `ask_context_dynamic()`.
+- **TieredStore & BM25 Evidence (`nexus_simple/context/tiered_store.py`, `nexus_simple/retrieval/evidence.py`):**
+  - Replaced per-term `SELECT 1 FROM cold_postings` probes with a single batched `SELECT DISTINCT term ... IN (...)` query, added bounded `_parsed_meta_cache` (4096 entries) eliminating redundant `json.loads()`, skipped wasted multi-term `exact_shortcut` round-trips when `_cold_count <= 1000`, and switched candidate ranking to `heapq.nlargest`.
+  - Hoisted invariant BM25 constants and empty-deleted branch in `EvidenceIndex._score_python`.
+
 ## [0.7.14] - 2026-12-18
 
 ### Engine-Wide Optimization, Memory Hotpath Speedup & Monolith Refactoring
