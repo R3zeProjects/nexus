@@ -107,7 +107,7 @@ class VectorMemoryIndex:
         self._faiss_index = None
 
         if self.db_cfg.backend == "sqlite":
-            self.conn = sqlite3.connect(self.db_cfg.db_path)
+            self.conn = sqlite3.connect(self.db_cfg.db_path, check_same_thread=False)
             try:
                 configure_sqlite_conn(self.conn, db_path=self.db_cfg.db_path, synchronous="NORMAL", cache_size=-65536)
                 self.conn.execute(

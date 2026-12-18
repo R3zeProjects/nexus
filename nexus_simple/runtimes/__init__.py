@@ -31,6 +31,17 @@ __all__ = [
     "MoEDeltaBank",
     "MoELowRankBank",
     "TieredMoECompressor",
+    "DepartmentNode",
+    "DepartmentEdge",
+    "DepartmentGraph",
+    "ResourceBudget",
+    "SharedDepartmentMemory",
+    "ModelInstancePool",
+    "NodeExecutionResult",
+    "DepartmentRunResult",
+    "DepartmentRunner",
+    "estimate_safe_instances",
+    "builtin_department_templates",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -56,8 +67,25 @@ _MOE_COMPRESS_EXPORTS = frozenset({
     "TieredMoECompressor",
 })
 
+_DEPARTMENT_EXPORTS = frozenset({
+    "DepartmentNode",
+    "DepartmentEdge",
+    "DepartmentGraph",
+    "ResourceBudget",
+    "SharedDepartmentMemory",
+    "ModelInstancePool",
+    "NodeExecutionResult",
+    "DepartmentRunResult",
+    "DepartmentRunner",
+    "estimate_safe_instances",
+    "builtin_department_templates",
+})
+
 
 def __getattr__(name: str):
+    if name in _DEPARTMENT_EXPORTS:
+        from . import department
+        return getattr(department, name)
     if name in _MOE_COMPRESS_EXPORTS:
         from . import moe_compress
         return getattr(moe_compress, name)

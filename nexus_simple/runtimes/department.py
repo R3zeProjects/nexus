@@ -1,0 +1,1010 @@
+"""Multi-instance Department Mode: DAG workflow orchestrator, shared memory & resource-gated pool.
+
+Allows running sequential and parallel hierarchies of specialized model roles sharing a single
+O(1)-VRAM ``NexusMemory`` + blackboard while automatically capping concurrent model instances to
+what live host RAM and GPU VRAM can safely hold without crashing the machine.
+"""
+from __future__ import annotations
+
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+import threading
+import time
+from typing import Any, Callable
+import uuid
+
+
+@dataclass
+class DepartmentNode:
+    """Single role/agent unit inside a Department execution graph."""
+
+    id: str
+    name: str
+    role: str = ""
+    instructions: str = ""
+    model_key: str = "default"
+    use_shared_memory: bool = True
+    write_shared_memory: bool = True
+    allow_tools: bool = False
+    max_tokens: int = 512
+    temperature: float = 0.2
+    x: int = 80
+    y: int = 80
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "DepartmentNode":
+        nid = str(raw.get("id") or f"node_{uuid.uuid4().hex[:6]}").strip()
+        return cls(
+            id=nid,
+            name=str(raw.get("name") or nid),
+            role=str(raw.get("role") or ""),
+            instructions=str(raw.get("instructions") or ""),
+            model_key=str(raw.get("model_key") or "default"),
+            use_shared_memory=bool(raw.get("use_shared_memory", True)),
+            write_shared_memory=bool(raw.get("write_shared_memory", True)),
+            allow_tools=bool(raw.get("allow_tools", False)),
+            max_tokens=max(32, int(raw.get("max_tokens", 512) or 512)),
+            temperature=max(0.0, min(2.0, float(raw.get("temperature", 0.2)))),
+            x=int(raw.get("x", 80) or 80),
+            y=int(raw.get("y", 80) or 80),
+        )
+
+
+@dataclass
+class DepartmentEdge:
+    """Directed dependency edge ``source -> target`` inside a Department DAG."""
+
+    source: str
+    target: str
+    label: str = ""
+    condition: str = "always"  # "always" | "on_success"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "DepartmentEdge":
+        cond = str(raw.get("condition") or "always").strip().lower()
+        if cond not in ("always", "on_success"):
+            cond = "always"
+        return cls(
+            source=str(raw.get("source") or "").strip(),
+            target=str(raw.get("target") or "").strip(),
+            label=str(raw.get("label") or ""),
+            condition=cond,
+        )
+
+
+@dataclass
+class DepartmentGraph:
+    """Directed acyclic graph (DAG) defining sequential & parallel Department hierarchy."""
+
+    id: str
+    name: str
+    description: str = ""
+    nodes: list[DepartmentNode] = field(default_factory=list)
+    edges: list[DepartmentEdge] = field(default_factory=list)
+    max_parallel_instances: int = 2
+    shared_memory_enabled: bool = True
+
+    def node_map(self) -> dict[str, DepartmentNode]:
+        return {n.id: n for n in self.nodes}
+
+    def validate(self) -> None:
+        if not self.nodes:
+            raise ValueError("DepartmentGraph must contain at least one node")
+        seen: set[str] = set()
+        for n in self.nodes:
+            if not n.id:
+                raise ValueError("DepartmentNode id must be non-empty")
+            if n.id in seen:
+                raise ValueError(f"Duplicate node id: {n.id}")
+            seen.add(n.id)
+        for e in self.edges:
+            if e.source not in seen or e.target not in seen:
+                raise ValueError(f"Edge references unknown node: {e.source} -> {e.target}")
+            if e.source == e.target:
+                raise ValueError(f"Self-loop is not allowed on node: {e.source}")
+        # Cycle check via Kahn's algorithm
+        self.execution_waves()
+
+    def execution_waves(self) -> list[list[str]]:
+        """Return topological waves: nodes inside a wave have no mutual dependencies (parallelizable)."""
+        ids = [n.id for n in self.nodes]
+        indeg: dict[str, int] = {nid: 0 for nid in ids}
+        adj: dict[str, list[str]] = {nid: [] for nid in ids}
+        seen_edges: set[tuple[str, str]] = set()
+        for e in self.edges:
+            pair = (e.source, e.target)
+            if pair in seen_edges:
+                continue
+            seen_edges.add(pair)
+            if e.source in adj and e.target in indeg:
+                adj[e.source].append(e.target)
+                indeg[e.target] += 1
+
+        waves: list[list[str]] = []
+        ready = [nid for nid in ids if indeg[nid] == 0]
+        visited = 0
+        while ready:
+            waves.append(ready)
+            visited += len(ready)
+            nxt: list[str] = []
+            for u in ready:
+                for v in adj[u]:
+                    indeg[v] -= 1
+                    if indeg[v] == 0:
+                        nxt.append(v)
+            ready = nxt
+
+        if visited != len(ids):
+            cyc = [nid for nid, d in indeg.items() if d > 0]
+            raise ValueError(f"Cycle detected in DepartmentGraph involving nodes: {', '.join(cyc)}")
+        return waves
+
+    def terminal_nodes(self) -> list[str]:
+        has_out = {e.source for e in self.edges}
+        return [n.id for n in self.nodes if n.id not in has_out]
+
+    def to_dict(self) -> dict[str, Any]:
+        waves: list[list[str]] = []
+        valid = True
+        error = ""
+        try:
+            self.validate()
+            waves = self.execution_waves()
+        except ValueError as exc:
+            valid = False
+            error = str(exc)
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "nodes": [n.to_dict() for n in self.nodes],
+            "edges": [e.to_dict() for e in self.edges],
+            "max_parallel_instances": max(1, int(self.max_parallel_instances)),
+            "shared_memory_enabled": bool(self.shared_memory_enabled),
+            "waves": waves,
+            "valid": valid,
+            "error": error,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "DepartmentGraph":
+        gid = str(raw.get("id") or f"dept_{uuid.uuid4().hex[:6]}").strip()
+        return cls(
+            id=gid,
+            name=str(raw.get("name") or "Новый отдел"),
+            description=str(raw.get("description") or ""),
+            nodes=[DepartmentNode.from_dict(n) for n in (raw.get("nodes") or [])],
+            edges=[DepartmentEdge.from_dict(e) for e in (raw.get("edges") or [])],
+            max_parallel_instances=max(1, min(8, int(raw.get("max_parallel_instances", 2) or 2))),
+            shared_memory_enabled=bool(raw.get("shared_memory_enabled", True)),
+        )
+
+
+@dataclass(frozen=True)
+class ResourceBudget:
+    """Live hardware capacity assessment for safe multi-instance execution."""
+
+    total_ram_mib: int
+    avail_ram_mib: int
+    total_vram_mib: int
+    free_vram_mib: int
+    instance_ram_mib: int
+    instance_vram_mib: int
+    ram_reserve_mib: int
+    vram_reserve_mib: int
+    ram_slots: int
+    vram_slots: int
+    requested_max: int
+    safe_instances: int
+    is_remote: bool
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _probe_host_memory() -> tuple[int, int, int, int]:
+    """Return ``(total_ram_mib, avail_ram_mib, total_vram_mib, free_vram_mib)`` without crashing."""
+    total_ram = 16384
+    avail_ram = 8192
+    try:
+        import psutil  # type: ignore
+
+        vm = psutil.virtual_memory()
+        total_ram = int(vm.total // (1024 * 1024))
+        avail_ram = int(vm.available // (1024 * 1024))
+    except Exception:
+        pass
+
+    total_vram = 0
+    free_vram = 0
+    try:
+        from ..native_metrics import nvidia as _nv
+
+        nv = _nv()
+        if nv:
+            total_vram = int(nv.get("total_mib") or 0)
+            free_vram = int(nv.get("free_mib") or 0)
+    except Exception:
+        pass
+    return total_ram, avail_ram, total_vram, free_vram
+
+
+def estimate_safe_instances(
+    *,
+    requested_max: int = 2,
+    instance_ram_mib: int = 3584,
+    instance_vram_mib: int = 3072,
+    ram_reserve_mib: int = 3072,
+    vram_reserve_mib: int = 1536,
+    is_remote: bool = False,
+    avail_ram_mib: int | None = None,
+    total_ram_mib: int | None = None,
+    free_vram_mib: int | None = None,
+    total_vram_mib: int | None = None,
+) -> ResourceBudget:
+    """Compute how many model instances can run in parallel without risking RAM/VRAM exhaustion."""
+    req = max(1, min(8, int(requested_max)))
+    t_ram, a_ram, t_vram, f_vram = _probe_host_memory()
+    if total_ram_mib is not None:
+        t_ram = int(total_ram_mib)
+    if avail_ram_mib is not None:
+        a_ram = int(avail_ram_mib)
+    if total_vram_mib is not None:
+        t_vram = int(total_vram_mib)
+    if free_vram_mib is not None:
+        f_vram = int(free_vram_mib)
+
+    if is_remote:
+        return ResourceBudget(
+            total_ram_mib=t_ram,
+            avail_ram_mib=a_ram,
+            total_vram_mib=t_vram,
+            free_vram_mib=f_vram,
+            instance_ram_mib=0,
+            instance_vram_mib=0,
+            ram_reserve_mib=ram_reserve_mib,
+            vram_reserve_mib=vram_reserve_mib,
+            ram_slots=req,
+            vram_slots=req,
+            requested_max=req,
+            safe_instances=req,
+            is_remote=True,
+            reason=f"Внешний API-бэкенд: локальная RAM/VRAM не расходуется, доступно до {req} паралл. слотов.",
+        )
+
+    per_ram = max(512, int(instance_ram_mib))
+    per_vram = max(0, int(instance_vram_mib))
+    ram_slots = max(0, (a_ram - int(ram_reserve_mib)) // per_ram)
+    if per_vram > 0:
+        vram_slots = max(0, (f_vram - int(vram_reserve_mib)) // per_vram) if t_vram > 0 else 0
+    else:
+        vram_slots = req
+
+    # Always allow at least 1 active instance; scale up to 2..req ONLY when both RAM and VRAM have safe headroom.
+    safe = max(1, min(req, ram_slots, vram_slots))
+    if safe >= req:
+        reason = (
+            f"Ресурсов достаточно для {safe} параллельных экземпляров "
+            f"(свободно {a_ram / 1024:.1f} GiB RAM, {f_vram / 1024:.1f} GiB VRAM)."
+        )
+    else:
+        bottleneck = "VRAM" if (per_vram > 0 and vram_slots < ram_slots) else "RAM"
+        reason = (
+            f"Ограничено по {bottleneck}: безопасно {safe} из {req} слотов "
+            f"(свободно {a_ram / 1024:.1f} GiB RAM / {f_vram / 1024:.1f} GiB VRAM; "
+            f"на слот ~{per_ram / 1024:.1f} GiB RAM + {per_vram / 1024:.1f} GiB VRAM + резерв)."
+        )
+    return ResourceBudget(
+        total_ram_mib=t_ram,
+        avail_ram_mib=a_ram,
+        total_vram_mib=t_vram,
+        free_vram_mib=f_vram,
+        instance_ram_mib=per_ram,
+        instance_vram_mib=per_vram,
+        ram_reserve_mib=int(ram_reserve_mib),
+        vram_reserve_mib=int(vram_reserve_mib),
+        ram_slots=ram_slots,
+        vram_slots=vram_slots,
+        requested_max=req,
+        safe_instances=safe,
+        is_remote=False,
+        reason=reason,
+    )
+
+
+class SharedDepartmentMemory:
+    """Thread-safe shared blackboard + persistent O(1)-VRAM ``NexusMemory`` for all agents in a Department."""
+
+    def __init__(
+        self,
+        save_dir: str | Path | None = None,
+        *,
+        namespace: str = "department",
+        use_nexus_memory: bool = True,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.save_dir = Path(save_dir).resolve() if save_dir is not None else None
+        self.namespace = namespace
+        self.blackboard: dict[str, Any] = {}
+        self.outputs: dict[str, str] = {}
+        self._notes: list[dict[str, Any]] = []
+        self._mem = None
+        if use_nexus_memory:
+            from ..memory import NexusMemory
+
+            self._mem = NexusMemory(
+                save_dir=self.save_dir,
+                namespace=namespace,
+                embed_provider="hash_offline",
+                use_bpcn=False,
+                hot_memory_limit=48,
+                chunk_chars=900,
+                chunk_overlap=120,
+            )
+
+    def put_fact(self, key: str, value: Any) -> None:
+        with self._lock:
+            self.blackboard[str(key)] = value
+
+    def get_fact(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            return self.blackboard.get(str(key), default)
+
+    def record(
+        self,
+        node_id: str,
+        node_name: str,
+        role: str,
+        text: str,
+        *,
+        run_id: str = "",
+    ) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        with self._lock:
+            self.outputs[node_id] = cleaned
+            entry = {
+                "run_id": run_id,
+                "node_id": node_id,
+                "name": node_name,
+                "role": role,
+                "snippet": cleaned[:320],
+                "ts": time.time(),
+            }
+            self._notes.append(entry)
+            if len(self._notes) > 64:
+                self._notes = self._notes[-64:]
+            if self._mem is not None:
+                header = f"[dept:{run_id or 'live'} | {node_name} ({role or node_id})]"
+                self._mem.ingest(f"{header} {cleaned[:2800]}")
+
+    def recall(self, query: str, *, top_k: int = 4, max_chars: int = 1600) -> str:
+        with self._lock:
+            parts: list[str] = []
+            used = 0
+            if self._mem is not None and (query or "").strip():
+                hits = self._mem.search_cold(query, top_k=top_k, max_chars=max_chars)
+                for h in hits:
+                    ex = str(h.get("excerpt") or "").strip()
+                    if not ex:
+                        continue
+                    line = f"- {ex}"
+                    if used + len(line) > max_chars and parts:
+                        break
+                    parts.append(line)
+                    used += len(line) + 1
+            if not parts and self._notes:
+                for n in self._notes[-min(top_k, 4) :]:
+                    line = f"- [{n['name']}] {n['snippet']}"
+                    if used + len(line) > max_chars and parts:
+                        break
+                    parts.append(line)
+                    used += len(line) + 1
+            return "\n".join(parts)
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            cold_records = 0
+            if self._mem is not None:
+                try:
+                    st = self._mem.stats()
+                    cold_records = int((st.get("tiered_context") or {}).get("cold_records", 0))
+                except Exception:
+                    cold_records = 0
+            return {
+                "namespace": self.namespace,
+                "save_dir": str(self.save_dir) if self.save_dir else ":memory:",
+                "cold_records": cold_records,
+                "blackboard_keys": len(self.blackboard),
+                "recent_notes": len(self._notes),
+            }
+
+    def clear(self) -> None:
+        with self._lock:
+            self.blackboard.clear()
+            self.outputs.clear()
+            self._notes.clear()
+            if self._mem is not None:
+                try:
+                    self._mem.tiered.clear()
+                except Exception:
+                    pass
+
+    def close(self) -> None:
+        with self._lock:
+            if self._mem is not None:
+                try:
+                    self._mem.close()
+                except Exception:
+                    pass
+                self._mem = None
+
+
+class ModelInstancePool:
+    """Bounded multi-instance worker pool reusing warm model workers up to ``max_instances``."""
+
+    def __init__(
+        self,
+        *,
+        max_instances: int,
+        factory: Callable[[int, str], Any],
+        closer: Callable[[Any], None] | None = None,
+    ) -> None:
+        self.max_instances = max(1, int(max_instances))
+        self._factory = factory
+        self._closer = closer
+        self._sem = threading.Semaphore(self.max_instances)
+        self._lock = threading.Lock()
+        self._idle_by_key: dict[str, deque[tuple[int, Any]]] = {}
+        self._next_slot_id = 1
+        self._active_count = 0
+        self._closed = False
+
+    def _total_idle_locked(self) -> int:
+        return sum(len(q) for q in self._idle_by_key.values())
+
+    def _evict_one_idle_locked(self) -> Any | None:
+        for key, q in list(self._idle_by_key.items()):
+            if q:
+                _, worker = q.popleft()
+                if not q:
+                    self._idle_by_key.pop(key, None)
+                return worker
+        return None
+
+    def acquire(self, model_key: str) -> tuple[int, Any]:
+        self._sem.acquire()
+        evicted = None
+        try:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("ModelInstancePool is closed")
+                q = self._idle_by_key.get(model_key)
+                if q:
+                    slot_id, worker = q.popleft()
+                    if not q:
+                        self._idle_by_key.pop(model_key, None)
+                    self._active_count += 1
+                    return slot_id, worker
+                # Enforce hard cap on total live instances before spawning a new one
+                if self._active_count + self._total_idle_locked() >= self.max_instances:
+                    evicted = self._evict_one_idle_locked()
+                slot_id = self._next_slot_id
+                self._next_slot_id += 1
+                self._active_count += 1
+
+            if evicted is not None and self._closer is not None:
+                try:
+                    self._closer(evicted)
+                except Exception:
+                    pass
+
+            try:
+                worker = self._factory(slot_id, model_key)
+                return slot_id, worker
+            except Exception:
+                with self._lock:
+                    self._active_count = max(0, self._active_count - 1)
+                raise
+        except Exception:
+            self._sem.release()
+            raise
+
+    def release(self, model_key: str, slot_id: int, worker: Any, *, healthy: bool = True) -> None:
+        should_close = False
+        with self._lock:
+            self._active_count = max(0, self._active_count - 1)
+            if self._closed or not healthy:
+                should_close = True
+            else:
+                self._idle_by_key.setdefault(model_key, deque()).append((slot_id, worker))
+        self._sem.release()
+        if should_close and self._closer is not None:
+            try:
+                self._closer(worker)
+            except Exception:
+                pass
+
+    def close_all(self) -> None:
+        to_close: list[Any] = []
+        with self._lock:
+            self._closed = True
+            for q in self._idle_by_key.values():
+                while q:
+                    _, w = q.popleft()
+                    to_close.append(w)
+            self._idle_by_key.clear()
+        if self._closer is not None:
+            for w in to_close:
+                try:
+                    self._closer(w)
+                except Exception:
+                    pass
+
+
+@dataclass
+class NodeExecutionResult:
+    """Outcome of a single node inside a Department run."""
+
+    node_id: str
+    name: str
+    role: str
+    status: str  # "done" | "error" | "skipped" | "cancelled"
+    output: str = ""
+    error: str = ""
+    slot_id: int = 0
+    wave: int = 0
+    duration_ms: float = 0.0
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class DepartmentRunResult:
+    """Complete result of a Department DAG execution."""
+
+    run_id: str
+    graph_id: str
+    graph_name: str
+    task: str
+    status: str  # "done" | "partial" | "error" | "cancelled"
+    effective_workers: int
+    waves: list[list[str]]
+    node_results: dict[str, NodeExecutionResult]
+    final_output: str
+    duration_ms: float
+    memory_stats: dict[str, Any] = field(default_factory=dict)
+    resource_budget: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "graph_id": self.graph_id,
+            "graph_name": self.graph_name,
+            "task": self.task,
+            "status": self.status,
+            "effective_workers": self.effective_workers,
+            "waves": self.waves,
+            "node_results": {k: v.to_dict() for k, v in self.node_results.items()},
+            "final_output": self.final_output,
+            "duration_ms": self.duration_ms,
+            "memory_stats": self.memory_stats,
+            "resource_budget": self.resource_budget,
+        }
+
+
+def _build_node_prompts(
+    node: DepartmentNode,
+    task: str,
+    upstream_results: list[tuple[DepartmentNode, NodeExecutionResult]],
+    shared_recall: str,
+) -> tuple[str, str]:
+    """Assemble focused system & user prompts with upstream outputs and shared department memory."""
+    role_hdr = f" ({node.role})" if node.role else ""
+    instructions = (node.instructions or "").strip()
+    # Support explicit {{node_id}} interpolation inside node instructions
+    for parent_node, parent_res in upstream_results:
+        instructions = instructions.replace(f"{{{{{parent_node.id}}}}}", parent_res.output)
+
+    sys_parts = [
+        f"Ты участник отдела Nexus: **{node.name}**{role_hdr}.",
+        "Выполни строго свою часть работы чётко, конкретно и без воды, опираясь на задачу, данные предыдущих этапов и общую память отдела.",
+    ]
+    if instructions:
+        sys_parts.append(f"Инструкции роли:\n{instructions}")
+    system_prompt = "\n\n".join(sys_parts)
+
+    user_parts = [f"### Общая задача отдела\n{task.strip()}"]
+    if upstream_results:
+        blocks = []
+        for parent_node, parent_res in upstream_results:
+            p_role = f" ({parent_node.role})" if parent_node.role else ""
+            blocks.append(f"#### От «{parent_node.name}»{p_role} [{parent_node.id}]\n{parent_res.output}")
+        user_parts.append("### Входные результаты предыдущих узлов\n" + "\n\n".join(blocks))
+    if shared_recall:
+        user_parts.append(f"### Общая память отдела (NexusMemory)\n{shared_recall}")
+    user_parts.append(f"### Твой вклад ({node.name})\nВыполни инструкции своей роли и выдай структурированный результат.")
+    return system_prompt, "\n\n".join(user_parts)
+
+
+class DepartmentRunner:
+    """Event-driven DAG scheduler running parallel & sequential Department nodes with shared memory."""
+
+    def run(
+        self,
+        graph: DepartmentGraph,
+        task: str,
+        *,
+        executor_fn: Callable[[DepartmentNode, str, str, int, dict[str, Any]], dict[str, Any] | str],
+        shared_memory: SharedDepartmentMemory | None = None,
+        max_workers: int | None = None,
+        resource_budget: ResourceBudget | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> DepartmentRunResult:
+        graph.validate()
+        waves = graph.execution_waves()
+        wave_of = {nid: w_idx for w_idx, wave in enumerate(waves) for nid in wave}
+        nodes_by_id = graph.node_map()
+
+        in_edges: dict[str, list[DepartmentEdge]] = {n.id: [] for n in graph.nodes}
+        out_edges: dict[str, list[DepartmentEdge]] = {n.id: [] for n in graph.nodes}
+        for e in graph.edges:
+            in_edges[e.target].append(e)
+            out_edges[e.source].append(e)
+
+        max_wave_width = max((len(w) for w in waves), default=1)
+        cap = max_workers if max_workers is not None else graph.max_parallel_instances
+        if resource_budget is not None:
+            cap = min(cap, resource_budget.safe_instances)
+        effective_workers = max(1, min(int(cap), max_wave_width))
+
+        run_id = uuid.uuid4().hex[:8]
+        t_start = time.perf_counter()
+        owns_mem = shared_memory is None and graph.shared_memory_enabled
+        mem = SharedDepartmentMemory(save_dir=None, namespace=f"dept_{graph.id}") if owns_mem else shared_memory
+
+        def emit(ev: dict[str, Any]) -> None:
+            if on_event is not None:
+                try:
+                    on_event(ev)
+                except Exception:
+                    pass
+
+        emit(
+            {
+                "type": "dept_start",
+                "run_id": run_id,
+                "graph_id": graph.id,
+                "graph_name": graph.name,
+                "waves": waves,
+                "effective_workers": effective_workers,
+                "nodes_total": len(graph.nodes),
+                "resource_budget": resource_budget.to_dict() if resource_budget else {},
+            }
+        )
+
+        # Deterministic slot IDs 1..effective_workers for UI/pool tracking
+        slot_queue: deque[int] = deque(range(1, effective_workers + 1))
+        slot_lock = threading.Lock()
+        results: dict[str, NodeExecutionResult] = {}
+        remaining_deps = {nid: len({e.source for e in in_edges[nid]}) for nid in nodes_by_id}
+        ready_queue: deque[str] = deque(nid for nid in (n.id for n in graph.nodes) if remaining_deps[nid] == 0)
+
+        def _should_skip(nid: str) -> str:
+            for e in in_edges[nid]:
+                pr = results.get(e.source)
+                if pr is None:
+                    continue
+                if e.condition == "on_success" and pr.status != "done":
+                    return f"Узел-источник '{e.source}' завершился со статусом {pr.status}"
+                if pr.status == "cancelled":
+                    return "Выполнение остановлено"
+            return ""
+
+        def _exec_one(nid: str, slot_id: int) -> NodeExecutionResult:
+            node = nodes_by_id[nid]
+            t0 = time.perf_counter()
+            emit(
+                {
+                    "type": "node_start",
+                    "run_id": run_id,
+                    "node_id": nid,
+                    "name": node.name,
+                    "role": node.role,
+                    "model_key": node.model_key,
+                    "slot_id": slot_id,
+                    "wave": wave_of[nid],
+                }
+            )
+            try:
+                if cancel_event is not None and cancel_event.is_set():
+                    return NodeExecutionResult(nid, node.name, node.role, "cancelled", slot_id=slot_id, wave=wave_of[nid])
+
+                upstream_pairs = [
+                    (nodes_by_id[e.source], results[e.source])
+                    for e in in_edges[nid]
+                    if e.source in results and results[e.source].status == "done"
+                ]
+                shared_recall = ""
+                if mem is not None and graph.shared_memory_enabled and node.use_shared_memory:
+                    q_text = f"{task} {node.role} {node.instructions[:200]}".strip()
+                    shared_recall = mem.recall(q_text, top_k=4, max_chars=1600)
+
+                sys_p, usr_p = _build_node_prompts(node, task, upstream_pairs, shared_recall)
+                ctx_info = {
+                    "run_id": run_id,
+                    "graph_id": graph.id,
+                    "wave": wave_of[nid],
+                    "upstream": {p.id: r.output for p, r in upstream_pairs},
+                    "shared_memory": mem,
+                    "cancel_event": cancel_event,
+                    "on_delta": lambda tok: emit({"type": "node_delta", "node_id": nid, "content": tok}) if tok else None,
+                }
+                raw = executor_fn(node, usr_p, sys_p, slot_id, ctx_info)
+                if isinstance(raw, dict):
+                    out_text = str(raw.get("output") or "")
+                    metrics = dict(raw.get("metrics") or {})
+                else:
+                    out_text = str(raw or "")
+                    metrics = {}
+
+                dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                if mem is not None and graph.shared_memory_enabled and node.write_shared_memory and out_text.strip():
+                    mem.record(nid, node.name, node.role, out_text, run_id=run_id)
+                res = NodeExecutionResult(
+                    node_id=nid,
+                    name=node.name,
+                    role=node.role,
+                    status="done",
+                    output=out_text,
+                    slot_id=slot_id,
+                    wave=wave_of[nid],
+                    duration_ms=dur_ms,
+                    metrics=metrics,
+                )
+                emit({"type": "node_done", "run_id": run_id, **res.to_dict()})
+                return res
+            except Exception as exc:
+                dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                res = NodeExecutionResult(
+                    node_id=nid,
+                    name=node.name,
+                    role=node.role,
+                    status="error",
+                    error=f"{type(exc).__name__}: {exc}",
+                    slot_id=slot_id,
+                    wave=wave_of[nid],
+                    duration_ms=dur_ms,
+                )
+                emit({"type": "node_error", "run_id": run_id, **res.to_dict()})
+                return res
+            finally:
+                with slot_lock:
+                    slot_queue.append(slot_id)
+
+        try:
+            with ThreadPoolExecutor(max_workers=effective_workers, thread_name_prefix="nexus-dept") as pool:
+                in_flight: dict[Future[NodeExecutionResult], str] = {}
+
+                while ready_queue or in_flight:
+                    while ready_queue and len(in_flight) < effective_workers:
+                        nid = ready_queue.popleft()
+                        node = nodes_by_id[nid]
+                        skip_reason = "Выполнение остановлено" if (cancel_event and cancel_event.is_set()) else _should_skip(nid)
+                        if skip_reason:
+                            st = "cancelled" if (cancel_event and cancel_event.is_set()) else "skipped"
+                            res = NodeExecutionResult(nid, node.name, node.role, st, error=skip_reason, wave=wave_of[nid])
+                            results[nid] = res
+                            emit({"type": "node_skipped", "run_id": run_id, **res.to_dict()})
+                            for oe in out_edges[nid]:
+                                remaining_deps[oe.target] -= 1
+                                if remaining_deps[oe.target] == 0:
+                                    ready_queue.append(oe.target)
+                            continue
+                        with slot_lock:
+                            slot_id = slot_queue.popleft()
+                        fut = pool.submit(_exec_one, nid, slot_id)
+                        in_flight[fut] = nid
+
+                    if not in_flight:
+                        break
+                    done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        nid = in_flight.pop(fut)
+                        res = fut.result()
+                        results[nid] = res
+                        for oe in out_edges[nid]:
+                            remaining_deps[oe.target] -= 1
+                            if remaining_deps[oe.target] == 0:
+                                ready_queue.append(oe.target)
+
+            term_ids = graph.terminal_nodes()
+            final_parts = [
+                results[tid].output
+                for tid in term_ids
+                if tid in results and results[tid].status == "done" and results[tid].output.strip()
+            ]
+            if not final_parts:
+                final_parts = [r.output for r in results.values() if r.status == "done" and r.output.strip()]
+            final_output = "\n\n---\n\n".join(final_parts).strip()
+
+            statuses = {r.status for r in results.values()}
+            if cancel_event is not None and cancel_event.is_set():
+                overall = "cancelled"
+            elif statuses == {"done"}:
+                overall = "done"
+            elif "done" in statuses:
+                overall = "partial"
+            else:
+                overall = "error"
+
+            total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+            mem_stats = mem.stats() if mem is not None else {}
+            out = DepartmentRunResult(
+                run_id=run_id,
+                graph_id=graph.id,
+                graph_name=graph.name,
+                task=task,
+                status=overall,
+                effective_workers=effective_workers,
+                waves=waves,
+                node_results=results,
+                final_output=final_output,
+                duration_ms=total_ms,
+                memory_stats=mem_stats,
+                resource_budget=resource_budget.to_dict() if resource_budget else {},
+            )
+            emit({"type": "dept_done", **out.to_dict()})
+            return out
+        finally:
+            if owns_mem and mem is not None:
+                mem.close()
+
+
+def builtin_department_templates() -> list[DepartmentGraph]:
+    """Return ready-to-use Department DAG templates (sequential + parallel hierarchies)."""
+    return [
+        DepartmentGraph(
+            id="dev-hierarchy",
+            name="Отдел разработки (Иерархия)",
+            description="Руководитель делит задачу → 2 исполнителя и аудитор работают параллельно → Ревьюер собирает финал.",
+            max_parallel_instances=2,
+            shared_memory_enabled=True,
+            nodes=[
+                DepartmentNode(
+                    id="lead",
+                    name="Архитектор-тимлид",
+                    role="Планирование и декомпозиция",
+                    instructions="Разбей задачу на конкретные подзадачи, интерфейсы и критерии приёмки. Зафиксируй ключевые решения для команды.",
+                    x=40,
+                    y=150,
+                ),
+                DepartmentNode(
+                    id="impl_a",
+                    name="Инженер A (Ядро)",
+                    role="Реализация логики",
+                    instructions="Спроектируй и напиши основную реализацию по плану {{lead}}. Фокус на скорости и чистоте кода.",
+                    x=300,
+                    y=40,
+                ),
+                DepartmentNode(
+                    id="impl_b",
+                    name="Инженер B (Тесты и риски)",
+                    role="Граничные случаи и проверка",
+                    instructions="Опираясь на план {{lead}}, выяви граничные случаи, узкие места памяти/скорости и составь тест-план.",
+                    x=300,
+                    y=250,
+                ),
+                DepartmentNode(
+                    id="reviewer",
+                    name="Главный ревьюер",
+                    role="Синтез и финальное решение",
+                    instructions="Объедини результаты Инженера A и Инженера B, устрани противоречия и дай финальный готовый ответ пользователю.",
+                    x=570,
+                    y=150,
+                ),
+            ],
+            edges=[
+                DepartmentEdge(source="lead", target="impl_a", label="ТЗ ядра"),
+                DepartmentEdge(source="lead", target="impl_b", label="ТЗ рисков"),
+                DepartmentEdge(source="impl_a", target="reviewer", label="код"),
+                DepartmentEdge(source="impl_b", target="reviewer", label="аудит"),
+            ],
+        ),
+        DepartmentGraph(
+            id="research-council",
+            name="Исследовательский совет (Параллельно → Синтез)",
+            description="Два независимых аналитика исследуют задачу с разных сторон параллельно, затем критик проверяет факты и руководитель пишет итог.",
+            max_parallel_instances=2,
+            shared_memory_enabled=True,
+            nodes=[
+                DepartmentNode(
+                    id="analyst_1",
+                    name="Аналитик 1 (Практик)",
+                    role="Практическое решение",
+                    instructions="Предложи максимально быстрый, практичный и проверяемый подход к задаче с конкретными шагами.",
+                    x=50,
+                    y=60,
+                ),
+                DepartmentNode(
+                    id="analyst_2",
+                    name="Аналитик 2 (Системщик)",
+                    role="Альтернатива и масштаб",
+                    instructions="Предложи альтернативный архитектурный взгляд, сравни компромиссы по ресурсам, надёжности и масштабированию.",
+                    x=50,
+                    y=240,
+                ),
+                DepartmentNode(
+                    id="critic",
+                    name="Критик-верификатор",
+                    role="Проверка противоречий",
+                    instructions="Сравни выводы Аналитика 1 и Аналитика 2, отсей слабые гипотезы и оставь только обоснованные факты.",
+                    x=330,
+                    y=150,
+                ),
+                DepartmentNode(
+                    id="director",
+                    name="Директор отдела",
+                    role="Итоговый отчёт",
+                    instructions="Сформируй чёткий финальный ответ и план действий на основе проверенных выводов критика.",
+                    x=590,
+                    y=150,
+                ),
+            ],
+            edges=[
+                DepartmentEdge(source="analyst_1", target="critic", label="вариант 1"),
+                DepartmentEdge(source="analyst_2", target="critic", label="вариант 2"),
+                DepartmentEdge(source="critic", target="director", label="проверено"),
+            ],
+        ),
+        DepartmentGraph(
+            id="sequential-pipeline",
+            name="Конвейер качества (Последовательно)",
+            description="Строгая цепочка на одном или нескольких слотах: Черновик → Улучшение → Финальный контроль.",
+            max_parallel_instances=1,
+            shared_memory_enabled=True,
+            nodes=[
+                DepartmentNode(
+                    id="draft",
+                    name="Исполнитель",
+                    role="Первое решение",
+                    instructions="Подготовь полное первичное решение задачи.",
+                    x=50,
+                    y=150,
+                ),
+                DepartmentNode(
+                    id="refine",
+                    name="Оптимизатор",
+                    role="Улучшение и ускорение",
+                    instructions="Улучши решение из предыдущего шага: убери лишнее, усиль точность и эффективность.",
+                    x=310,
+                    y=150,
+                ),
+                DepartmentNode(
+                    id="qa",
+                    name="Финальный контроль",
+                    role="Проверка и оформление",
+                    instructions="Проверь корректность, полноту и выдай чистый финальный результат.",
+                    x=570,
+                    y=150,
+                ),
+            ],
+            edges=[
+                DepartmentEdge(source="draft", target="refine", label="черновик"),
+                DepartmentEdge(source="refine", target="qa", label="улучшено"),
+            ],
+        ),
+    ]
