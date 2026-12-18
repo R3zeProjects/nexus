@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.84] - 2026-12-18
+
+### Native Layer-Wise Mixed-Bit GGUF Repacker (`nexus_simple.runtimes.gguf_layerwise`)
+- **Executable Layer-Wise GGUF Builder (`src/nexus_simple/runtimes/gguf_layerwise.py`, `src/nexus_simple/runtimes/__init__.py`):**
+  - Added `plan_layerwise_gguf()`, `build_layerwise_gguf()`, `find_llama_quantize_binary()`, and profiles (`lw_quality`, `lw_balanced`, `lw_max_speed`).
+  - Preserves all sensitive tensors verbatim at their original GGML types (`token_embd`, `per_layer_token_embd` `Q5_1`, `output`, `norm`, `router`, `attn_*`, `ssm_*`, `shexp`, `hc_*`, `nextn.*` MTP heads, and outer MoE layers) using anchored regex overrides (`^name$=type`) so zero unintended requantization or up-casting occurs; compresses only deep/middle routed MoE experts to `q3_K` / `q2_K`.
+  - **Live End-to-End A/B Verification on Real 40.88 GB `Qwen4-35B-A3B-Q5_K_M.gguf` in `nexus-engine-titan.exe` (RTX 4060 Ti, identical `7,546 MiB` safe VRAM budget under 95% background GPU load):**
+    - File size: `38.07 -> 27.23 GiB`; GPU weights: `23.74 -> 12.90 GiB` (`-45.7%`); GPU-resident MoE layers: **`10/41 -> 21/41`** at `7.5 GiB` VRAM (**`38–41/41`** at `12–14 GiB` VRAM).
+    - Full `K=8/8` (`exact` + `MTP k=2`, `chat=True`): **`7.91 -> 11.47 tok/s` (`+45%`)**, TTFT **`13.14 s -> 6.30 s` (`-52%`, `2.08×` faster)** with 100% exact Russian/Python/Math parity (`78 видеокарт`, clean `is_balanced`).
+    - `performance` (`K=8/4` + `MTP k=2`, `chat=True`): **`13.92 tok/s` avg (peak `15.21 tok/s`)**, TTFT **`3.33 s`** (`3.95×` faster than baseline exact).
+- **Tests (`tests/test_gguf_layerwise.py`):**
+  - Added unit tests verifying sensitive role preservation, non-up-casting of `q4_k`, middle MoE compression across all profiles, anchored rule rendering, and in-place overwrite refusal.
+
 ## [0.8.83] - 2026-12-18
 
 ### Spec 0.1 First Engineering Slice: ERPACK v0 (`P0/P1`), Isolated Formula Audit (`F01–F03`), and TriGate v0 State Cell (`S1/S2`)

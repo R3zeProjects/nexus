@@ -81,6 +81,12 @@ __all__ = [
     "state_step",
     "state_rollout",
     "get_torch_state_cells",
+    "LAYERWISE_GGUF_PROFILES",
+    "LayerWiseGGUFTensorRule",
+    "LayerWiseGGUFPlan",
+    "plan_layerwise_gguf",
+    "find_llama_quantize_binary",
+    "build_layerwise_gguf",
 ]
 
 _TITAN_EXPORTS = frozenset({
@@ -172,8 +178,20 @@ _TRIGATE_EXPORTS = frozenset({
     "get_torch_state_cells",
 })
 
+_GGUF_LAYERWISE_EXPORTS = frozenset({
+    "LAYERWISE_GGUF_PROFILES",
+    "LayerWiseGGUFTensorRule",
+    "LayerWiseGGUFPlan",
+    "plan_layerwise_gguf",
+    "find_llama_quantize_binary",
+    "build_layerwise_gguf",
+})
+
 
 def __getattr__(name: str):
+    if name in _GGUF_LAYERWISE_EXPORTS:
+        from . import gguf_layerwise
+        return getattr(gguf_layerwise, name)
     if name in _ERPACK_EXPORTS:
         from . import erpack
         return getattr(erpack, name)
