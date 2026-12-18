@@ -16,6 +16,19 @@ from typing import Any, Callable
 import uuid
 
 
+MIN_SAFE_RAM_RESERVE_MIB = 2048
+MIN_SAFE_VRAM_RESERVE_MIB = 1024
+
+CLOUD_PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini"},
+    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "default_model": "deepseek-chat"},
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "default_model": "openai/gpt-4o-mini"},
+    "groq": {"label": "Groq", "base_url": "https://api.groq.com/openai/v1", "default_model": "llama-3.3-70b-versatile"},
+    "gemini": {"label": "Google Gemini (OpenAI API)", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "default_model": "gemini-2.5-flash"},
+    "custom": {"label": "Свой OpenAI-совместимый API", "base_url": "", "default_model": ""},
+}
+
+
 @dataclass
 class DepartmentNode:
     """Single role/agent unit inside a Department execution graph."""
@@ -24,7 +37,12 @@ class DepartmentNode:
     name: str
     role: str = ""
     instructions: str = ""
+    model_scope: str = "local"  # "local" | "cloud"
     model_key: str = "default"
+    cloud_provider: str = ""
+    cloud_base_url: str = ""
+    cloud_model_id: str = ""
+    cloud_api_key: str = ""
     use_shared_memory: bool = True
     write_shared_memory: bool = True
     allow_tools: bool = False
@@ -33,18 +51,30 @@ class DepartmentNode:
     x: int = 80
     y: int = 80
 
+    @property
+    def is_cloud(self) -> bool:
+        return self.model_scope == "cloud" or self.model_key.startswith("cloud:")
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> "DepartmentNode":
         nid = str(raw.get("id") or f"node_{uuid.uuid4().hex[:6]}").strip()
+        scope = str(raw.get("model_scope") or "local").strip().lower()
+        if scope not in ("local", "cloud"):
+            scope = "local"
         return cls(
             id=nid,
             name=str(raw.get("name") or nid),
             role=str(raw.get("role") or ""),
             instructions=str(raw.get("instructions") or ""),
-            model_key=str(raw.get("model_key") or "default"),
+            model_scope=scope,
+            model_key=str(raw.get("model_key") or ("cloud:direct" if scope == "cloud" else "default")),
+            cloud_provider=str(raw.get("cloud_provider") or ""),
+            cloud_base_url=str(raw.get("cloud_base_url") or ""),
+            cloud_model_id=str(raw.get("cloud_model_id") or ""),
+            cloud_api_key=str(raw.get("cloud_api_key") or ""),
             use_shared_memory=bool(raw.get("use_shared_memory", True)),
             write_shared_memory=bool(raw.get("write_shared_memory", True)),
             allow_tools=bool(raw.get("allow_tools", False)),
@@ -243,16 +273,18 @@ def estimate_safe_instances(
     requested_max: int = 2,
     instance_ram_mib: int = 3584,
     instance_vram_mib: int = 3072,
-    ram_reserve_mib: int = 3072,
-    vram_reserve_mib: int = 1536,
+    ram_reserve_mib: int = MIN_SAFE_RAM_RESERVE_MIB,
+    vram_reserve_mib: int = MIN_SAFE_VRAM_RESERVE_MIB,
     is_remote: bool = False,
     avail_ram_mib: int | None = None,
     total_ram_mib: int | None = None,
     free_vram_mib: int | None = None,
     total_vram_mib: int | None = None,
 ) -> ResourceBudget:
-    """Compute how many model instances can run in parallel without risking RAM/VRAM exhaustion."""
+    """Compute safe parallel local instances while ALWAYS preserving >= 2 GiB RAM and >= 1 GiB VRAM free."""
     req = max(1, min(8, int(requested_max)))
+    eff_ram_res = max(MIN_SAFE_RAM_RESERVE_MIB, int(ram_reserve_mib))
+    eff_vram_res = max(MIN_SAFE_VRAM_RESERVE_MIB, int(vram_reserve_mib))
     t_ram, a_ram, t_vram, f_vram = _probe_host_memory()
     if total_ram_mib is not None:
         t_ram = int(total_ram_mib)
@@ -271,37 +303,38 @@ def estimate_safe_instances(
             free_vram_mib=f_vram,
             instance_ram_mib=0,
             instance_vram_mib=0,
-            ram_reserve_mib=ram_reserve_mib,
-            vram_reserve_mib=vram_reserve_mib,
+            ram_reserve_mib=eff_ram_res,
+            vram_reserve_mib=eff_vram_res,
             ram_slots=req,
             vram_slots=req,
             requested_max=req,
             safe_instances=req,
             is_remote=True,
-            reason=f"Внешний API-бэкенд: локальная RAM/VRAM не расходуется, доступно до {req} паралл. слотов.",
+            reason=f"Глобальный/облачный API: локальная RAM/VRAM не расходуется, доступно до {req} паралл. слотов.",
         )
 
     per_ram = max(512, int(instance_ram_mib))
     per_vram = max(0, int(instance_vram_mib))
-    ram_slots = max(0, (a_ram - int(ram_reserve_mib)) // per_ram)
+    ram_slots = max(0, (a_ram - eff_ram_res) // per_ram)
     if per_vram > 0:
-        vram_slots = max(0, (f_vram - int(vram_reserve_mib)) // per_vram) if t_vram > 0 else 0
+        vram_slots = max(0, (f_vram - eff_vram_res) // per_vram) if t_vram > 0 else 0
     else:
         vram_slots = req
 
-    # Always allow at least 1 active instance; scale up to 2..req ONLY when both RAM and VRAM have safe headroom.
+    # Always allow at least 1 active instance; scale up to 2..req ONLY when >= 2 GiB RAM & >= 1 GiB VRAM remain free.
     safe = max(1, min(req, ram_slots, vram_slots))
     if safe >= req:
         reason = (
-            f"Ресурсов достаточно для {safe} параллельных экземпляров "
-            f"(свободно {a_ram / 1024:.1f} GiB RAM, {f_vram / 1024:.1f} GiB VRAM)."
+            f"Ресурсов достаточно для {safe} параллельных локальных экземпляров "
+            f"(свободно {a_ram / 1024:.1f} GiB RAM, {f_vram / 1024:.1f} GiB VRAM; "
+            f"защитный резерв ≥{eff_ram_res / 1024:.1f} GiB RAM / ≥{eff_vram_res / 1024:.1f} GiB VRAM)."
         )
     else:
         bottleneck = "VRAM" if (per_vram > 0 and vram_slots < ram_slots) else "RAM"
         reason = (
-            f"Ограничено по {bottleneck}: безопасно {safe} из {req} слотов "
+            f"Защита по {bottleneck}: безопасно {safe} из {req} лок. слотов "
             f"(свободно {a_ram / 1024:.1f} GiB RAM / {f_vram / 1024:.1f} GiB VRAM; "
-            f"на слот ~{per_ram / 1024:.1f} GiB RAM + {per_vram / 1024:.1f} GiB VRAM + резерв)."
+            f"неснижаемый резерв ≥{eff_ram_res / 1024:.1f} GiB RAM и ≥{eff_vram_res / 1024:.1f} GiB VRAM)."
         )
     return ResourceBudget(
         total_ram_mib=t_ram,
@@ -310,8 +343,8 @@ def estimate_safe_instances(
         free_vram_mib=f_vram,
         instance_ram_mib=per_ram,
         instance_vram_mib=per_vram,
-        ram_reserve_mib=int(ram_reserve_mib),
-        vram_reserve_mib=int(vram_reserve_mib),
+        ram_reserve_mib=eff_ram_res,
+        vram_reserve_mib=eff_vram_res,
         ram_slots=ram_slots,
         vram_slots=vram_slots,
         requested_max=req,
@@ -319,6 +352,31 @@ def estimate_safe_instances(
         is_remote=False,
         reason=reason,
     )
+
+
+def check_runtime_headroom(
+    *,
+    need_ram_mib: int = 3584,
+    need_vram_mib: int = 3072,
+    ram_reserve_mib: int = MIN_SAFE_RAM_RESERVE_MIB,
+    vram_reserve_mib: int = MIN_SAFE_VRAM_RESERVE_MIB,
+    probe_fn: Callable[[], tuple[int, int, int, int]] | None = None,
+) -> tuple[bool, str]:
+    """Live runtime check before spawning an extra local model worker (guarantees >=2 GiB RAM & >=1 GiB VRAM)."""
+    eff_ram_res = max(MIN_SAFE_RAM_RESERVE_MIB, int(ram_reserve_mib))
+    eff_vram_res = max(MIN_SAFE_VRAM_RESERVE_MIB, int(vram_reserve_mib))
+    _, a_ram, t_vram, f_vram = (probe_fn or _probe_host_memory)()
+    if a_ram - int(need_ram_mib) < eff_ram_res:
+        return (
+            False,
+            f"RAM guard: свободно {a_ram / 1024:.1f} GiB, требуется {need_ram_mib / 1024:.1f} GiB + резерв {eff_ram_res / 1024:.1f} GiB",
+        )
+    if int(need_vram_mib) > 0 and t_vram > 0 and (f_vram - int(need_vram_mib) < eff_vram_res):
+        return (
+            False,
+            f"VRAM guard: свободно {f_vram / 1024:.1f} GiB, требуется {need_vram_mib / 1024:.1f} GiB + резерв {eff_vram_res / 1024:.1f} GiB",
+        )
+    return True, "ok"
 
 
 class SharedDepartmentMemory:
@@ -451,7 +509,7 @@ class SharedDepartmentMemory:
 
 
 class ModelInstancePool:
-    """Bounded multi-instance worker pool reusing warm model workers up to ``max_instances``."""
+    """Bounded multi-instance worker pool reusing warm model workers with live RAM/VRAM guard."""
 
     def __init__(
         self,
@@ -459,12 +517,15 @@ class ModelInstancePool:
         max_instances: int,
         factory: Callable[[int, str], Any],
         closer: Callable[[Any], None] | None = None,
+        can_spawn_fn: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         self.max_instances = max(1, int(max_instances))
         self._factory = factory
         self._closer = closer
+        self._can_spawn_fn = can_spawn_fn
         self._sem = threading.Semaphore(self.max_instances)
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._idle_by_key: dict[str, deque[tuple[int, Any]]] = {}
         self._next_slot_id = 1
         self._active_count = 0
@@ -482,39 +543,57 @@ class ModelInstancePool:
                 return worker
         return None
 
+    def _close_quietly(self, worker: Any) -> None:
+        if worker is not None and self._closer is not None:
+            try:
+                self._closer(worker)
+            except Exception:
+                pass
+
     def acquire(self, model_key: str) -> tuple[int, Any]:
         self._sem.acquire()
-        evicted = None
         try:
-            with self._lock:
-                if self._closed:
-                    raise RuntimeError("ModelInstancePool is closed")
-                q = self._idle_by_key.get(model_key)
-                if q:
-                    slot_id, worker = q.popleft()
-                    if not q:
-                        self._idle_by_key.pop(model_key, None)
+            while True:
+                evicted = None
+                with self._cond:
+                    if self._closed:
+                        raise RuntimeError("ModelInstancePool is closed")
+                    q = self._idle_by_key.get(model_key)
+                    if q:
+                        slot_id, worker = q.popleft()
+                        if not q:
+                            self._idle_by_key.pop(model_key, None)
+                        self._active_count += 1
+                        return slot_id, worker
+
+                    # Check live RAM/VRAM safety headroom before spawning an additional local worker
+                    need_evict = (self._active_count + self._total_idle_locked()) >= self.max_instances
+                    if not need_evict and self._can_spawn_fn is not None and (self._active_count + self._total_idle_locked()) >= 1:
+                        ok_spawn, _ = self._can_spawn_fn(model_key)
+                        if not ok_spawn:
+                            if self._total_idle_locked() > 0:
+                                need_evict = True
+                            elif self._active_count > 0:
+                                # Wait for an active local instance to finish instead of violating the 2 GiB RAM / 1 GiB VRAM floor!
+                                self._cond.wait(timeout=1.5)
+                                continue
+
+                    if need_evict:
+                        evicted = self._evict_one_idle_locked()
+
+                    slot_id = self._next_slot_id
+                    self._next_slot_id += 1
                     self._active_count += 1
-                    return slot_id, worker
-                # Enforce hard cap on total live instances before spawning a new one
-                if self._active_count + self._total_idle_locked() >= self.max_instances:
-                    evicted = self._evict_one_idle_locked()
-                slot_id = self._next_slot_id
-                self._next_slot_id += 1
-                self._active_count += 1
+                    break
 
-            if evicted is not None and self._closer is not None:
-                try:
-                    self._closer(evicted)
-                except Exception:
-                    pass
-
+            self._close_quietly(evicted)
             try:
                 worker = self._factory(slot_id, model_key)
                 return slot_id, worker
             except Exception:
-                with self._lock:
+                with self._cond:
                     self._active_count = max(0, self._active_count - 1)
+                    self._cond.notify_all()
                 raise
         except Exception:
             self._sem.release()
@@ -522,34 +601,29 @@ class ModelInstancePool:
 
     def release(self, model_key: str, slot_id: int, worker: Any, *, healthy: bool = True) -> None:
         should_close = False
-        with self._lock:
+        with self._cond:
             self._active_count = max(0, self._active_count - 1)
             if self._closed or not healthy:
                 should_close = True
             else:
                 self._idle_by_key.setdefault(model_key, deque()).append((slot_id, worker))
+            self._cond.notify_all()
         self._sem.release()
-        if should_close and self._closer is not None:
-            try:
-                self._closer(worker)
-            except Exception:
-                pass
+        if should_close:
+            self._close_quietly(worker)
 
     def close_all(self) -> None:
         to_close: list[Any] = []
-        with self._lock:
+        with self._cond:
             self._closed = True
             for q in self._idle_by_key.values():
                 while q:
                     _, w = q.popleft()
                     to_close.append(w)
             self._idle_by_key.clear()
-        if self._closer is not None:
-            for w in to_close:
-                try:
-                    self._closer(w)
-                except Exception:
-                    pass
+            self._cond.notify_all()
+        for w in to_close:
+            self._close_quietly(w)
 
 
 @dataclass
@@ -669,7 +743,11 @@ class DepartmentRunner:
         cap = max_workers if max_workers is not None else graph.max_parallel_instances
         if resource_budget is not None:
             cap = min(cap, resource_budget.safe_instances)
-        effective_workers = max(1, min(int(cap), max_wave_width))
+        local_limit = max(1, min(int(cap), max_wave_width))
+        cloud_nodes_count = sum(1 for n in graph.nodes if n.is_cloud)
+        cloud_limit = min(6, max(1, cloud_nodes_count)) if cloud_nodes_count else 0
+        # Cloud employees run concurrently alongside local slots without consuming local RAM/VRAM!
+        effective_workers = max(1, min(max_wave_width, local_limit + cloud_limit))
 
         run_id = uuid.uuid4().hex[:8]
         t_start = time.perf_counter()
@@ -691,13 +769,15 @@ class DepartmentRunner:
                 "graph_name": graph.name,
                 "waves": waves,
                 "effective_workers": effective_workers,
+                "local_workers": local_limit,
+                "cloud_workers": cloud_limit,
                 "nodes_total": len(graph.nodes),
                 "resource_budget": resource_budget.to_dict() if resource_budget else {},
             }
         )
 
-        # Deterministic slot IDs 1..effective_workers for UI/pool tracking
-        slot_queue: deque[int] = deque(range(1, effective_workers + 1))
+        local_slots: deque[int] = deque(range(1, local_limit + 1))
+        cloud_slots: deque[int] = deque(range(101, 101 + max(1, cloud_limit)))
         slot_lock = threading.Lock()
         results: dict[str, NodeExecutionResult] = {}
         remaining_deps = {nid: len({e.source for e in in_edges[nid]}) for nid in nodes_by_id}
@@ -724,6 +804,7 @@ class DepartmentRunner:
                     "node_id": nid,
                     "name": node.name,
                     "role": node.role,
+                    "model_scope": "cloud" if node.is_cloud else "local",
                     "model_key": node.model_key,
                     "slot_id": slot_id,
                     "wave": wave_of[nid],
@@ -760,6 +841,7 @@ class DepartmentRunner:
                 else:
                     out_text = str(raw or "")
                     metrics = {}
+                metrics.setdefault("model_scope", "cloud" if node.is_cloud else "local")
 
                 dur_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 if mem is not None and graph.shared_memory_enabled and node.write_shared_memory and out_text.strip():
@@ -793,13 +875,17 @@ class DepartmentRunner:
                 return res
             finally:
                 with slot_lock:
-                    slot_queue.append(slot_id)
+                    if node.is_cloud:
+                        cloud_slots.append(slot_id)
+                    else:
+                        local_slots.append(slot_id)
 
         try:
             with ThreadPoolExecutor(max_workers=effective_workers, thread_name_prefix="nexus-dept") as pool:
                 in_flight: dict[Future[NodeExecutionResult], str] = {}
 
                 while ready_queue or in_flight:
+                    deferred: list[str] = []
                     while ready_queue and len(in_flight) < effective_workers:
                         nid = ready_queue.popleft()
                         node = nodes_by_id[nid]
@@ -815,9 +901,15 @@ class DepartmentRunner:
                                     ready_queue.append(oe.target)
                             continue
                         with slot_lock:
-                            slot_id = slot_queue.popleft()
+                            q_slots = cloud_slots if node.is_cloud else local_slots
+                            if not q_slots:
+                                deferred.append(nid)
+                                continue
+                            slot_id = q_slots.popleft()
                         fut = pool.submit(_exec_one, nid, slot_id)
                         in_flight[fut] = nid
+                    for d_nid in deferred:
+                        ready_queue.append(d_nid)
 
                     if not in_flight:
                         break
@@ -1005,6 +1097,64 @@ def builtin_department_templates() -> list[DepartmentGraph]:
             edges=[
                 DepartmentEdge(source="draft", target="refine", label="черновик"),
                 DepartmentEdge(source="refine", target="qa", label="улучшено"),
+            ],
+        ),
+        DepartmentGraph(
+            id="hybrid-cloud-local",
+            name="Гибридный отдел (Локальная + Облако)",
+            description="Локальный руководитель ставит задачу → локальный инженер и облачный эксперт работают параллельно → локальный ревьюер собирает финал в общей памяти.",
+            max_parallel_instances=2,
+            shared_memory_enabled=True,
+            nodes=[
+                DepartmentNode(
+                    id="local_lead",
+                    name="Локальный Архитектор",
+                    role="План и приватный контекст",
+                    model_scope="local",
+                    model_key="default",
+                    instructions="Сформируй план и ключевые требования проекта для локального и облачного сотрудников.",
+                    x=40,
+                    y=150,
+                ),
+                DepartmentNode(
+                    id="local_dev",
+                    name="Локальный Инженер",
+                    role="Приватная реализация",
+                    model_scope="local",
+                    model_key="default",
+                    instructions="Разработай основную реализацию локально по плану {{local_lead}}.",
+                    x=310,
+                    y=45,
+                ),
+                DepartmentNode(
+                    id="cloud_expert",
+                    name="Облачный Эксперт",
+                    role="Глобальный анализ (API)",
+                    model_scope="cloud",
+                    model_key="cloud:direct",
+                    cloud_provider="openai",
+                    cloud_base_url="https://api.openai.com/v1",
+                    cloud_model_id="gpt-4o-mini",
+                    instructions="Проведи независимый анализ, предложи оптимизации и лучшие практики по плану {{local_lead}}.",
+                    x=310,
+                    y=250,
+                ),
+                DepartmentNode(
+                    id="local_final",
+                    name="Локальный Итог",
+                    role="Синтез в общую память",
+                    model_scope="local",
+                    model_key="default",
+                    instructions="Объедини результаты локального инженера и облачного эксперта в итоговое решение.",
+                    x=580,
+                    y=150,
+                ),
+            ],
+            edges=[
+                DepartmentEdge(source="local_lead", target="local_dev", label="локально"),
+                DepartmentEdge(source="local_lead", target="cloud_expert", label="в облако"),
+                DepartmentEdge(source="local_dev", target="local_final", label="код"),
+                DepartmentEdge(source="cloud_expert", target="local_final", label="аудит"),
             ],
         ),
     ]

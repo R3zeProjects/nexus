@@ -7,6 +7,9 @@ import time
 import unittest
 
 from nexus_simple.runtimes import (
+    CLOUD_PROVIDER_PRESETS,
+    MIN_SAFE_RAM_RESERVE_MIB,
+    MIN_SAFE_VRAM_RESERVE_MIB,
     DepartmentEdge,
     DepartmentGraph,
     DepartmentNode,
@@ -14,6 +17,7 @@ from nexus_simple.runtimes import (
     ModelInstancePool,
     SharedDepartmentMemory,
     builtin_department_templates,
+    check_runtime_headroom,
     estimate_safe_instances,
 )
 
@@ -200,10 +204,122 @@ class DepartmentGraphTests(unittest.TestCase):
 
     def test_builtin_templates_all_valid(self) -> None:
         templates = builtin_department_templates()
-        self.assertGreaterEqual(len(templates), 3)
+        self.assertGreaterEqual(len(templates), 4)
+        self.assertIn("openai", CLOUD_PROVIDER_PRESETS)
+        self.assertIn("deepseek", CLOUD_PROVIDER_PRESETS)
         for tpl in templates:
             tpl.validate()
             self.assertGreaterEqual(len(tpl.execution_waves()), 2)
+
+    def test_hard_2gb_ram_1gb_vram_floor_and_runtime_guard(self) -> None:
+        self.assertEqual(MIN_SAFE_RAM_RESERVE_MIB, 2048)
+        self.assertEqual(MIN_SAFE_VRAM_RESERVE_MIB, 1024)
+        # Even if caller passes 0 reserve, hard floor 2048 MiB RAM / 1024 MiB VRAM is enforced!
+        b = estimate_safe_instances(
+            requested_max=4,
+            instance_ram_mib=3072,
+            instance_vram_mib=3072,
+            ram_reserve_mib=0,
+            vram_reserve_mib=0,
+            avail_ram_mib=7000,   # (7000 - 2048) // 3072 = 1 slot (not 2!)
+            total_ram_mib=16384,
+            free_vram_mib=12000,
+            total_vram_mib=16384,
+        )
+        self.assertEqual(b.ram_reserve_mib, 2048)
+        self.assertEqual(b.vram_reserve_mib, 1024)
+        self.assertEqual(b.safe_instances, 1)
+
+        # Runtime guard rejects spawn if remaining VRAM < 1024 MiB or RAM < 2048 MiB
+        ok_vram, msg_vram = check_runtime_headroom(
+            need_ram_mib=2048,
+            need_vram_mib=3072,
+            probe_fn=lambda: (32768, 16384, 8192, 3900),  # 3900 - 3072 = 828 < 1024 -> BLOCKED
+        )
+        self.assertFalse(ok_vram)
+        self.assertIn("VRAM", msg_vram)
+
+        ok_ram, msg_ram = check_runtime_headroom(
+            need_ram_mib=3072,
+            need_vram_mib=2048,
+            probe_fn=lambda: (16384, 4800, 16384, 12000),  # 4800 - 3072 = 1728 < 2048 -> BLOCKED
+        )
+        self.assertFalse(ok_ram)
+        self.assertIn("RAM", msg_ram)
+
+        ok_good, _ = check_runtime_headroom(
+            need_ram_mib=3072,
+            need_vram_mib=3072,
+            probe_fn=lambda: (32768, 10000, 16384, 8000),
+        )
+        self.assertTrue(ok_good)
+
+    def test_hybrid_local_and_cloud_run_in_parallel_sharing_memory(self) -> None:
+        # Even when local hardware only allows 1 local slot, a cloud employee runs concurrently alongside it!
+        g = DepartmentGraph(
+            id="hybrid",
+            name="Hybrid",
+            max_parallel_instances=1,
+            shared_memory_enabled=True,
+            nodes=[
+                DepartmentNode(id="loc", name="Local Qwen", model_scope="local", model_key="default"),
+                DepartmentNode(
+                    id="cld",
+                    name="Cloud GPT",
+                    model_scope="cloud",
+                    model_key="cloud:direct",
+                    cloud_provider="openai",
+                    cloud_model_id="gpt-4o-mini",
+                ),
+                DepartmentNode(id="merge", name="Merger", model_scope="local", model_key="default"),
+            ],
+            edges=[
+                DepartmentEdge(source="loc", target="merge"),
+                DepartmentEdge(source="cld", target="merge"),
+            ],
+        )
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def exec_fn(node: DepartmentNode, _u: str, _s: str, slot_id: int, _ctx: dict) -> dict:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if node.id in ("loc", "cld"):
+                    time.sleep(0.06)
+                return {"output": f"DONE_{node.id}_{node.model_scope}_slot{slot_id}"}
+            finally:
+                with lock:
+                    active -= 1
+
+        mem = SharedDepartmentMemory(save_dir=None, namespace="hybrid_mem")
+        try:
+            res = DepartmentRunner().run(g, "Hybrid task", executor_fn=exec_fn, shared_memory=mem, max_workers=1)
+            self.assertEqual(res.status, "done")
+            self.assertEqual(peak, 2)  # Local + Cloud overlapped truly in parallel!
+            self.assertEqual(mem.stats()["cold_records"], 3)
+        finally:
+            mem.close()
+
+    def test_pool_runtime_guard_evicts_idle_instead_of_violating_floor(self) -> None:
+        closed: list[tuple[int, str]] = []
+        pool = ModelInstancePool(
+            max_instances=3,
+            factory=lambda sid, key: (sid, key),
+            closer=lambda w: closed.append(w),
+            can_spawn_fn=lambda _k: (False, "RAM guard"),
+        )
+        s1, w1 = pool.acquire("model_a")
+        pool.release("model_a", s1, w1)
+        # Spawning a different model when headroom is tight evicts idle model_a instead of holding 2 models in RAM!
+        s2, w2 = pool.acquire("model_b")
+        self.assertEqual(len(closed), 1)
+        pool.release("model_b", s2, w2)
+        pool.close_all()
+        self.assertEqual(len(closed), 2)
 
 
 if __name__ == "__main__":

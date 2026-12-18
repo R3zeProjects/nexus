@@ -40,6 +40,10 @@ __all__ = [
     "NodeExecutionResult",
     "DepartmentRunResult",
     "DepartmentRunner",
+    "MIN_SAFE_RAM_RESERVE_MIB",
+    "MIN_SAFE_VRAM_RESERVE_MIB",
+    "CLOUD_PROVIDER_PRESETS",
+    "check_runtime_headroom",
     "estimate_safe_instances",
     "builtin_department_templates",
 ]
@@ -77,6 +81,10 @@ _DEPARTMENT_EXPORTS = frozenset({
     "NodeExecutionResult",
     "DepartmentRunResult",
     "DepartmentRunner",
+    "MIN_SAFE_RAM_RESERVE_MIB",
+    "MIN_SAFE_VRAM_RESERVE_MIB",
+    "CLOUD_PROVIDER_PRESETS",
+    "check_runtime_headroom",
     "estimate_safe_instances",
     "builtin_department_templates",
 })
