@@ -181,13 +181,24 @@ class EvidenceIndex:
 
     def _score_python(self, postings: list[array], total_docs: int, avg: float, top_k: int):
         scores: defaultdict[int, float] = defaultdict(float)
-        for rows in postings:
-            df = len(rows) // 2
-            idf = math.log(1 + (total_docs - df + 0.5) / (df + 0.5))
-            it = iter(rows)
-            for i, tf in zip(it, it):
-                if i not in self._deleted_doc_ids:
-                    scores[i] += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * self._lens[i] / avg))
+        lens = self._lens
+        deleted = self._deleted_doc_ids
+        inv_avg = 0.75 / avg
+        if deleted:
+            for rows in postings:
+                df = len(rows) // 2
+                idf_22 = math.log(1 + (total_docs - df + 0.5) / (df + 0.5)) * 2.2
+                it = iter(rows)
+                for i, tf in zip(it, it):
+                    if i not in deleted:
+                        scores[i] += idf_22 * tf / (tf + 1.2 * (0.25 + inv_avg * lens[i]))
+        else:
+            for rows in postings:
+                df = len(rows) // 2
+                idf_22 = math.log(1 + (total_docs - df + 0.5) / (df + 0.5)) * 2.2
+                it = iter(rows)
+                for i, tf in zip(it, it):
+                    scores[i] += idf_22 * tf / (tf + 1.2 * (0.25 + inv_avg * lens[i]))
         return nsmallest(top_k, scores.items(), key=lambda z: (-z[1], z[0]))
 
     def search(self, question: str, top_k: int = 3) -> list[Evidence]:
